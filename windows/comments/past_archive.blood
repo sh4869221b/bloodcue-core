@@ -1,0 +1,69 @@
+namespace player
+
+/// Past pages are opt-in, authenticated data. Keep the existing public
+/// history format readable and never write a signed response to that file.
+/// A restored session has the same sealed proof. Logout or a new login
+/// cannot discover or open a previous session's archive.
+priv const ARCHIVE_LIMIT:u64=MAX_SIDECAR+65536
+priv const ARCHIVE_BAD:str="ログイン中の過去分を検証できません。保存済みのファイルは保持しました"
+
+priv fn read_archive(profile:str,video:str,proof:ProtectedLogin,s:Signing) -> CacheRead needs {Win} {
+    let result=CacheRead {data:CommentData {error:ARCHIVE_BAD}}
+    if !bloodcue.valid_id(video) || s.provider==0 || proof.binding!=login_binding(profile) ||
+        unlock_login(proof) is .None {return result}
+    let folder=join_path(profile,"comments")
+    if !normal_dir(folder,true) {return result}
+    let name=mac(s,"past/file/$video",proof.cipher)
+    if !hash_string(name) {return result}
+    result.doc=open_doc(join_path(folder,"$name.past"),2*ARCHIVE_LIMIT)
+    if !result.doc.writable {return result}
+    if result.doc.raw=="" {
+        result.data=CommentData {missing:true}
+        return result
+    }
+    let raw=result.doc.raw
+    if raw.len()%2!=0 || !std.enc.is_lower_hex(raw) {return result}
+    let encrypted=std.enc.hex_decode_vec(raw) ?? return result
+    let binding=mac(s,"past/protect/$video",proof.cipher)
+    let .Some(bytes)=protected_bytes(.Open,encrypted,binding,ARCHIVE_LIMIT) else {return result}
+    defer {bytes.zeroize()}
+    if bytes.len()>MAX_SIDECAR {return result}
+    let content=std.bytes.to_str(bytes) ?? return result
+    if !(bounded_array(content,"rows",bloodcue.MAX_ROWS) ?? false) {return result}
+    let snap=std.json.decode<Snapshot>(content) ?? return result
+    if !valid_cache(snap,video,true) || !authenticated(s,"past/v1/$video",std.json.encode(snap.rows),snap.tag) {
+        return result
+    }
+    result.data=CommentData {rows:move snap.rows,ok:true,complete:true,matched:true,saved:true,scoped:true}
+    move result
+}
+priv fn write_archive(mut archive:CacheRead,video:str,rows:Vec<bloodcue.Comment>,proof:ProtectedLogin,
+    s:Signing,guard:CommitGuard) -> bool needs {Win}
+{
+    if cancelled(guard.stop) || (!archive.data.ok && !archive.data.missing) || !archive.doc.writable {return false}
+    let tag=mac(s,"past/v1/$video",std.json.encode(rows))
+    let snap=Snapshot {version:1,video:video.clone(),history:true,rows:rows.clone(),tag}
+    if !valid_cache(snap,video,true) {return false}
+    let content=std.json.encode(snap)
+    if content.len()>MAX_SIDECAR || cancelled(guard.stop) {return false}
+    let binding=mac(s,"past/protect/$video",proof.cipher)
+    let .Some(bytes)=protected_bytes(.Seal,content,binding,ARCHIVE_LIMIT) else {return false}
+    if cancelled(guard.stop) || unlock_login(proof) is .None {return false}
+    save_guarded(mut archive.doc,std.enc.hex_str(bytes),guard)
+}
+
+/// Read-only combination. Public additions and refreshes always reopen
+/// the public file on their worker and never receive these displayed rows.
+priv fn combined_history(move public:CommentData,move archive:CommentData) -> CommentData {
+    if !public.ok && !public.missing {return move public}
+    if archive.missing {return move public}
+    if !archive.ok {
+        if !public.ok {return move archive}
+        public.warning=move archive.error
+        return move public
+    }
+    if !public.ok {return move archive}
+    let data=merge_history(public.rows,archive.rows)
+    data.scoped=true
+    move data
+}

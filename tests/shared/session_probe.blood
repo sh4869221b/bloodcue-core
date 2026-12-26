@@ -1,18 +1,22 @@
 namespace player
 
-// Probe-only wire boundary. No profile step can reach a network API.
+// Probe-only wire boundary. Profile steps never contact an external API.
 // Replies use invented values. Nothing in this file is packaged.
 priv const PROBE_LOGIN:str="synthetic-app-test"
 priv const PROBE_WATCH:str=r#"{"meta":{"status":200},"data":{"viewer":{"id":"123"},"video":{"id":"sm9","title":"合成テスト"},"comment":{"nvComment":{"threadKey":"mock","server":"https://nvcomment.nicovideo.jp","params":{"targets":[{"id":"105","fork":"main"}]}}},"media":{"domand":{"accessRightKey":"synthetic-access","videos":[{"id":"v1","qualityLevel":1,"isAvailable":true},{"id":"v2","qualityLevel":2,"isAvailable":true}],"audios":[{"id":"a1","qualityLevel":1,"isAvailable":true}]}},"client":{"watchTrackId":"synthetic-track"}}}"#
+priv fn probe_guest_watch() -> str {
+    PROBE_WATCH.replace("{\"id\":\"123\"}","null").replace("mock","guest")
+}
 priv fn send_https(session:HttpSession,request:HttpsRequest,line:str) -> Vec<u8> needs {Win} fails {HttpFailure} {
     if env("BLOODCUE_PROFILE_STEP")=="" {
         if env("BLOODCUE_CHECK_PUBLIC")=="1" && line=="" {return winhttp_send(session,request,line)?}
         fail .Cancelled
     }
     check_request(session)?
+    if env("BLOODCUE_PROFILE_STEP")=="automatic" {return automatic_wire(session,request,line)?}
     if env("BLOODCUE_PROFILE_STEP")=="comments" && line=="" && request.host=="www.nicovideo.jp" &&
         request.path.starts_with("/api/watch/v3_guest/sm9?actionTrackId=") {
-        return std.bytes.of_str(PROBE_WATCH)
+        return std.bytes.of_str(probe_guest_watch())
     }
     if env("BLOODCUE_PROFILE_STEP")=="comments" && request.host=="nvcomment.nicovideo.jp" &&
         request.path=="/v1/threads" && line=="" && request.post is .Some(body) &&
@@ -30,7 +34,8 @@ priv fn send_https(session:HttpSession,request:HttpsRequest,line:str) -> Vec<u8>
             return std.bytes.of_str(r#"{"meta":{"status":200},"data":[{"contentId":"sm9","tags":"地元の合図"}]}"#)
         }
         if request.host=="www.nicovideo.jp" && request.path.starts_with("/api/watch/v3_guest/sm9?actionTrackId=") {
-            return std.bytes.of_str(PROBE_WATCH)
+            log("journey=guest-watch")
+            return std.bytes.of_str(probe_guest_watch())
         }
         if request.host=="nvcomment.nicovideo.jp" && request.path=="/v1/threads" && request.post is .Some(body) &&
             !body.contains("when") && !body.contains("viewer") && !body.contains(PROBE_LOGIN) {
@@ -71,6 +76,7 @@ priv fn send_https(session:HttpSession,request:HttpsRequest,line:str) -> Vec<u8>
         return std.bytes.of_str(PROBE_WATCH.replace("sm9","sm10"))
     }
     if request.host=="www.nicovideo.jp" && request.path.starts_with("/api/watch/v3/sm9?actionTrackId=") {
+        if env("BLOODCUE_PROFILE_STEP")=="play" {log("journey=signed-watch")}
         return std.bytes.of_str(PROBE_WATCH)
     }
     fail .Status(403)
@@ -194,6 +200,11 @@ priv fn session_probe(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     if stage=="comments" {
         if !signed_comment_probe(mut app,q) {log("probe=signed-comments-failed");return 24u8}
         log("probe=profile-comments-ok")
+        return 0u8
+    }
+    if stage=="automatic" {
+        if !automatic_probe(mut app,q) {log("probe=automatic-failed");return 27u8}
+        log("probe=profile-automatic-ok")
         return 0u8
     }
     if stage=="interactive" {

@@ -1,12 +1,20 @@
 namespace player
 
 @derive(Copy, Eq)
-priv enum FetchIntent { None, Automatic, Explicit }
+priv enum FetchIntent { None, Automatic, Explicit, PublicOnly }
+
+@derive(Copy)
+priv struct CurrentRead {revision:u64,intent:FetchIntent}
 
 priv struct CommentFlow {
     job:Job=Job {}
     request_login:Option<u64>=.None
     display_login:Option<u64>=.None
+    // Only an ordinary lookup follows subsequent account transitions.
+    // None also distinguishes an explicit public read from a guest auto read.
+    following:Option<CurrentRead>=.None
+    playback:Option<PlaybackComments>=.None
+    waiting_login:bool=false
     snapshot:u64=0
     intent: FetchIntent = .None
     stale:Vec<Job>=[]
@@ -30,6 +38,9 @@ priv fn stop_lookup(mut flow:CommentFlow) needs {Win} {
     flow.intent = .None
     flow.op = .None
     flow.request_login=.None
+    flow.following=.None
+    flow.playback=.None
+    flow.waiting_login=false
 }
 priv fn end_lookup(mut flow:CommentFlow) needs {Win} {
     stop_lookup(mut flow)
@@ -126,7 +137,7 @@ priv fn can_fetch(id:str,hidden:bool,offline:bool,sidecar_failed:bool) -> bool {
 }
 priv fn lookup_busy(flow: CommentFlow) -> bool {
     // Cache also represents a read waiting for its writer to finish.
-    flow.job.thread != 0 || flow.op is .Some(.Cache)
+    flow.job.thread != 0 || flow.op is .Some(.Cache) | .Some(.ShowHistory)
 }
 
 /// Density never triggers network traffic by itself. A visible timeline
@@ -149,16 +160,24 @@ priv fn comments_visible(app:App) -> bool needs {Win} {
 }
 priv fn fetch_ready(flow: CommentFlow, id: str, visible: bool, offline: bool) -> bool {
     !lookup_busy(flow) && !(flow.intent is .None) &&
-        can_fetch(id, !visible && !(flow.intent is .Explicit), offline, flow.blocked)
+        can_fetch(id, !visible && flow.intent is .Automatic, offline, flow.blocked)
 }
 
 priv fn awaiting_visibility(flow: CommentFlow, c: Settings) -> bool {
-    !c.comments && !c.offline && flow.intent is .Automatic && !flow.blocked && !lookup_busy(flow)
+    !c.comments && !c.offline && flow.intent is .Automatic && !flow.blocked && !flow.waiting_login && !lookup_busy(flow)
+}
+
+priv fn current_lookup(intent:FetchIntent,account:Account,request:UiRequest,c:Settings) -> Option<Lookup> {
+    if c.offline || intent==.None || request is .Account(.Logout) {return .None}
+    if intent==.PublicOnly || c.clear_login || clearing_account(account) {return .Some(.Public)}
+    if request is .Account(_) || loading_account(account) {return .None}
+    if signed_in(account) {.Some(.Session)} else {.Some(.Public)}
 }
 
 priv fn start_lookup(mut app: App, op: Lookup, file: str) needs { Win, Callbacks, std.Unsafe } {
     retire(mut app.flow.stale, mut app.flow.job)
     app.flow.request_login=.None
+    app.flow.waiting_login=false
     app.flow.op = .None
     if app.flow.stale.len()>6 {
         app.flow.intent = .None
@@ -176,10 +195,17 @@ priv fn start_lookup(mut app: App, op: Lookup, file: str) needs { Win, Callbacks
     let q = CommentQuery {
         op: .Load(op), profile: app.m.profile.clone(), video: app.m.video_id.clone(), file: file.clone()
     }
-    if op==.Session {
+    if op==.RefreshHistory && history_view(app.flow) && app.flow.display_login is .Some(_) {q.from_archive=true}
+    if op==.Session || (op==.ShowHistory && signed_in(app.account) && !app.m.config.offline && !app.m.config.clear_login) {
         if !signed_in(app.account) || app.m.config.clear_login {return}
         app.flow.request_login=issued_login(app.account)
         q.ticket=app.account.current.clone()
+    }
+    if op is .Session | .Public {
+        if app.flow.playback.take() is .Some(p) && app.m.watch_id==q.video &&
+            usable_plan(p,q.video,app.flow.request_login,Win.ticks()) {
+            q.playback=.Some(move p)
+        }
     }
     if op is .AddHistory { q.rows = app.m.all.clone() }
     app.flow.op = .Some(op)
@@ -209,6 +235,9 @@ priv fn begin_comments(mut app:App) needs {Win,Callbacks,std.Unsafe} {
     start_lookup(mut app, .Sidecar, file)
 }
 priv fn load_by_id(mut app:App,id:str) needs {Win,Callbacks,std.Unsafe} {
+    lookup_id(mut app,id,.Explicit)
+}
+priv fn lookup_id(mut app:App,id:str,intent:FetchIntent) needs {Win,Callbacks,std.Unsafe} {
     if app.m.media=="" || app.m.demo || !bloodcue.valid_id(id) {return}
     let same=id==app.m.video_id
     let source=app.flow.source
@@ -224,7 +253,7 @@ priv fn load_by_id(mut app:App,id:str) needs {Win,Callbacks,std.Unsafe} {
         app.flow.display_login=scope
     }
     app.m.video_id=id.clone()
-    app.flow.intent = if app.m.config.offline { .None } else { .Explicit }
+    app.flow.intent = if app.m.config.offline { .None } else { intent }
     app.m.notice=""
     start_lookup(mut app, .Cache, "")
 }
@@ -237,7 +266,7 @@ priv fn source_label(source: CommentSource, result: CommentData) -> str {
         .Loaded(.Cache) => "保存分"
         .Loaded(.Public) => if result.complete { "公開コメント" } else { "公開コメント · 一部" }
         .Loaded(.Session) => if result.complete {"ログイン取得 · 保存なし"} else {"ログイン取得 · 一部 · 保存なし"}
-        .Loaded(.ShowHistory) => "履歴"
+        .Loaded(.ShowHistory) => if result.scoped {"履歴 · ログイン中の過去分を含む"} else {"履歴"}
         .Loaded(.AddHistory) | .Loaded(.RefreshHistory) | .Past => "履歴 · +${result.added} 件"
     }
 }
@@ -250,15 +279,18 @@ priv fn install_rows(mut app: App, source: CommentSource, move result: CommentDa
     app.m.source = source_label(source, result)
     if !(source is .Loaded(.Cache)) || !app.flow.blocked { app.flow.warning = move result.warning }
     app.flow.source = source
-    app.flow.display_login=if source is .Loaded(.Session) {app.flow.request_login} else {.None}
+    app.flow.display_login=if source is .Loaded(.Session) || result.scoped {app.flow.request_login} else {.None}
     app.flow.snapshot = 0
     app.flow.seed = public && complete && history_valid(result.rows)
     app.flow.saved = ""
     app.flow.past_summary = ""
     app.m.all = move result.rows
     apply_filters(mut app)
-    if public { plan_past(mut app) }
-    if public && complete && !app.m.config.offline { accept_snapshot(mut app) }
+    if public || (source is .Loaded(.Session) && complete && history_valid(app.m.all)) {plan_past(mut app)}
+    if public && complete && !app.m.config.offline {
+        let rows=app.m.all.clone()
+        accept_snapshot(mut app,move rows)
+    }
 }
 
 priv fn resolved_lookup(mut app: App, op: Lookup, move result: CommentData)
@@ -278,7 +310,7 @@ priv fn resolved_lookup(mut app: App, op: Lookup, move result: CommentData)
         install_rows(mut app, .Loaded(op), move result)
     } else if op is .Cache {
         if !app.flow.blocked && (!result.missing || app.m.config.offline) { app.flow.warning = move result.error }
-    } else if op is .Public && app.flow.source is .Loaded(.Cache) {
+    } else if (op is .Public | .Session) && app.flow.source is .Loaded(.Cache) {
         app.flow.warning = "${result.error}。保存分を表示しています"
     } else {
         app.flow.warning = move result.error
@@ -288,17 +320,31 @@ priv fn resolved_lookup(mut app: App, op: Lookup, move result: CommentData)
 
 priv fn service_comments(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
     forget_account_comments(mut app)
-    if app.flow.request_login is .Some(_) && (app.request is .Account(.Logout) || app.m.config.offline) {
-        stop_lookup(mut app.flow)
-        app.flow.detail=""
-        refresh_badge(mut app)
-    }
     reap(mut app.flow.stale, .Ready)
     service_saves(mut app,false)
+    // service_account consumes a queued logout later in this same pump.
+    if app.request is .Account(.Logout) {return}
+    if app.flow.playback is .Some(p) && (app.m.config.offline || app.m.config.clear_login ||
+        !usable_plan(p,app.m.video_id,issued_login(app.account),Win.ticks())) {app.flow.playback=.None}
+    let checking=app.request is .Account(_) || loading_account(app.account)
+    let dispatch=!(app.flow.intent is .None) && (app.flow.intent!=.Automatic || comments_visible(app))
+    if !checking && signed_in(app.account) && app.account.expires!=0 &&
+        (app.flow.request_login is .Some(_) || dispatch || past_busy(app.flow)) &&
+        wall_ms()/1000>=app.account.expires {
+        expired_login(mut app)
+        forget_account_comments(mut app)
+        return
+    }
     if app.flow.op is .Some(.Cache) && app.flow.job.thread == 0 && !saving_id(app.saves, app.m.video_id) {
         start_lookup(mut app, .Cache, "")
     }
+    if app.flow.op is .Some(.ShowHistory) && app.flow.job.thread==0 && !checking {
+        start_lookup(mut app,.ShowHistory,"")
+    }
     if ready_job(app.flow.job) {
+        // A completed old reply, including a 401, has no authority over
+        // the account currently being verified.
+        if checking && (app.flow.request_login is .Some(_) || app.flow.following is .Some(_)) {return}
         let result = receive_comments(mut app.flow.job)
         if app.flow.op.take() is .Some(op) {
             if op==.Session && app.flow.request_login is .Some(_) && result.expired {
@@ -306,13 +352,30 @@ priv fn service_comments(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
                 forget_account_comments(mut app)
                 return
             }
+            let redisplay=op==.RefreshHistory && result.ok && app.flow.display_login is .Some(_)
             resolved_lookup(mut app, op, move result)
+            if redisplay {app.flow.op=.Some(.ShowHistory)}
         }
         app.flow.request_login=.None
     }
-    if !(app.flow.intent is .None) && fetch_ready(app.flow, app.m.video_id, comments_visible(app), app.m.config.offline) {
+    if dispatch && fetch_ready(app.flow, app.m.video_id, true, app.m.config.offline) {
+        let .Some(op)=current_lookup(app.flow.intent,app.account,app.request,app.m.config) else {
+            if !app.flow.waiting_login {
+                app.flow.waiting_login=true
+                app.flow.detail="ログイン確認を待っています…"
+                refresh_badge(mut app)
+            }
+            return
+        }
+        if app.flow.intent!=.PublicOnly {
+            app.flow.following=.Some(CurrentRead {revision:app.account.revision,intent:app.flow.intent})
+        }
         app.flow.intent = .None
-        start_lookup(mut app, .Public, "")
+        start_lookup(mut app,op,"")
+    } else if app.flow.waiting_login {
+        app.flow.waiting_login=false
+        app.flow.detail=""
+        refresh_badge(mut app)
     }
 }
 
@@ -327,6 +390,9 @@ priv fn online_changed(mut app: App) needs { Win, Callbacks, std.Unsafe } {
     if app.m.config.offline {
         cancel_saves(mut app)
         app.flow.intent = .None
+        app.flow.following=.None
+        app.flow.playback=.None
+        if app.flow.waiting_login {app.flow.detail="";app.flow.waiting_login=false}
         if app.flow.op is .Some(op) && needs_network(op) {
             retire(mut app.flow.stale, mut app.flow.job)
             app.flow.op = .None
@@ -356,13 +422,35 @@ priv fn history_command(mut app:App,id:u64) needs {Win,Callbacks,std.Unsafe} {
         HISTORY_REFRESH => .RefreshHistory
         _ => return
     }
-    if op is .AddHistory && !app.flow.seed { return }
+    if op is .AddHistory && (!app.flow.seed || app.flow.source!=.Loaded(.Public) || app.flow.display_login is .Some(_)) { return }
+    if op==.RefreshHistory && !history_view(app.flow) {return}
     if needs_network(op) && app.m.config.offline { return }
     app.flow.auto = false
+    app.flow.following=.None
     app.flow.intent = .None
     start_lookup(mut app, op, "")
 }
-test "invalid local files, offline or hidden overlays never initiate automatic guest fetch" {
+test "automatic and ID lookups wait for verification and preserve the explicit public command" {
+    let c=Settings {}
+    let a=Account {}
+    for intent in [FetchIntent.Automatic,FetchIntent.Explicit] {
+        assert current_lookup(intent,a,.Idle,c)==.Some(.Public)
+        assert current_lookup(intent,a,.Account(AccountMode.Restore),c) is .None
+        a.phase=.Checking
+        a.mode=.Restore
+        assert current_lookup(intent,a,.Idle,c) is .None
+        a.phase=.Active
+        assert current_lookup(intent,a,.Idle,c)==.Some(.Public)
+        a.current=.Some(ProtectedLogin {cipher:"mock",binding:"test"})
+        assert current_lookup(intent,a,.Idle,c)==.Some(.Session)
+        assert current_lookup(.PublicOnly,a,.Idle,c)==.Some(.Public)
+        assert current_lookup(intent,a,.Account(.Logout),c) is .None
+        assert current_lookup(intent,a,.Idle,Settings {clear_login:true})==.Some(.Public)
+        assert current_lookup(intent,a,.Idle,Settings {offline:true}) is .None
+        revoke(mut a)
+    }
+}
+test "invalid local files, offline or hidden overlays never initiate automatic comment fetch" {
     assert !can_fetch("sm9",false,false,true)
     assert !can_fetch("sm9",true,false,false)
     assert !can_fetch("sm9",false,true,false)

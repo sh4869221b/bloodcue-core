@@ -33,7 +33,10 @@ priv fn protected_value(cipher:str,binding:str) -> Option<ProtectedLogin> {
 /// an LPBYTE. CryptProtectData uses the current user, never machine scope.
 /// The UI-forbidden flag also applies on the native background workers.
 priv fn dpapi(mode:Protection,bytes:[u8],binding:str) -> Option<Vec<u8>> needs {Win} {
-    if binding.len()==0 || binding.len()>256 || bytes.len()==0 || bytes.len()>MAX_CIPHER/2 {return .None}
+    protected_bytes(mode,bytes,binding,MAX_CIPHER/2)
+}
+priv fn protected_bytes(mode:Protection,bytes:[u8],binding:str,limit:u64) -> Option<Vec<u8>> needs {Win} {
+    if binding.len()==0 || binding.len()>256 || bytes.len()==0 || bytes.len()>limit {return .None}
     let mem=Win.alloc(64,bytes.len()+binding.len())
     if mem==0 {return .None}
     defer {
@@ -53,7 +56,7 @@ priv fn dpapi(mode:Protection,bytes:[u8],binding:str) -> Option<Vec<u8>> needs {
     if ok==0 || result[1]==0 {return .None}
     defer {let _=Win.free(result[1])}
     let size=result[0]&0xffffffff
-    if size==0 || size>MAX_CIPHER/2 {return .None}
+    if size==0 || size>limit {return .None}
     let out=Vec.filled<u8>(size,0)
     Win.copy_out(mut out,result[1],size)
     if mode==.Open {Win.copy_in(result[1],Vec.filled<u8>(size,0),size)}

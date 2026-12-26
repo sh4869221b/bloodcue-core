@@ -51,14 +51,16 @@ priv fn service_saves(mut app:App,drain:bool) needs {Win,Callbacks,std.Unsafe} {
         if !drain {return}
     }
 }
-priv fn accept_snapshot(mut app:App) needs {Win,Callbacks,std.Unsafe} {
+/// Always take the independently verified public result. The displayed
+/// rows can belong to a signed session while a past baseline is fetched.
+priv fn accept_snapshot(mut app:App,move rows:Vec<bloodcue.Comment>) needs {Win,Callbacks,std.Unsafe} {
     service_saves(mut app,false)
     let video=app.m.video_id.clone()
     if app.m.config.offline || !bloodcue.valid_id(video) || app.saves.waiting.len()>=2 {
         app.flow.saved=CACHE_FAILED
         return
     }
-    let payload=std.json.encode(CommentQuery {op: .Store,profile:app.m.profile.clone(),video:video.clone(),rows:app.m.all.clone()})
+    let payload=std.json.encode(CommentQuery {op: .Store,profile:app.m.profile.clone(),video:video.clone(),rows:move rows})
     if !save_capacity(app.saves,payload.len()) {app.flow.saved=CACHE_FAILED;return}
     app.saves.last+=1
     let ticket=app.saves.last

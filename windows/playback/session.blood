@@ -81,6 +81,7 @@ priv fn opened(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
         if net.refresh {
             // Same video, different transport. Keep the existing comment
             // lookup, reading windows, NG, selection and history entry.
+            app.flow.playback=move net.comments
             app.m.pending=""
             app.m.pending_demo=false
             app.m.overlay_revision+=1
@@ -92,6 +93,7 @@ priv fn opened(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
             return
         }
         opened_media(mut app,net.title,net.id)
+        if !app.m.demo {app.flow.playback=move net.comments}
         return
     }
     let title=basename(app.m.pending).to_owned()

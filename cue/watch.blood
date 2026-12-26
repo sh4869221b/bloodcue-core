@@ -16,10 +16,11 @@ pub struct Comment {
     main:bool=false
     order:u64=0
 }
+@derive(std.Json)
 pub struct ThreadKey { id: str, fork: str, seen: bool = false }
 /// The watch response may choose one of the public hosts. It never
 /// supplies a URL, a port or a path to the transport.
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub enum ThreadHost { Public, Standard, Hyphenated }
 
 pub fn host_name(host: ThreadHost) -> str {
@@ -38,16 +39,22 @@ pub fn public_server(url: str) -> Option<ThreadHost> {
     .None
 }
 
+@derive(std.Json)
 pub struct Plan { host: ThreadHost, body: str, targets: Vec<ThreadKey> }
 
 pub fn plan_for(src: [u8], id: str) -> Option<Plan> fails { std.json.Bad } {
-    thread_plan(src,id,.None)?
+    thread_plan(src,id,.None,false)?
+}
+/// A credential-free request must not silently import a viewer's
+/// personalized response into a public snapshot or history.
+pub fn guest_plan_for(src:[u8],id:str) -> Option<Plan> fails {std.json.Bad} {
+    thread_plan(src,id,.None,true)?
 }
 pub fn past_plan_for(src:[u8],id:str,before:u64) -> Option<Plan> fails {std.json.Bad} {
     if before==0 || before>9223372037 {return .None}
-    thread_plan(src,id,.Some(before))?
+    thread_plan(src,id,.Some(before),false)?
 }
-priv fn thread_plan(src:[u8],id:str,before:Option<u64>) -> Option<Plan> fails {std.json.Bad} {
+priv fn thread_plan(src:[u8],id:str,before:Option<u64>,guest:bool) -> Option<Plan> fails {std.json.Bad} {
     if !valid_id(id) || src.len()>MAX_REPLY {return .None}
     let stream=std.json.Cursor.new(src)
     let root=match stream.next_doc()? {.None=>return .None,.Some(x)=>x}
@@ -57,6 +64,13 @@ priv fn thread_plan(src:[u8],id:str,before:Option<u64>) -> Option<Plan> fails {s
     let video=data.field("video")?
     let comment=data.field("comment")?
     if !unique_fields(data)? || !unique_fields(video)? || !unique_fields(comment)? || video.field("id")?.as_str()? != id { return .None }
+    if guest && data.opt_field("viewer")? is .Some(viewer) && !(viewer.kind()? is .Null) {
+        if !unique_fields(viewer)? {return .None}
+        let user=viewer.field("id")?
+        if user.kind()? is .Str {
+            if user.as_str()?!="0" {return .None}
+        } else if user.as_u64()?!=0 {return .None}
+    }
     let nv = comment.field("nvComment")?
     if !unique_fields(nv)? {return .None}
     let .Some(host) = public_server(nv.field("server")?.as_str()?) else { return .None }
@@ -78,22 +92,34 @@ priv fn thread_plan(src:[u8],id:str,before:Option<u64>) -> Option<Plan> fails {s
     }
     if targets.len() == 0 { return .None }
     let out = std.text.Builder.new()
-    out.push_str("{\"params\":{\"language\":\"ja-jp\"")
-    let fields = nv.field("params")?
-    loop {
-        let field = match fields.next_field()? { .None => break, .Some(x) => x }
-        if field.key_eq("language") { continue }
-        out.push_str(",")
-        out.push_str(std.json.encode(field.key_str()?))
-        out.push_str(":")
-        let value = std.bytes.to_str(field.value.raw()?) ?? return .None
-        out.push_str(value)
+    // Project just the validated comment fields. In particular, never
+    // echo unknown watch metadata, even inside a target, to the thread host.
+    out.push_str("{\"params\":{\"language\":\"ja-jp\",\"targets\":[")
+    for i in 0..targets.len() {
+        if i!=0 {out.push_str(",")}
+        out.push_str("{\"id\":")
+        out.push_str(std.json.encode(targets[i].id))
+        out.push_str(",\"fork\":")
+        out.push_str(std.json.encode(targets[i].fork))
+        out.push_str("}")
     }
-    out.push_str("},\"threadKey\":")
+    out.push_str("]},\"threadKey\":")
     out.push_str(std.json.encode(key))
     out.push_str(",\"additionals\":{")
     if before is .Some(cursor) {out.push_str("\"when\":$cursor")}
     out.push_str("}}")
     if !stream.at_end() {return .None}
     .Some(Plan { host, body: out.to_str(), targets: move targets })
+}
+
+test "only guest watch data can seed a public snapshot and only comment fields leave the worker" {
+    let raw=r#"{"meta":{"status":200},"data":{"viewer":{"id":42},"video":{"id":"sm9"},"comment":{"nvComment":{"server":"https://nvcomment.nicovideo.jp","threadKey":"example","params":{"private":"unused","targets":[{"id":"7","fork":"main","viewer":"never"}]}}}}}"#
+    assert guest_plan_for(raw,"sm9")? is .None
+    let plan=plan_for(raw,"sm9")?.get()?
+    assert plan.body==r#"{"params":{"language":"ja-jp","targets":[{"id":"7","fork":"main"}]},"threadKey":"example","additionals":{}}"#
+    assert !past_plan_for(raw,"sm9",111)?.get()?.body.contains("private")
+    for value in ["null","{\"id\":\"0\"}","{\"id\":0}"] {
+        assert guest_plan_for(raw.replace("{\"id\":42}",value),"sm9")? is .Some(_)
+    }
+    assert guest_plan_for(raw.replace("\"viewer\":{\"id\":42},",""),"sm9")? is .Some(_)
 }

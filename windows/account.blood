@@ -197,7 +197,8 @@ priv fn expired_login(mut app:App) needs {Win,Com,std.Unsafe} {
     cancel_past(mut app,true)
     let _=save_account(mut app,.Forget)
     if app.account.store.raw!="" {let _=save_doc(mut app.account.store,"{}")}
-    close_account(mut app,WEB_NEED_LOGIN,true)
+    close_account(mut app,WEB_EXPIRED,false)
+    tell(mut app.m,WEB_EXPIRED,false)
 }
 /// A temporary failure is not fresh evidence that an already
 /// verified login was revoked. Never activate an unverified candidate.
@@ -276,7 +277,8 @@ priv fn account_request(mut app:App,mode:AccountMode) needs {Win,Callbacks,Com,s
     if app.account.current is .Some(ticket) {start_check(mut app,ticket.clone());return}
     if app.account.legacy {account_status(mut app,"引き継ぎには公式ログインを開いてください",false);return}
     let .Some(ticket)=protected_value(app.account.store.raw,app.account.binding) else {
-        account_status(mut app,WEB_NEED_LOGIN,mode==.Check)
+        let message=if mode==.Restore {"保存済みのログインを確認できません。公開分を利用できます"} else {WEB_NEED_LOGIN}
+        account_status(mut app,message,mode==.Check)
         return
     }
     start_check(mut app,move ticket)

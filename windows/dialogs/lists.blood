@@ -84,7 +84,7 @@ priv fn reading_header(mut d: Dialog, app: App, b: Rect, tab: ReadingTab) needs 
     if publishing_past(app.flow) {
         option_hint(mut d.s,y,"保存が終わると一覧と密度を更新します")
     } else if past_busy(app.flow) {button(mut d.s,CANCEL_PAST,rect(20.0,y,164.0,30.0),"更新をキャンセル",true)}
-    else if lookup_busy(app.flow) {
+    else if lookup_busy(app.flow) || app.flow.waiting_login {
         button(mut d.s,CANCEL_FETCH,rect(20.0,y,115.0,30.0),"取得を中止",false)
     } else if bloodcue.valid_id(app.m.video_id) && app.m.media!="" && !app.m.demo {
         let x=20.0f32
@@ -285,7 +285,8 @@ priv fn empty_reading(m:Model,flow:CommentFlow) -> str {
     if m.media=="" {return "動画を開くと、ここにコメントが表示されます"}
     if lookup_busy(flow) {return "コメントを確認しています…"}
     if m.all.len()!=0 {return "すべてのコメントが非表示になっています"}
-    if awaiting_visibility(flow,m.config) {return "公開コメントの取得を待っています…"}
+    if flow.waiting_login {return "ログイン確認を待っています…"}
+    if awaiting_visibility(flow,m.config) {return "コメントの取得を待っています…"}
     if !(flow.source is .Unread) {return "読み込んだコメントは 0 件です"}
     if m.video_id=="" {return "メニューからコメントファイルか動画IDを指定してください"}
     if m.config.offline {return "オフラインで使えるコメントがありません"}
@@ -295,7 +296,7 @@ test "empty list explains hidden automatic requests, zero, offline and filtering
     let m=Model {media:"file.mp4",video_id:"sm9"}
     let f=CommentFlow {intent: .Automatic}
     m.config.comments=false
-    assert empty_reading(m,f).contains("公開コメントの取得を待")
+    assert empty_reading(m,f).contains("コメントの取得を待")
     assert !empty_reading(m,f).contains("弾幕をオン")
     m.config.offline=true
     assert empty_reading(m,f).contains("オフライン")

@@ -94,6 +94,8 @@ function Test-Product([string]$label, [string]$sha) {
         if ($label -eq 'Stream' -and $step -eq 'verify') { $required += 'probe=signed-search-lists-watch-native-grant' }
         Invoke-ContractTrial $exe $label $step $shared $required
     }
+    & python (Join-Path $PSScriptRoot 'comment_loopback.py') --exe $exe --product $label
+    if ($LASTEXITCODE -ne 0) { throw "$label automatic comments failed" }
     if ($label -eq 'Stream') {
         Invoke-ContractTrial $exe $label 'expiry' 'Expiry' @(
             'probe=public-401-private-403-retained','probe=expiry-rejected-stale-list',

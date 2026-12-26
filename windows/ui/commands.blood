@@ -117,7 +117,7 @@ priv fn run_command(mut app:App,id:u64) needs {Win,Callbacks,Com,std.Unsafe} {
     if id==FETCH_SESSION {request_signed_comments(mut app);return}
     if id==FETCH {
         let previous=app.m.video_id.clone()
-        load_by_id(mut app,previous)
+        lookup_id(mut app,previous,.PublicOnly)
         return
     }
     if id==SAVE_CURRENT {
