@@ -23,7 +23,7 @@ priv fn stored_expiry(mut app:App,stage:str) -> bool needs {Win,Callbacks,Com,st
     service_account(mut app)
     if app.account.checking.thread!=0 || app.account.stale.len()!=0 || app.account.current is .Some(_) ||
        app.account.phase!=.Idle || app.m.config.restore_login || app.account.store.raw!="{}" ||
-       app.m.login_unknown || app.m.login_status!=WEB_NEED_LOGIN || !no_browser(app) {return false}
+       app.m.login_unknown || app.m.login_status!=WEB_EXPIRED || !no_browser(app) {return false}
     log("probe=stored-expiry-no-browser-or-check")
     wait_session(mut app)
 }

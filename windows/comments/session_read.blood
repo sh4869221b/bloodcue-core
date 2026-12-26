@@ -1,8 +1,7 @@
 namespace player
 
-/// Only an explicit request for the current video's comments uses a
-/// protected login. Do not persist thread keys, signed watch responses,
-/// or their rows in the public snapshot, merged history, or settings.
+/// Both ordinary reads with a verified account and the manual command
+/// use this worker. Its rows must never become a snapshot or history seed.
 priv const FETCH_SESSION:u64=919
 priv fn signed_comments(video:str,ticket:ProtectedLogin,cancel:u64) -> bloodcue.Batch
     needs {Win} fails {browse.Failure}
@@ -45,24 +44,44 @@ priv fn request_signed_comments(mut app:App) needs {Win,Callbacks,std.Unsafe} {
         return
     }
     app.flow.intent=.None
+    app.flow.following=.None
     app.flow.auto=false
     start_lookup(mut app,.Session,"")
 }
 
 priv fn forget_account_comments(mut app:App) needs {Win} {
-    if !holds_login(app.account,app.flow.request_login) {
+    let disabled=app.m.config.offline || app.m.config.clear_login
+    let lost=app.flow.display_login is .Some(_) && (disabled || !holds_login(app.account,app.flow.display_login))
+    let stale=app.flow.request_login is .Some(_) && (disabled || !holds_login(app.account,app.flow.request_login))
+    let changed=app.flow.following is .Some(read) && read.revision!=app.account.revision
+    if !lost && !stale && !changed {return}
+    let previous=app.flow.following
+    let history=history_view(app.flow)
+    let reading=app.flow.op is .Some(.ShowHistory)
+    if changed || stale {
         stop_lookup(mut app.flow)
         app.flow.detail=""
-        refresh_badge(mut app)
+        app.flow.past_summary=""
+        if previous is .Some(prior) && !app.m.config.offline && !app.m.demo &&
+            app.m.media!="" && bloodcue.valid_id(app.m.video_id) && !app.flow.blocked {
+            app.flow.intent=prior.intent
+        } else if reading {app.flow.op=.Some(.ShowHistory)}
     }
-    if holds_login(app.account,app.flow.display_login) {return}
-    app.flow.display_login=.None
-    app.flow.source=.Unread
-    app.flow.seed=false
-    app.flow.warning=""
-    app.flow.saved=""
-    clear_rows(mut app.m)
-    apply_filters(mut app)
+    if lost {
+        app.flow.display_login=.None
+        app.flow.source=.Unread
+        app.flow.seed=false
+        app.flow.warning=""
+        app.flow.saved=""
+        app.flow.past_summary=""
+        clear_rows(mut app.m)
+        apply_filters(mut app)
+        // Do not interrupt an explicit file/history read. A cache read
+        // also works offline and never inherits the old session scope.
+        if !lookup_busy(app.flow) && bloodcue.valid_id(app.m.video_id) && app.m.media!="" && !app.m.demo {
+            app.flow.op=if history {.Some(.ShowHistory)} else {.Some(.Cache)}
+        }
+    }
     refresh_badge(mut app)
 }
 

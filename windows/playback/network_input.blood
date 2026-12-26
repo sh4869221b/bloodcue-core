@@ -3,7 +3,10 @@ namespace player
 /// The adapter owns the running transport. The common decoder borrows
 /// the initial loopback URL only until both source readers have opened.
 /// The canonical watch ID and title are the only publishable fields.
-priv struct NetworkInput { generation:u64,url:str,id:str,title:str,refresh:bool=false,login:Option<u64>=.None,notice:u64=0 }
+priv struct NetworkInput {
+    generation:u64,url:str,id:str,title:str,refresh:bool=false,login:Option<u64>=.None,notice:u64=0
+    comments:Option<PlaybackComments>=.None
+}
 
 /// Re-check the capability issued by our own loopback worker. No user or
 /// service URL can become a Media Foundation source through this adapter.

@@ -1,0 +1,178 @@
+"""Exercise the native comment UI with invented account proofs and loopback JSON."""
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+MARKERS = (
+    "automatic-signed-no-cache",
+    "explicit-public-and-ordinary-id",
+    "offline-restore-no-guest-race",
+    "refusal-rate-network-invalid-no-downgrade",
+    "video-change-rejected-old-reply",
+    "partial-public-no-past",
+    "independent-guest-baseline-protected-past",
+    "account-switch-rejected-success-and-401",
+    "logout-no-prior-history-or-rows",
+    "expired-watch-guest-no-browser",
+    "automatic-guest-snapshot",
+    "local-expiry-discarded-result",
+    "missing-viewer-guest",
+    "profile-automatic-ok",
+)
+PRIVATE = (b"synthetic-app-test", b"second-synthetic-account", b"synthetic-access",
+           b"user_session=", b"threadKey", b"viewer", b"older-page", b"signed-sm", b"second-sm")
+
+
+def require(condition: bool, message: str):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def response(key, before):
+    guest = key.startswith("guest-")
+    row = {
+        "body": "older-page" if before else key,
+        "vposMs": 100 if before else 500,
+        "id": "previous" if before else "current",
+        "postedAt": ("2021-01-01T00:00:00Z" if before else
+                     "2022-01-01T00:00:00Z" if guest else "2022-01-01T00:00:03Z"),
+        "userId": "922",
+    }
+    rows = [row]
+    if key == "guest-sm16":
+        rows.append({"id": "incomplete", "body": "missing-position"})
+    thread = {"id": "205" if guest else "105", "fork": "main", "commentCount": len(rows), "comments": rows}
+    return {"meta": {"status": 200}, "data": {"threads": [thread]}}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        try:
+            require(self.path == "/v1/threads" and not self.headers.get("Cookie")
+                    and not self.headers.get("Authorization"), "unexpected request")
+            size = int(self.headers["Content-Length"])
+            require(1 <= size <= 65536, "unexpected length")
+            obj = json.loads(self.rfile.read(size))
+            key = obj["threadKey"]
+            require(re.fullmatch(r"(?:guest|signed|second|retired)-sm(?:9|1\d|20)", key), "unexpected key")
+            before = obj["additionals"].get("when")
+            require(before is None or (key == "signed-sm9" and before == 1640995201),
+                    "past cursor must come from the public baseline")
+            require(obj == {
+                "params": {"language": "ja-jp", "targets": [
+                    {"id": "205" if key.startswith("guest-") else "105", "fork": "main"}
+                ]},
+                "threadKey": key,
+                "additionals": {} if before is None else {"when": before},
+            }, "unprojected watch data")
+            self.server.posts.append((key, before))
+            status = {"signed-sm11": 401, "retired-sm19": 401, "retired-sm14": 429}.get(key, 200)
+            payload = json.dumps(response(key, before)).encode("utf-8")
+            if key == "retired-sm20":
+                payload = b'{"meta":{"status":401}}'
+        except Exception:
+            self.server.errors.append("invalid request")
+            status, payload = 400, b"{}"
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+def run(exe, product, trial, server):
+    # Run in an isolated directory including the local filename entry point.
+    placed = trial / exe.name
+    shutil.copyfile(exe, placed)
+    for name in ("sync.mp4", "sm9.mp4"):
+        shutil.copyfile(Path(__file__).resolve().parents[1] / "testdata/sync.mp4", trial / name)
+    profile = trial / f"BloodCue{product}Probe-Automatic"
+    if os.name == "nt":
+        command, folder = [str(placed)], str(profile)
+    else:
+        command, folder = ["wine64", str(placed)], f"C:\\{trial.name}\\{profile.name}"
+    env = dict(os.environ, BLOOD_TRACE="1", BLOODCUE_PROFILE_STEP="automatic",
+               BLOODCUE_COMMENT_PORT=str(server.server_port))
+    proc = subprocess.run(command + ["--profile-dir", folder, "--demo"], cwd=trial, env=env,
+                          capture_output=True, timeout=100)
+    markers = [line[6:] for line in proc.stdout.decode("utf-8", errors="replace").splitlines()
+               if re.fullmatch(r"probe=[A-Za-z0-9_-]+", line)]
+    for name in markers:
+        if name in MARKERS or name.endswith(("-failed", "-timeout")):
+            print(f"{product} probe={name}", flush=True)
+    require(not server.errors, "invalid request on the loopback wire")
+    require(proc.returncode == 0, f"{product} native automatic probe failed ({proc.returncode})")
+    require(all(name in markers for name in MARKERS), "missing native checks")
+    require(not any(token in proc.stdout + proc.stderr for token in PRIVATE[:5]), "unexpected trace data")
+    require(markers[:markers.index(MARKERS[0])].count("signed-sm9") == 1,
+            "duplicate watch before the first signed result")
+    guest = markers[markers.index("expired-watch-guest-no-browser"):markers.index("automatic-guest-snapshot")]
+    require(guest.count("guest-sm9") == 1,
+            "duplicate watch during guest playback")
+    if product == "Stream":
+        require(markers.count("consumed-playback-plan") == 2, "missing relay handoff")
+        require("reused-key-refresh-once-never-on-limit" in markers
+                and "expired-stream-initial-public-retry" in markers, "missing stream coverage")
+        for number in (19, 20):
+            require(server.posts.count((f"retired-sm{number}", None)) == 1
+                    and markers.count(f"signed-sm{number}") == 1, "unexpected key renewal")
+        require(server.posts.count(("retired-sm14", None)) == 1 and markers.count("signed-sm14") == 1,
+                "retried after rate limit")
+    else:
+        require("local-sidecar-and-mismatch-before-watch" in markers, "missing sidecar check")
+    between = markers[markers.index(MARKERS[1]):markers.index(MARKERS[2])]
+    require(not any(m.startswith("guest-") for m in between), "guest read during restore")
+    calls = collections.Counter(server.posts)
+    require(calls["signed-sm9", 1640995201] == 1, "expected exactly one past page")
+    require(calls["signed-sm11", None] == 1, "unexpected thread retry")
+    for blocked in (11, 13, 14, 15, 18):
+        require(f"guest-sm{blocked}" not in markers, "unexpected guest fallback after refusal")
+    require(calls["guest-sm12", None] == 1 and calls["second-sm12", None] == 1,
+            "old watch failure interfered with the current session")
+    files = [path for path in profile.rglob("*") if path.is_file()]
+    require(files, "empty profile")
+    archives = [path for path in files if path.suffix == ".past"]
+    require(len(archives) == 1 and re.fullmatch(r"[0-9a-f]{64}\.past", archives[0].name)
+            and re.fullmatch(rb"[0-9a-f]+", archives[0].read_bytes()), "unprotected past history")
+    for path in files:
+        data = path.read_bytes()
+        require(not any(token in data for token in PRIVATE), "private data persisted in profile")
+    for name in ("sm9.json", "sm9.history.json", "sm12.json"):
+        present = [p for p in files if p.name == name and p.parent.name == "comments"]
+        require(len(present) == 1 and b"guest-sm" in present[0].read_bytes(), "missing public rows")
+    print(f"{product} automatic comments verified ({len(server.posts)} synthetic thread requests)")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exe", type=Path, required=True)
+    parser.add_argument("--product", choices=("Local", "Stream"), required=True)
+    args = parser.parse_args()
+    parent = None if os.name == "nt" else Path(os.environ["WINEPREFIX"]) / "drive_c"
+    with tempfile.TemporaryDirectory(prefix="BloodCue-Auto-", dir=parent) as trial, \
+            ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.posts, server.errors = [], []
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            run(args.exe.resolve(), args.product, Path(trial), server)
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+if __name__ == "__main__":
+    main()

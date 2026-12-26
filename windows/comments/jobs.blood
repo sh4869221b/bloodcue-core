@@ -21,6 +21,8 @@ priv struct CommentQuery {
     video: str
     file: str = ""
     ticket:Option<ProtectedLogin>=.None
+    playback:Option<PlaybackComments>=.None
+    from_archive:bool=false
     rows: Vec<bloodcue.Comment> = []
 }
 
@@ -57,11 +59,21 @@ priv fn file_comments(q:CommentQuery,s:Signing,stop:u64) -> CommentData needs {W
 }
 priv fn query_comments_guarded(q: CommentQuery, stop: u64, gate: u64) -> CommentData needs { Win } {
     if cancelled(stop) { return CommentData {} }
-    if (q.ticket is .Some(_))!=(q.op is .Load(.Session)) {return CommentData {error:"取得方法を確認してください"}}
+    // A proof may authorize a watch or unseal an opt-in history on disk.
+    // Neither public HTTP nor public writers accept one.
+    if !(q.op is .Load(.ShowHistory)) && (q.ticket is .Some(_))!=(q.op is .Load(.Session)) {
+        return CommentData {error:"取得方法を確認してください"}
+    }
     let s = signer(q.profile)
     defer { close_signer(mut s) }
     if !(q.op is .Load(.Sidecar) | .Load(.Manual)) && !bloodcue.valid_id(q.video) {
         return CommentData { error: "動画IDを指定してください" }
+    }
+    if q.playback is .Some(p) {
+        if p.video!=q.video || !(q.op is .Load(.Session) | .Load(.Public)) ||
+            (p.login is .Some(_))!=(q.op is .Load(.Session)) {return CommentData {error:"取得方法を確認してください"}}
+        if reused_batch(p,s,stop) is .Some(result) {return move result}
+        if cancelled(stop) {return CommentData {}}
     }
     let base = match q.op {
         .Load(.Sidecar) | .Load(.Manual) => return file_comments(q, s, stop)
@@ -76,6 +88,10 @@ priv fn query_comments_guarded(q: CommentQuery, stop: u64, gate: u64) -> Comment
     }
     if cancelled(stop) { return CommentData {} }
     let guard = CommitGuard { stop, gate }
+    if q.op is .Load(.ShowHistory) && q.ticket is .Some(proof) {
+        let archive=read_archive(q.profile,q.video,proof,s)
+        return combined_history(move base.data,move archive.data)
+    }
     if q.op is .Store {
         if !cache_write(mut base, q.video, false, q.rows, s, guard) {
             return CommentData { error: if !base.data.ok && !base.data.missing { CACHE_BAD } else { CACHE_FAILED } }
@@ -83,7 +99,9 @@ priv fn query_comments_guarded(q: CommentQuery, stop: u64, gate: u64) -> Comment
         return CommentData { ok: true, saved: true }
     }
     if q.op is .Load(.RefreshHistory) {
-        if !base.data.ok { return move base.data }
+        // A user can have only an opt-in archive. Initialize the public
+        // history from this fresh guest reply, never from the archive.
+        if !base.data.ok && !(base.data.missing && q.from_archive) { return move base.data }
         let batch = guest_batch(q.video, stop)
         let fresh = bind_batch(mut batch, s, false)
         if fresh.error != "" { return CommentData { error: move fresh.error } }

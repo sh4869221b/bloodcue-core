@@ -14,7 +14,7 @@ priv enum PastAction { Base, Page, Publish }
 
 /// The private page key and the result never coexist. A reply consumes
 /// its key and the worker consumes the reply before another request starts.
-priv enum PastPhase { Idle, Pending, Delay, Awaiting(str), Received(str), Working(PastAction) }
+priv enum PastPhase { Idle, Pending, PublicSeed, Delay, Awaiting(str), Received(str), Working(PastAction) }
 
 priv const PAGE_SIZE:u64=500
 priv const PAGE_LIMIT:u64=3
@@ -28,6 +28,11 @@ priv struct PastGuard {
 }
 priv struct PastFetch {
     phase: PastPhase = .Idle
+    login:Option<u64>=.None
+    // In a signed view this set marks the independent public baseline.
+    // The ordinary signed rows stay in Model and never enter the writer.
+    baseline:Set<str> = Set.new()
+    boundary:u64=0
     id:str=""
     goal:u64=0
     page:u64=0
@@ -44,6 +49,7 @@ priv struct PastFetch {
 @std.Json(deny_unknown_fields: true)
 priv struct PastPayload {
     action: PastAction
+    archive:Option<ProtectedLogin>=.None
     profile:str
     video:str
     rows:Vec<bloodcue.Comment>=[]
@@ -141,19 +147,27 @@ priv fn past_guarded(input:PastPayload,stop:u64,gate:u64) -> PastResponse needs 
         if result.error=="" && !fits_history(input.video,result.rows) {return PastResponse {error:HISTORY_FAILED}}
         return result
     }
+    let .Some(proof)=input.archive else {return PastResponse {error:HISTORY_BAD}}
     let base=cache_read(input.profile,input.video,true,s)
     if !base.data.ok && !base.data.missing {return PastResponse {error:HISTORY_BAD}}
-    let domain="history/before/${input.video}"
+    let archive=read_archive(input.profile,input.video,proof,s)
+    if !archive.data.ok && !archive.data.missing {return PastResponse {error:HISTORY_BAD}}
+    let domain="past/before/${input.video}"
+    let prior=mac(s,"history/before/${input.video}",base.doc.raw)
+    if !hash_string(prior) {return PastResponse {error:HISTORY_BAD}}
+    let version=mac(s,"$domain/$prior",archive.doc.raw)
+    if !hash_string(version) {return PastResponse {error:HISTORY_BAD}}
     if input.action is .Base {
-        let merged=past_union(base.data.rows,input.rows,input.need)
+        let old=combined_history(move base.data,move archive.data)
+        if !old.ok && !old.missing {return PastResponse {error:HISTORY_BAD}}
+        let merged=past_union(old.rows,input.rows,input.need)
         if merged.error!="" {return merged}
         if !fits_history(input.video,merged.rows) {return PastResponse {error:HISTORY_FAILED}}
-        merged.tag=mac(s,domain,base.doc.raw)
-        if !hash_string(merged.tag) {return PastResponse {error:HISTORY_BAD}}
+        merged.tag=version
         return merged
     }
-    if !(input.action is .Publish) || !authenticated(s,domain,base.doc.raw,input.tag) ||
-       !cache_write(mut base,input.video,true,input.rows,s,CommitGuard {stop,gate}) {return PastResponse {error:HISTORY_FAILED}}
+    if !(input.action is .Publish) || !hash_string(input.tag) || !std.crypto.ct_eq(version,input.tag) ||
+       !write_archive(mut archive,input.video,input.rows,proof,s,CommitGuard {stop,gate}) {return PastResponse {error:HISTORY_FAILED}}
     PastResponse {count:input.rows.len()}
 }
 @c_fn("bn_past")

@@ -63,6 +63,7 @@ priv struct CommentData {
     ok:bool=false
     missing:bool=false
     expired:bool=false
+    scoped:bool=false
     complete:bool=false
     matched:bool=false
     saved:bool=false

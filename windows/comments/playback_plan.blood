@@ -1,0 +1,71 @@
+namespace player
+
+/// A one-use projection of the watch that actually opened the movie.
+/// It never enters Model, history, the catalog, a URL, or a settings file.
+/// Time is measured from the watch request, including decoder startup.
+priv const COMMENT_PLAN_MS:u64=60000
+@derive(std.Json)
+@std.Json(deny_unknown_fields:true)
+priv struct PlaybackComments {
+    video:str
+    login:Option<u64>
+    issued:u64
+    plan:bloodcue.Plan
+}
+
+priv fn playback_comments(raw:[u8],video:str,login:Option<u64>,issued:u64) -> Option<PlaybackComments> {
+    let plan=if login is .Some(_) {
+        if (browse.viewer_problem(raw,video) ?? .Some(.Invalid)) is .Some(_) {return .None}
+        (bloodcue.plan_for(raw,video) ?? .None)?
+    } else {(bloodcue.guest_plan_for(raw,video) ?? .None)?}
+    if plan.body.len()>65536 {return .None}
+    .Some(PlaybackComments {video:video.clone(),login,issued,plan:move plan})
+}
+priv fn usable_plan(p:PlaybackComments,video:str,login:Option<u64>,now:u64) -> bool {
+    p.video==video && p.login==login && now>=p.issued && now-p.issued<COMMENT_PLAN_MS
+}
+
+/// Only rejection of a reused key merits a single fresh watch under
+/// the original authority. A refusal or rate limit is final for this read.
+priv fn rejected_key(bytes:[u8]) -> bool fails {std.json.Bad} {
+    let stream=std.json.Cursor.new(bytes)
+    let .Some(root)=stream.next_doc()? else {return false}
+    let meta=root.field("meta")?
+    bloodcue.unique_fields(root)? && bloodcue.unique_fields(meta)? &&
+        meta.field("status")?.as_u64()?==401 && stream.at_end()
+}
+priv fn reused_batch(p:PlaybackComments,s:Signing,stop:u64) -> Option<CommentData> needs {Win} {
+    if !usable_plan(p,p.video,p.login,Win.ticks()) {return .None}
+    let http=open_http(.Comments,stop,Win.ticks()) ?? return .Some(CommentData {error:browse.problem(.Network)})
+    defer close_http(move http)
+    let req=HttpsRequest {host:bloodcue.host_name(p.plan.host),path:"/v1/threads",post:.Some(p.plan.body.clone())}
+    let reply=try {request_bytes(http,req)?} catch {
+        HttpFailure.Status(401)=>return .None
+        e=>return .Some(CommentData {error:browse.problem(comment_service_problem(e))})
+    }
+    if cancelled(stop) {return .Some(CommentData {})}
+    if rejected_key(reply) ?? false {return .None}
+    let targets=p.plan.targets.clone()
+    let batch=bloodcue.response_batch(reply,p.video,mut targets) ?? return .Some(CommentData {error:browse.problem(.Invalid)})
+    .Some(bind_batch(mut batch,s,false))
+}
+
+test "playback plans are projection-only, short-lived and tied to a video and login revision" {
+    let raw=r#"{"meta":{"status":200},"data":{"viewer":{"id":99},"video":{"id":"sm9"},"comment":{"nvComment":{"server":"https://nvcomment.nicovideo.jp","threadKey":"test","params":{"targets":[{"id":"105","fork":"main"}]}}},"media":{"token":"secret"}}}"#
+    let signed=playback_comments(raw,"sm9",.Some(1),100).get()?
+    assert usable_plan(signed,"sm9",.Some(1),60099)
+    assert !usable_plan(signed,"sm10",.Some(1),100) && !usable_plan(signed,"sm9",.None,100)
+    assert !usable_plan(signed,"sm9",.Some(2),100) && !usable_plan(signed,"sm9",.Some(1),60100)
+    assert !usable_plan(signed,"sm9",.Some(1),99) && playback_comments(raw,"sm9",.None,100) is .None
+    let guest=raw.replace("{\"id\":99}","null")
+    assert playback_comments(guest,"sm9",.Some(1),100) is .None
+    let public=playback_comments(guest,"sm9",.None,100).get()?
+    assert usable_plan(public,"sm9",.None,100) && !usable_plan(public,"sm9",.Some(1),100)
+    assert playback_comments(raw,"sm10",.Some(1),100) is .None
+    let json=std.json.encode(signed)
+    assert !json.contains("viewer") && !json.contains("secret")
+    assert std.json.decode<PlaybackComments>(json)?.plan.body==signed.plan.body
+    assert rejected_key(r#"{"meta":{"status":401}}"#)?
+    assert !rejected_key(r#"{"meta":{"status":429}}"#)?
+    assert !rejected_key(r#"{"meta":{"status":401}}{}"#)?
+}
