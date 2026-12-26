@@ -10,6 +10,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'login-storage.ps1')
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $dist = Join-Path $root 'dist'
 $trial = Join-Path ([IO.Path]::GetTempPath()) ('BloodCue-' + [guid]::NewGuid().ToString('N'))
@@ -47,10 +48,7 @@ function Invoke-ContractTrial {
             if ($lines -cnotcontains $marker) { throw "$Name $Step missing $marker" }
         }
         $state = if ($Name -eq 'Stream') { 'BloodCueStream' } else { 'NiconeonBlood' }
-        if ((Test-Path -LiteralPath (Join-Path $profile "$state/WebView2")) -or
-            (Test-Path -LiteralPath (Join-Path $profile "$state/BloodCueLogin"))) {
-            throw "$Name $Step created a browser profile"
-        }
+        Assert-LoginStorage (Join-Path $profile $state) -SyntheticLogin:($Step -ceq 'interactive')
         if ($Step -eq 'contract') {
             if ($lines -ccontains 'contract=voice-active') { return $true }
             if ($RequireVoice -or $lines -cnotcontains 'contract=voice-unavailable') {

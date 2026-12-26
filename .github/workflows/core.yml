@@ -32,7 +32,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'core_test.py' -v
           python3 -m py_compile tools/*.py tests/*.py
           for script in tools/*.sh; do bash -n "$script"; done
-      - name: Parse shared Windows tests
+      - name: Parse Windows tests and check login isolation
         shell: pwsh
         run: |
           foreach ($file in Get-ChildItem -LiteralPath tests -Filter *.ps1) {
@@ -41,3 +41,4 @@ jobs:
             $null = [Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$tokens,[ref]$errors)
             if ($errors) { throw ($errors -join [Environment]::NewLine) }
           }
+          ./tests/login-storage.test.ps1

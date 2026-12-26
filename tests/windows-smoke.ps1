@@ -4,6 +4,7 @@ param([Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$Sha256, 
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'login-storage.ps1')
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $label = if ($Stream) { 'Stream' } else { 'Local' }
 $state = if ($Stream) { 'BloodCueStream' } else { 'NiconeonBlood' }
@@ -116,10 +117,7 @@ function Invoke-PlayerTrial {
             throw "Overlay was never published $Name"
         }
         if ($trace -match '765432109876|sm900900900|fixture-privacy-check') { throw 'A trace leaked input data.' }
-        if ((Test-Path -LiteralPath (Join-Path $profile "$state/WebView2")) -or
-            (Test-Path -LiteralPath (Join-Path $profile "$state/BloodCueLogin"))) {
-            throw 'Playback created a browser profile.'
-        }
+        Assert-LoginStorage (Join-Path $profile $state)
         if (-not $Stream) {
             $panel = Get-Content -Raw -LiteralPath (Join-Path $profile "$state/file-panel.json") | ConvertFrom-Json
             if ($panel.last_path -ne $Movie) { throw 'Unexpected selected media path.' }
