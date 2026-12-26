@@ -42,6 +42,6 @@ Stream の配信は公式の視聴情報と許可応答を検査し、HLS プレ
 - [Local](https://github.com/sh4869221b/bloodcue-local) が従来の Niconeon Blood の履歴を継承します。既存の v0.1.0 と v0.1.1 は当時のソフトウェアを指します。既存の設定・キャッシュ・NG と保存先の識別子も保ちます。
 - [Core](https://github.com/sh4869221b/bloodcue-core) と [Stream](https://github.com/sh4869221b/bloodcue-stream) は分割前の開発版 `39eb7333c6281ff6e6013fca6c9a17c0367aa7a8` から必要なソース・検査・出典を移しました。この値はローカルの開発履歴の識別子です。
 - 両アプリの `bloodcue-core` は gitlink でコミットを固定します。確認にはアプリのルートで `git rev-parse HEAD:bloodcue-core` と `git -C bloodcue-core rev-parse HEAD` を使います。先に Core のテストを行い、両アプリの固定先を同じコミットに更新してから、Windows の各入口で共通のテストを実行します。
-- ビルド手順、試験の応答、保護された認証状態の境界は Core で共有します。Windows のファイル操作と配信の許可・動画リレーは別のアダプターが担当します。ワークフローではリリース作成やバケット変更を行いません。
+- ビルド手順、試験の応答、保護された認証状態の境界は Core で共有します。Windows のファイル操作と配信の許可・動画リレーは別のアダプターが担当します。Core の CI は読み取り専用です。各アプリのリリースは、そのアプリのタグを作成したときだけ行います。
 
 [ビルド](BUILD.md) · [機能の比較](PARITY.md) · [試験結果](VERIFICATION.md) · [出典](../NOTICES.md)

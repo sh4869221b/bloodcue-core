@@ -1,6 +1,6 @@
 # BloodCue Core
 
-[BloodCue Local](https://github.com/sh4869221b/bloodcue-local) と [BloodCue Stream](https://github.com/sh4869221b/bloodcue-stream) が使う **開発中の共有ライブラリ** です。再生位置、音声、コメント一覧、弾幕、ヒートマップ、NG、設定と画面操作を両製品で揃えます。Windows 用プレイヤーに静的に組み込みます。
+[BloodCue Local](https://github.com/sh4869221b/bloodcue-local) と [BloodCue Stream](https://github.com/sh4869221b/bloodcue-stream) が使う **共有ライブラリ** です。再生位置、音声、コメント一覧、弾幕、ヒートマップ、NG、設定と画面操作を両製品で揃えます。Windows 用プレイヤーに静的に組み込みます。
 
 ![Local、Stream、Core のアイコン](docs/screenshots/family.png)
 

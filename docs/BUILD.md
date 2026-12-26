@@ -67,4 +67,4 @@ $ErrorActionPreference = 'Stop'
 
 Core のリポジトリのルートで新しい `RUNNER_TEMP` と `GITHUB_ENV` を用意し、同じ要領で `tools/ci-toolchain.sh` の出力を読み込み、`tools/test-workspace.sh` と `python3 -m unittest discover -s tests -p 'core_test.py' -v` を実行します。Core の `cue` と `browse` に Windows SDK やネットワーク権限は必要ありません。
 
-各 CI の権限はソースの読み取りに限定します。Windows 検証のための成果物の保存期間は 1 日です。リリースを行う処理はありません。[実機の確認票](NUCBOX.md) と [検証範囲](VERIFICATION.md) を参照してください。
+通常の CI は読み取り専用で、Windows 検査用の成果物を 1 日保管します。Core はアプリに静的に組み込まれます。各アプリは公開対象の main と同じコミットを指す新しい版タグでだけ、Windows 検査に合格した ZIP と SHA256SUMS.txt を発行します。書き込み権限は発行ジョブだけにあります。[実機の確認票](NUCBOX.md) と [検証範囲](VERIFICATION.md) を参照してください。

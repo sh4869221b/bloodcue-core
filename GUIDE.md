@@ -4,18 +4,18 @@ Windows x64 用の動画プレイヤーです。手元のファイルには **Lo
 
 ![BloodCue Local、Stream、Core のアプリアイコン](docs/screenshots/family.png)
 
-| 製品 | 最初の操作 | 開発版 |
+| 製品 | 最初の操作 | 実行ファイル・環境 |
 | --- | --- | --- |
 | BloodCue Local | `Ctrl+O` で動画を選ぶか、動画またはフォルダーをドロップ | `BloodCueLocal.exe` |
 | BloodCue Stream | `Ctrl+O` で検索欄へ移動し、語句・動画 ID・公式 URL を入力 | `BloodCueStream.exe` |
 | BloodCue Core | アプリに組み込まれます。別途インストールする必要はありません | Blood 0.0.23 |
 
-**開発版です。** 未署名の x64 用 ZIP を製品ごとに用意します。新ブランドの安定版はまだありません。従来のタグや Scoop は旧製品を指します。実機での Windows メディア機能、サービス上の検索・配信、実アカウントの認証・再開・過去コメント、スピーカーの聴感、日本語 IME、複数画面の DPI は確認が残っています。[検証の範囲](docs/VERIFICATION.md) をご覧ください。
+[Local の配布ページ](https://github.com/sh4869221b/bloodcue-local/releases) と [Stream の配布ページ](https://github.com/sh4869221b/bloodcue-stream/releases) で Windows x64 用 ZIP と SHA-256 を確認できます。実行ファイルは未署名です。旧 Niconeon Blood を終了してから Local を開いてください。実機での Windows メディア機能、サービス上の検索・配信、実アカウントの認証・再開・過去コメント、スピーカーの聴感、日本語 IME、複数画面の DPI は確認が残っています。[検証の範囲](docs/VERIFICATION.md) をご覧ください。
 
 ## 最初に動作を確認する
 
 1. Windows 10 / 11 x64、AVX2 対応 CPU、Media Foundation、Direct3D 11、音声出力を用意します。Windows N ではメディア機能が別途必要です。公式ログイン時のみ Microsoft Edge WebView2 Evergreen ランタイムを使います。
-2. [ビルド手順](docs/BUILD.md) で生成した ZIP の SHA-256 を照合し、製品ごとに新しいフォルダーに展開します。`COMMIT.txt` にアプリ、`CORE_COMMIT.txt` に共有ライブラリの版、`SHA256SUMS.txt` に同梱ファイルのハッシュがあります。
+2. 配布ページから入手した ZIP または [ビルド手順](docs/BUILD.md) で生成した ZIP の SHA-256 を照合し、製品ごとに新しいフォルダーに展開します。`COMMIT.txt` にアプリ、`CORE_COMMIT.txt` に共有ライブラリの版、`SHA256SUMS.txt` に同梱ファイルのハッシュがあります。
 3. 音量を下げて、右上の **… → 同期デモ** を選びます。同梱の 16 秒の合成映像に秒数が出て、短い同期音が鳴ります。上固定・下固定・横に流れる弾幕が計 12 件あります。
 4. 一時停止してから先頭へ戻り、5 秒進めます。**C** で弾幕を隠し、**Ctrl+L** で一覧を開きます。密度と一覧を保ったまま弾幕を戻せます。再開後に下部の倍率から **2×** と **1×** を試せます。
 
