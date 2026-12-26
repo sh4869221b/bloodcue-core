@@ -1,0 +1,68 @@
+namespace player
+
+/// The list may be much narrower than the video. Reading a multi-line
+/// comment must neither seek nor resume tracking as the movie advances.
+priv fn expand_comment(mut d:Dialog,rows:[bloodcue.Comment]) {
+    if d.selected>=rows.len() || !(d.section is .Comments(.Timeline)) {return}
+    stop_tracking(mut d)
+    d.reading.first=bloodcue.remember_row(rows,d.top)
+    d.reading.selection=bloodcue.remember_row(rows,d.selected)
+    d.reading.expanded=true
+    d.reading.popup=Popup {}
+    d.count=0
+    d.s.scroll=0
+    d.s.focus=DIALOG_BACK
+    d.message=""
+    d.problem=false
+    d.s.dirty=true
+}
+priv fn return_to_rows(mut d:Dialog) {
+    d.reading.expanded=false
+    d.s.scroll=0
+    d.scroll_max=0
+    d.s.focus=LIST_AREA
+    d.message=""
+    d.problem=false
+    d.s.dirty=true
+}
+priv fn draw_comment_body(mut d:Dialog,b:Rect,row:bloodcue.Comment) needs {Com,std.Unsafe} {
+    let t=d.s.palette
+    let y=b.y+10.0
+    button(mut d.s,DIALOG_BACK,rect(16.0,y,96.0,34.0),"一覧に戻る",false)
+    let when=bloodcue.time_text(row.ms)
+    let who=token_label(row.poster)
+    let note=rect(124.0,y,b.w-272.0,34.0)
+    fit_label(mut d.s,note,who,13.0,t.muted,false)
+    hit(mut d.s,HINT_ID,note,who,false)
+    button(mut d.s,SELECTED_ROW,rect(b.w-137.0,y,120.0,34.0),"$when へ",false)
+    box(d.s.paint,rect(20.0,y+44.0,b.w-40.0,1.0),t.line)
+    let body=rect(0.0,y+45.0,b.w,maxf(1.0,b.h-55.0))
+    let full=bloodcue.formatted(row.body,.List)
+    let text=paragraph(d.s.paint,full,maxf(1.0,b.w-54.0),16.0)
+    if text.layout==0 {
+        option_hint(mut d.s,body.y+12.0,"本文を表示できません。一覧から開き直してください")
+        return
+    }
+    defer release(text.layout)
+    let top=scroll_content(mut d,body,text.h+25.0)
+    clip(d.s.paint,body)
+    set_ink(d.s.paint,t.text,1.0)
+    paint_layout(slot(d.s.paint.rt,28),d.s.paint.rt,22.0,top,text.layout,d.s.paint.ink,1)
+    unclip(d.s.paint)
+}
+
+test "reading retains the selected row and its anchor without moving to a later timestamp" {
+    let rows=[bloodcue.Comment {ms:0,body:"先頭"},bloodcue.Comment {ms:100,body:"二行目\n末尾"}]
+    let d=Dialog {section:.Comments(.Timeline),count:2,selected:1}
+    expand_comment(mut d,rows)
+    assert d.reading.expanded && d.count==0 && !reading_due(d,rows,900)
+    assert d.s.focus==DIALOG_BACK && !d.reading.follow
+    d.scroll_max=1024
+    d.s.scroll=555
+    return_to_rows(mut d)
+    assert !d.reading.expanded && d.s.scroll==0 && d.scroll_max==0 && d.s.focus==LIST_AREA
+    assert d.selected==1 && d.top==0 && !d.reading.follow
+    d.section=.Comments(.Blocked)
+    expand_comment(mut d,rows)
+    assert !d.reading.expanded
+}

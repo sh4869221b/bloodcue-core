@@ -1,0 +1,177 @@
+namespace player
+
+/// An IRawElementProviderSimple for one polite text region. The HWND
+/// owns a reference. UI Automation can keep other references after the
+/// window closes. No pointer to App, a vector or borrowed string escapes.
+/// x64 and arm64: vtbl, refs, HWND, SRWLOCK, seven vtable slots, reserved,
+/// then a fixed 512 UTF-16 code units. See UIAutomationCore.h.
+priv const LIVE_TEXT:u64=96
+priv const LIVE_SIMPLE:Guid=Guid {a:0x433286fdd6dd68d1,b:0x4cd2a2debe9a6686}
+priv const LIVE_POINTER:i32=-2147467261
+priv struct LiveRegion {
+    provider:u64=0
+    hwnd:u64=0
+    updates:Announcements=Announcements {}
+}
+
+priv fn live_count(p:u64,add:bool) -> u32 needs {Win,std.Unsafe} {
+    Win.srw_lock(p+24)
+    let refs=std.ffi.MutPtr.from_raw<u64>(p+8)
+    let n=if add {refs.read()+1} else {refs.read()-1}
+    refs.write(n)
+    Win.srw_unlock(p+24)
+    if n==0 {let _=Win.free(p)}
+    n.to_u32()
+}
+@c_fn("bc_live_add")
+pub fn live_add(p:u64) -> u32 {
+    provide {std.Unsafe} {provide {Win} {live_count(p,true)}}
+}
+@c_fn("bc_live_release")
+pub fn live_release(p:u64) -> u32 {
+    provide {std.Unsafe} {provide {Win} {live_count(p,false)}}
+}
+@c_fn("bc_live_query")
+pub fn live_query(p:u64,iid:u64,out:u64) -> i32 {
+    provide {std.Unsafe} {provide {Win} {
+        if iid==0 || out==0 {return LIVE_POINTER}
+        let key=std.ffi.Ptr.from_raw<Guid>(iid).read()
+        let result=std.ffi.MutPtr.from_raw<u64>(out)
+        let unknown=Guid {a:0,b:0x46000000000000c0}
+        if !same_guid(key,unknown) && !same_guid(key,LIVE_SIMPLE) {
+            result.write(0)
+            return -2147467262i32
+        }
+        let _=live_count(p,true)
+        result.write(p)
+        0i32
+    }}
+}
+@c_fn("bc_live_options")
+pub fn live_options(_p:u64,out:u64) -> i32 {
+    provide {std.Unsafe} {
+        if out==0 {return LIVE_POINTER}
+        std.ffi.MutPtr.from_raw<u32>(out).write(2)
+        0i32
+    }
+}
+@c_fn("bc_live_pattern")
+pub fn live_pattern(_p:u64,_which:u32,out:u64) -> i32 {
+    provide {std.Unsafe} {
+        if out==0 {return LIVE_POINTER}
+        std.ffi.MutPtr.from_raw<u64>(out).write(0)
+        0i32
+    }
+}
+@c_fn("bc_live_property")
+pub fn live_property(p:u64,id:u32,out:u64) -> i32 {
+    provide {std.Unsafe} {provide {Win} {
+        if out==0 {return LIVE_POINTER}
+        // 24-byte VARIANT on 64-bit Windows, default to VT_EMPTY.
+        let result=std.ffi.MutPtr.from_raw<u64>(out)
+        result.write(0)
+        result.write_at(1,0)
+        result.write_at(2,0)
+        if id==30005 {
+            Win.srw_lock(p+24)
+            let copy=Win.bstr_copy(p+LIVE_TEXT)
+            Win.srw_unlock(p+24)
+            if copy==0 {return -2147024882i32}
+            result.write(8)
+            result.write_at(1,copy)
+        } else if id==30135 || id==30003 {
+            result.write(3)
+            result.write_at(1,if id==30135 {1u64} else {50020u64})
+        } else if id==30016 || id==30017 || id==30010 {
+            result.write(11)
+            result.write_at(1,65535)
+        }
+        0i32
+    }}
+}
+@c_fn("bc_live_host")
+pub fn live_host(p:u64,out:u64) -> i32 {
+    provide {std.Unsafe} {provide {Win} {
+        if out==0 {return LIVE_POINTER}
+        std.ffi.MutPtr.from_raw<u64>(out).write(0)
+        Win.srw_lock(p+24)
+        let h=std.ffi.Ptr.from_raw<u64>(p+16).read()
+        Win.srw_unlock(p+24)
+        if h==0 {return 0i32}
+        Win.uia_host(h,out)
+    }}
+}
+
+@c_fn("bc_live_window")
+pub fn live_window(h:u64,msg:u32,w:u64,l:u64) -> u64 {
+    provide {std.Unsafe} {provide {Win} {
+        if msg==0x84 {return BAD_HANDLE} // HTTRANSPARENT
+        if msg==0x3d && (l&0xffffffff)==0xffffffe7 {
+            let p=Win.user_get(h,-21)
+            if p!=0 {
+                std.ffi.MutPtr.from_raw<u64>(p+88).write(1)
+                return Win.uia_return(h,w,l,p)
+            }
+        }
+        Win.defproc(h,msg,w,l)
+    }}
+}
+priv fn region_class() -> str {"BloodCueLiveRegion"}
+priv fn open_region(parent:u64) -> LiveRegion needs {Win,Callbacks,std.Unsafe} {
+    let module=Win.module(0)
+    let cls=wide(region_class())
+    let buffer=Win.alloc(64,cls.len()*2)
+    if buffer==0 {return LiveRegion {}}
+    defer {let _=Win.free(buffer)}
+    Win.copy_wide(buffer,cls,cls.len()*2)
+    let wc:[u64;9]=[0,Callbacks.live_window_fn().raw(),0,module,0,0,0,0,buffer]
+    if Win.register(wc)==0 && Win.last_error()!=1410 {return LiveRegion {}}
+    let p=Win.alloc(64,LIVE_TEXT+1024)
+    if p==0 {return LiveRegion {}}
+    // Like the native search edit, this child has its own UIA identity.
+    // It never takes focus or intercepts clicks.
+    let h=Win.window(0x08000020,cls,wide(""),0x50000000,0,0,1,1,parent,0,module,0)
+    if h==0 {let _=Win.free(p);return LiveRegion {}}
+    let v=std.ffi.MutPtr.from_raw<u64>(p)
+    v.write(p+32)
+    v.write_at(1,1)
+    v.write_at(2,h)
+    v.write_at(4,Callbacks.live_query_fn().raw())
+    v.write_at(5,Callbacks.live_add_fn().raw())
+    v.write_at(6,Callbacks.live_release_fn().raw())
+    v.write_at(7,Callbacks.live_options_fn().raw())
+    v.write_at(8,Callbacks.live_pattern_fn().raw())
+    v.write_at(9,Callbacks.live_property_fn().raw())
+    v.write_at(10,Callbacks.live_host_fn().raw())
+    let _=Win.user_set(h,-21,p)
+    LiveRegion {hwnd:h,provider:p}
+}
+
+priv fn close_region(mut live:LiveRegion) needs {Win,Com,std.Unsafe} {
+    let p=live.provider
+    if p==0 {return}
+    let h=live.hwnd
+    Win.srw_lock(p+24)
+    std.ffi.MutPtr.from_raw<u64>(p+16).write(0)
+    std.ffi.MutPtr.from_raw<u16>(p+LIVE_TEXT).write(0)
+    Win.srw_unlock(p+24)
+    if Win.is_window(h)!=0 && Win.user_get(h,-21)==p {
+        let _=Win.user_set(h,-21,0)
+        if std.ffi.Ptr.from_raw<u64>(p+88).read()!=0 {let _=Win.uia_return(h,0,0,0)}
+        let _=Win.destroy(h)
+    }
+    release(p)
+    live=LiveRegion {}
+}
+priv fn announce_status(mut live:LiveRegion,m:Model) needs {Win} {
+    let p=live.provider
+    if p==0 {return}
+    let text=status_update(mut live.updates,m)
+    if text=="" {return}
+    let chars=wide(ellipsis_for(text,240,0))
+    if chars.len()>512 {return}
+    Win.srw_lock(p+24)
+    Win.copy_wide(p+LIVE_TEXT,chars,chars.len()*2)
+    Win.srw_unlock(p+24)
+    if Win.uia_listening()!=0 {let _=Win.uia_raise(p,20024)}
+}

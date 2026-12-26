@@ -1,0 +1,149 @@
+namespace browse
+
+@derive(Copy, Eq, std.Json)
+pub enum Service { Public, Signed, Snapshot, GuestWatch, SignedWatch }
+
+/// Request paths are constructed in this package, not accepted from a
+/// response or saved string. Only typed first-party endpoints can use native login.
+@derive(std.Json)
+pub struct Request { service: Service, path: str }
+
+pub fn hostname(s: Service) -> str {
+    match s {
+        .Public | .Signed => API
+        .Snapshot => SNAPSHOT
+        .GuestWatch | .SignedWatch => "www.nicovideo.jp"
+    }
+}
+pub fn credentials(s: Service) -> bool { s is .Signed | .SignedWatch }
+pub fn page_size(s: Section) -> u64 {
+    match s {
+        .Search | .Tag => 32
+        .Videos | .List | .Series => 100
+        _ => 24
+    }
+}
+priv fn api_key(o: Order) -> str {
+    match o {
+        .Hot => "hot", .Personal => "personalized", .Date => "registeredAt", .Views => "viewCount",
+        .CommentDate => "lastCommentTime", .Likes => "likeCount", .Comments => "commentCount",
+        .Lists => "mylistCount", .Duration => "duration"
+    }
+}
+priv fn snapshot_sort(o: Order) -> Option<str> {
+    let key = match o {
+        .Hot | .Personal => return .None
+        .Date => "startTime", .Views => "viewCounter", .CommentDate => "lastCommentTime",
+        .Likes => "likeCounter", .Comments => "commentCounter", .Lists => "mylistCounter",
+        .Duration => "lengthSeconds"
+    }
+    .Some(key)
+}
+pub fn snapshot(r: Route) -> Option<Request> {
+    if !valid(r) || !search(r.section) || r.page*32 >= 100000 {return .None}
+    let sort=snapshot_sort(r.order)?
+    let direction=if r.ascending {"%2B"} else {"-"}
+    let targets=if r.section==.Tag {"tagsExact"} else {"title,description,tags"}
+    let fields="contentId,title,lengthSeconds,viewCounter,commentCounter,thumbnailUrl,tags,userId,channelId,startTime,lastCommentTime,likeCounter,mylistCounter"
+    .Some(Request {service:.Snapshot,path:"/api/v2/snapshot/video/contents/search?q=${component(r.key)}&targets=$targets&fields=$fields&_sort=$direction$sort&_limit=32&_offset=${r.page*32}&_context=BloodCueStream"})
+}
+pub fn request(r: Route, signed: bool, now_ms: u64) -> Option<Request> {
+    if !valid(r) || (private_page(r.section) && !signed) {return .None}
+    let k=r.key
+    let page="page=${r.page+1}&pageSize=${page_size(r.section)}"
+    let mask="sensitiveContents=mask"
+    let service:Service=if signed {.Signed} else {.Public}
+    let path=match r.section {
+        .History | .Favorites => return .None
+        .Search | .Tag => {
+            let by=if r.section==.Tag {"tag"} else {"keyword"}
+            let sort=api_key(r.order)
+            let order=if !ordered(r.order) {"none"} else if r.ascending {"asc"} else {"desc"}
+            "/v2/search/video?$by=${component(k)}&$page&sortKey=$sort&sortOrder=$order&channelVideoListingStatus=included&selectContentType=long&$mask&_language=ja-jp"
+        }
+        .Videos => {
+            service=.Public
+            "/v3/users/$k/videos?$page&q=&sortKey=registeredAt&sortOrder=desc&_language=ja-jp&$mask&selectContentType=long"
+        }
+        .Lists => {
+            service=.Public
+            "/v1/users/$k/mylists?$page&sampleItemCount=1&$mask"
+        }
+        .List => {service=.Public;"/v2/mylists/$k?$page&$mask"}
+        .MyLists => "/v1/users/me/mylists?$page&sampleItemCount=1&$mask"
+        .Mine => "/v1/users/me/mylists/$k?$page"
+        .SeriesIndex => "/v1/users/$k/series?$page"
+        .Series => "/v2/series/$k?$page"
+        .Watch => {
+            service=if signed {.SignedWatch} else {.GuestWatch}
+            let variant=if signed {"v3"} else {"v3_guest"}
+            "/api/watch/$variant/$k?actionTrackId=BloodCue01_$now_ms"
+        }
+    }
+    .Some(Request {service,path})
+}
+
+test "catalog input has no raw URL authority and preserves Unicode searches" {
+    let watch=input("  SM9 ",SearchOptions {order:.Date}).get()?
+    assert watch.section==.Watch && watch.key=="sm9" && link(watch)=="https://www.nicovideo.jp/watch/sm9"
+    for s in ["https://nico.ms/sm9?ref=sample","https://www.nicovideo.jp/watch/sm9?ref=10#abc","https://nicovideo.jp/watch/SM9/"] {
+        assert parse_link(s)==.Some(watch.clone())
+    }
+    for s in ["https://www.nicovideo.jp.evil.example/watch/sm9","https://evil.example@www.nicovideo.jp/watch/sm9",
+        "https://www.nicovideo.jp:443/watch/sm9","https://www.nicovideo.jp/watch/%73m9",
+        "https://www.nicovideo.jp/x/../watch/sm9","https://www.nicovideo.jp/search/%00bad",
+        "https://www.nicovideo.jp/watch/\\sm9","http://www.nicovideo.jp/watch/sm9","//other.example","file:///C:/x"] {
+        assert input(s,SearchOptions {order:.Date}) is .None
+    }
+    for order in ORDERS {
+        for tag in [true,false] {
+            let route=input(" 雪 & 花+100%/？ ",SearchOptions {tag,order,ascending:true}).get()?
+            assert parse_link(link(route))==.Some(route.clone())
+            let q=request(route,true,0).get()?
+            assert q.service==.Signed && q.path.contains("&page=1&pageSize=32&") && q.path.contains("%26")
+            assert q.path.contains("sensitiveContents=mask")
+            assert (snapshot(route) is .Some(_))==ordered(order)
+        }
+    }
+}
+test "owner, series and public and private lists stay distinct" {
+    for s in [Section.Videos,.Lists,.SeriesIndex,.List,.Mine,.Series] {
+        let r=Route {section:s,key:"123"}
+        assert parse_link(link(r))==.Some(r.clone())
+        assert (request(r,false,123) is .None)==private_page(s)
+        if s is .Videos | .Lists | .List {assert request(r,true,123).get()?.service==.Public}
+        assert request(Route {section:s,key:"123?x=1"},true,123) is .None
+    }
+    assert parse_link("https://www.nicovideo.jp/my/mylist/#/42").get()?.section==.Mine
+    assert request(Route {section:.History},true,0) is .None
+    assert request(Route {section:.MyLists},false,0) is .None
+    assert request(Route {section:.Watch,key:"sm2"},true,78).get()?.path=="/api/watch/v3/sm2?actionTrackId=BloodCue01_78"
+    assert share("sm2",5900)=="https://www.nicovideo.jp/watch/sm2?from=5"
+}
+
+test "time and page survive navigation and sharing without leaking tracking fields to API requests" {
+    for address in ["https://nico.ms/sm9?from=18","https://www.nicovideo.jp/watch/sm9?from=18&ref=other#abc"] {
+        let r=parse_link(address).get()?
+        assert r.start==18 && canonical(r)=="https://www.nicovideo.jp/watch/sm9"
+        assert link(r)==share("sm9",18000) && parse_link(link(r))==.Some(r.clone())
+        let plain=Route {section:.Watch,key:"sm9"}
+        assert request(r,true,100).get()?.path==request(plain,true,100).get()?.path
+    }
+    for section in [Section.Search,.Tag,.List,.Videos,.Mine,.Series] {
+        let r=Route {section,key:"42",page:3}
+        if search(section) {r.order=.Date;r.ascending=true}
+        assert parse_link(link(r))==.Some(r.clone()) && link(r).contains("page=4")
+    }
+    for tail in ["watch/sm9?from=2&from=3","watch/sm9?from=99999","watch/sm9?from=-1",
+        "search/a?page=0","search/a?page=10001","mylist/123?page=1&page=2"] {
+        assert parse_link("$HOME$tail") is .None
+    }
+}
+
+test "go-nico-list sharing is explicit and carries no account state or page" {
+    let mine=Route {section:.Mine,key:"123",page:3}
+    assert list_url(mine).get()?=="https://www.nicovideo.jp/mylist/123"
+    assert link(mine)!=list_url(mine).get()?
+    assert list_url(Route {section:.Videos,key:"8",page:1}).get()?=="https://www.nicovideo.jp/user/8"
+    assert list_url(Route {section:.MyLists}) is .None && list_url(Route {section:.Mine,key:"0"}) is .None
+}

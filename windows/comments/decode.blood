@@ -1,0 +1,80 @@
+namespace player
+
+priv const BAD_ROWS:str="コメントの本文または再生時刻が不正です"
+priv const BAD_FILE:str="yt-dlp のコメント形式を確認してください"
+priv const ID_MISMATCH:str="コメントファイルの動画IDが一致しません"
+
+priv const TOO_MANY:str="コメントは 15,000 件までです"
+priv const EMPTY_FILE:str="コメントファイルにコメントがありません"
+
+priv fn parse_sidecar(bytes:[u8],video:str,filename:str) -> bloodcue.Batch fails {std.json.Bad} {
+    if bytes.len()>MAX_SIDECAR {return bloodcue.Batch {error:"コメントファイルは 16 MiB までです"}}
+    let start=if bytes.len()>=3 && bytes[0]==239 && bytes[1]==187 && bytes[2]==191 {3u64} else {0u64}
+    let id = match filename_id(filename) {
+        .Conflict => return bloodcue.Batch {error: ID_MISMATCH}
+        .Found(value) if video != "" && video != value => return bloodcue.Batch {error: ID_MISMATCH}
+        .Found(value) => value.clone()
+        .Missing => ""
+    }
+    let root=std.json.Cursor.new(bytes[start..bytes.len()])
+    let out=bloodcue.Batch {}
+    loop {
+        let item=match root.next_elem()? {.None=>break,.Some(x)=>x}
+        if out.rows.len()>=bloodcue.MAX_ROWS {return bloodcue.Batch {error:TOO_MANY}}
+        let parsed = try { bloodcue.parse_raw(item, .Sidecar)? } catch {
+            bloodcue.RowIssue.Fields => return bloodcue.Batch { error: BAD_FILE }
+            bloodcue.RowIssue.Commands => return bloodcue.Batch { error: "コマンドは 1 件につき 64 個までです" }
+            bloodcue.RowIssue.BodyOrTime => return bloodcue.Batch { error: BAD_ROWS }
+            _ => ?
+        }
+        if parsed.explicit_id is .Some(actual) {
+            if (id != "" && id != actual) || (video != "" && video != actual) { return bloodcue.Batch { error: ID_MISMATCH } }
+            id = actual.clone()
+        }
+        out.rows.push(move parsed)
+    }
+    if !root.at_end() {return bloodcue.Batch {error:BAD_FILE}}
+    if out.rows.len()==0 {return bloodcue.Batch {error:EMPTY_FILE}}
+    if id==video {out.video=id}
+    out.complete=true
+    out
+}
+test "strict sidecars detect ID conflicts, trailing data, duplicates and command bombs" {
+    let src=r#" [{"body":"  あ\nい","vposMs":77,"commands":["big","shita"],"USERID":"43"},{"body":"2","vposMs":4,"videoId":"Sm53"}]"#
+    let batch=parse_sidecar(src,"sm53","clip.json")?
+    assert batch.complete && batch.rows.len()==2 && batch.video=="sm53"
+    assert batch.rows[0].user=="" && batch.rows[0].row.size==38 && batch.rows[0].row.body=="  あ\nい"
+    assert parse_sidecar(src,"sm9","clip.json")?.error==ID_MISMATCH
+    assert parse_sidecar(src,"sm53","sm53 sm18.json")?.error==ID_MISMATCH
+    assert !parse_sidecar("$src []","","x.json")?.complete
+    let excess=std.text.repeat("\"x\",",64)
+    let too_many="[{\"body\":\"1\",\"vposMs\":0,\"commands\":[${excess}\"x\"]}]"
+    for s in [too_many,"[]",r#"[{"body":"x","vposMs":-1}]"#,r#"[{"body":"x","vposMs":1,"vposMs":2}]"#,r#"[{"body":"a","vposMs":1,"userId":"1","User_ID":"2"}]"#,r#"[{"body":"y","vposMs":1},{"body":"z"}]"#] {
+        assert !parse_sidecar(s,"","x.json")?.complete
+    }
+}
+test "local row failures abort while public row failures never authorize an incomplete snapshot" {
+    let prefix = r#"{"meta":{"status":200},"data":{"threads":[{"id":"1","fork":"main","comments":"#
+    let suffix = r#"}]}}"#
+    let valid = r#"{"body":"有効","vposMs":0}"#
+    let bad = r#"{"body":"時刻不正","vposMs":-1}"#
+    let rows = "[$valid,$bad]"
+    let local = parse_sidecar(rows, "sm9", "sm9.comments.json")?
+    assert local.error == BAD_ROWS && local.rows.len() == 0
+    let targets: Vec<bloodcue.ThreadKey> = [bloodcue.ThreadKey { id: "1", fork: "main" }]
+    let reply = bloodcue.response_batch("$prefix$rows$suffix", "sm9", mut targets)?
+    assert reply.error == "" && !reply.complete && reply.rows.len() == 1
+    assert reply.rows[0].row.body == "有効" && reply.rows[0].row.ms == 0
+    targets[0].seen = false
+    assert bloodcue.response_batch("$prefix[$bad]$suffix", "sm9", mut targets)?.error == bloodcue.BAD_REMOTE
+    targets[0].seen = false
+    let wrong_type = r#"{"body":"型不正","vposMs":"10"}"#
+    let invalid = "$prefix[$valid,$wrong_type]$suffix"
+    assert (try bloodcue.response_batch(invalid, "sm9", mut targets)) is .Err(_)
+    assert (try parse_sidecar("[$valid,$wrong_type]", "sm9", "sm9.comments.json")) is .Err(_)
+    targets[0].seen = false
+    let wrong_id = r#"{"body":"他動画","vposMs":10,"videoId":"sm20"}"#
+    assert bloodcue.response_batch("$prefix[$valid,$wrong_id]$suffix", "sm9", mut targets)?.error == bloodcue.BAD_REMOTE
+}
+
+priv const MAX_SIDECAR:u64=16777216

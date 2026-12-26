@@ -1,0 +1,135 @@
+namespace player
+
+/// Screen pixels for normal bounds. The saved DPI is used only for
+/// resizing. Preserve negative coordinates on left-hand monitors.
+@derive(Copy,Eq,std.Json)
+@std.Json(deny_unknown_fields:true)
+priv struct WindowBox {
+    code:u64=0
+    left:i32
+    top:i32
+    width:i32
+    height:i32
+    dpi:u32=96
+    maximized:bool=false
+}
+priv struct WindowMemory {
+    file:Document=Document {}
+    boxes:Vec<WindowBox>=[]
+}
+
+priv fn window_saved(code:u64) -> bool {
+    code==0 || code==SETTINGS || code==COMMENT_LIST || code==TITLE_HINT ||
+        code==SAVED_WINDOW || code==FILTERS || code==SHORTCUTS || code==ABOUT
+}
+priv fn valid_box(b:WindowBox) -> bool {
+    window_saved(b.code) && b.width>=160 && b.width<=32768 && b.height>=128 && b.height<=32768 &&
+        b.left>=-131072 && b.left<=131072 && b.top>=-131072 && b.top<=131072 &&
+        b.dpi>=48 && b.dpi<=960
+}
+priv fn valid_boxes(boxes:[WindowBox]) -> bool {
+    if boxes.len()>8 {return false}
+    for i in 0..boxes.len() {
+        if !valid_box(boxes[i]) {return false}
+        for j in 0..i {if boxes[i].code==boxes[j].code {return false}}
+    }
+    true
+}
+priv fn load_boxes(mut doc:Document) -> Vec<WindowBox> {
+    if doc.raw=="" {return []}
+    let boxes=try std.json.decode<Vec<WindowBox>>(doc.raw)
+    if move boxes is .Ok(saved) {if valid_boxes(saved) {return move saved}}
+    doc.writable=false
+    []
+}
+priv fn open_boxes(profile:str) -> WindowMemory needs {Win} {
+    let file=open_doc(join_path(profile,"windows.json"),8192)
+    let boxes=load_boxes(mut file)
+    WindowMemory {file:move file,boxes:move boxes}
+}
+priv fn fitted_box(b:WindowBox,work:[i32;4],dpi:u32) -> Option<WindowBox> {
+    if !valid_box(b) || dpi<48 || dpi>960 {return .None}
+    if work[2]-work[0]<160 || work[3]-work[1]<128 {return .None}
+    let aw=work[2]-work[0]
+    let ah=work[3]-work[1]
+    let target=dpi.to_i32()
+    let original=b.dpi.to_i32()
+    let min=window_limits(b.code)
+    let width=std.num.min(aw,std.num.max(min.width*target/96,(b.width*target+original/2)/original))
+    let height=std.num.min(ah,std.num.max(min.height*target/96,(b.height*target+original/2)/original))
+    let left=std.num.clamp(b.left,work[0],work[2]-width)
+    let top=std.num.clamp(b.top,work[1],work[3]-height)
+    .Some(WindowBox {code:b.code,left,top,width,height,dpi,maximized:b.maximized})
+}
+
+priv fn recall_box(memory:WindowMemory,h:u64,code:u64) -> bool needs {Win} {
+    for b in memory.boxes {
+        if b.code!=code {continue}
+        let saved:[i32;4]=[b.left,b.top,b.left+b.width,b.top+b.height]
+        let info:[i32;10]=[40,0,0,0,0,0,0,0,0,0]
+        if Win.monitor_info(Win.monitor_for_rect(saved,2),mut info)==0 {return false}
+        let work:[i32;4]=[info[5],info[6],info[7],info[8]]
+        // A move to another monitor can deliver WM_DPICHANGED. Ask for
+        // the DPI of the actual target window before sizing the last time.
+        for i in 0..2 {
+            let .Some(r)=fitted_box(b,work,Win.dpi_for(h)) else {return false}
+            if Win.place(h,0,r.left,r.top,r.width,r.height,0x14)==0 {return false}
+            if Win.dpi_for(h)==r.dpi {break}
+        }
+        if b.maximized {let _=Win.show(h,3)}
+        return true
+    }
+    false
+}
+priv fn capture_box(mut memory:WindowMemory,h:u64,code:u64,full:bool,m:Model) needs {Win} {
+    if !memory.file.writable || !window_saved(code) || h==0 || Win.is_window(h)==0 {return}
+    let r:[i32;4]=[0;4]
+    let maximized=Win.is_max(h)!=0
+    if full {
+        r=m.old_rect
+        maximized=m.maximized
+    } else if maximized || Win.minimized(h)!=0 {
+        let placement:[i32;11]=[44,0,0,0,0,0,0,0,0,0,0]
+        let info:[i32;10]=[40,0,0,0,0,0,0,0,0,0]
+        if Win.placement(h,mut placement)==0 || Win.monitor_info(Win.monitor(h,2),mut info)==0 {return}
+        // WINDOWPLACEMENT for these non-tool windows uses workspace
+        // coordinates, unlike SetWindowPos. Account for a top/left taskbar.
+        let dx=info[5]-info[1]
+        let dy=info[6]-info[2]
+        r=[placement[7]+dx,placement[8]+dy,placement[9]+dx,placement[10]+dy]
+        maximized=maximized || (placement[1]&2)!=0
+    } else if Win.window_rect(h,mut r)==0 {return}
+    let b=WindowBox {code,left:r[0],top:r[1],width:r[2]-r[0],height:r[3]-r[1],dpi:Win.dpi_for(h),maximized}
+    if !valid_box(b) {return}
+    for old in mut memory.boxes {
+        if old.code==code {old=b;return}
+    }
+    memory.boxes.push(b)
+}
+priv fn capture_dialog(mut memory:WindowMemory,d:Dialog,m:Model) needs {Win} {
+    if d.visibility==.Standard {
+        capture_box(mut memory,d.s.hwnd,window_code(section_kind(d.section)),false,m)
+    }
+}
+priv fn save_boxes(mut app:App) needs {Win} {
+    if !app.positions.file.writable {return}
+    capture_box(mut app.positions,app.s.hwnd,0,app.m.full,app.m)
+    for d in app.windows {capture_dialog(mut app.positions,d,app.m)}
+    if !save_doc(mut app.positions.file,std.json.encode(app.positions.boxes)) {
+        app.positions.file.writable=false
+        tell(mut app.m,"ウィンドウの位置を保存できないため、以前の記録を保持しました",true)
+    }
+}
+test "restore across monitors accounts for negative origins, DPI and a removed display" {
+    let box=WindowBox {left:-1700,top:140,width:900,height:640}
+    let other=fitted_box(box,[-1920,0,0,1080],144).get()?
+    assert other.left==-1700 && other.width==1350 && other.height==960 && other.top==120
+    let single=fitted_box(box,[0,40,1280,960],144).get()?
+    assert single.left==0 && single.top==40 && single.width==1280 && single.height==920
+    assert !valid_boxes([box,box]) && !window_saved(LOGIN_VIEW)
+    let duplicates:Vec<WindowBox>=[box,box]
+    let doc=Document {raw:std.json.encode(duplicates),writable:true}
+    assert load_boxes(mut doc).len()==0 && !doc.writable
+    let broken=Document {raw:"[",writable:true}
+    assert load_boxes(mut broken).len()==0 && !broken.writable
+}

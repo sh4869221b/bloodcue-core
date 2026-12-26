@@ -1,0 +1,239 @@
+namespace player
+
+// No authenticated session state is stored in this object. It exists
+// only between an explicit sign-in command and handoff or cancellation.
+priv const WEB_ENV10:Guid=Guid {a:0x46ce6f12ee0eb9df,b:0xe028c9b9473f3fb5}
+@derive(Copy,Eq)
+priv enum BrowserStart { Environment, Controller }
+@derive(Copy,Eq)
+priv enum WebPhase { Idle, Preparing(BrowserStart), Loading, Showing, Reading }
+priv const WEB_HOME: u64 = 37201
+
+/// WebView2 pairs each add_X vtable slot with remove_X immediately after.
+@derive(Copy)
+priv struct WebBinding { kind: WebCallback, add: u64 }
+
+priv const WEB_BINDINGS: [WebBinding;7] = [
+    WebBinding { kind: .Navigating, add: 7 }
+    WebBinding { kind: .Loaded, add: 15 }
+    WebBinding { kind: .Popup, add: 44 }
+    WebBinding { kind: .Permission, add: 23 }
+    WebBinding { kind: .ProcessFailed, add: 25 }
+    WebBinding { kind: .Download, add: 75 }
+    WebBinding { kind: .External, add: 117 }
+]
+
+/// Own the handler reference until its event token is unregistered.
+priv struct Watch { handler: u64, binding: WebBinding, token: u64 }
+
+priv struct Browser {
+    hwnd:u64=0
+    legacy:bool=false
+    phase: WebPhase = .Idle
+    pending:u64=0
+    env:u64=0
+    folder:Identity=Identity {}
+    pins:Vec<u64>=[]
+    wrong_folder:bool=false
+    controller:u64=0
+    view:u64=0
+    events:Vec<Watch>=[]
+    start:u64=0
+    complete:u64=0
+    failed:u64=0
+    host: Option<OfficialHost> = .None
+    nav_id:u64=0
+    deadline:u64=0
+    status:str=""
+}
+priv fn web_options(core:u64) -> bool needs {Com,std.Unsafe} {
+    let base=web_output(core,3)
+    if base==0 {return false}
+    defer {release(base)}
+    let prefs=web_interface(base,WEB_SETTINGS4)
+    if prefs==0 {return false}
+    defer {release(prefs)}
+    // Disable web messages, status-bar URL text, developer tools, default
+    // menus, host objects, browser accelerators, password saving and autofill.
+    for i in [6u64,10u64,12u64,14u64,16u64,24u64,26u64,28u64] {
+        if Com.wv_int(slot(prefs,i),prefs,0)<0 {return false}
+    }
+    true
+}
+priv fn add_web_events(mut web:Browser) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let view=web.view
+    for binding in WEB_BINDINGS {
+        let kind = binding.kind
+        let handler=web_handler(kind)
+        if handler==0 {return false}
+        let token:[u64;1]=[0]
+        if Com.wv_event(slot(view,binding.add),view,handler,mut token)<0 {
+            release(handler)
+            return false
+        }
+        web.events.push(Watch { handler, binding, token: token[0] })
+        if kind == .Navigating {web.start=handler}
+        if kind == .Loaded {web.complete=handler}
+        if kind == .ProcessFailed {web.failed=handler}
+    }
+    web.events.len() == WEB_BINDINGS.len()
+}
+priv fn release_browser(mut web:Browser) needs {Win,Com,std.Unsafe} {
+    release(web.pending)
+    if web.view!=0 {
+        let _=Com.wv_verb(slot(web.view,43),web.view)
+        for ev in web.events {
+            let _=Com.wv_address(slot(web.view,ev.binding.add+1),web.view,ev.token)
+            release(ev.handler)
+        }
+    }
+    release(web.view)
+    if web.controller!=0 {let _=Com.wv_verb(slot(web.controller,24),web.controller)}
+    release(web.controller)
+    release(web.env)
+    release_pins(web.pins)
+    web=Browser {}
+}
+priv fn browser_begin(mut web:Browser,entry:u64,profile:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if web.hwnd==0 || entry==0 || web.phase!=.Idle || Win.visible(web.hwnd)==0 {return false}
+    let data=join_path(profile,if web.legacy {"WebView2"} else {"BloodCueLogin"})
+    if !normal_dir(data,true) {web.wrong_folder=true;return false}
+    web.folder=get_id(data,true)
+    if web.folder.index==0 || !pin_directory(mut web.pins,data,web.folder) {
+        web.wrong_folder=true
+        return false
+    }
+    web.pending=web_handler(.Environment)
+    if web.pending==0 {return false}
+    web.deadline=Win.ticks()+25000
+    web.phase = .Preparing(.Environment)
+    Com.wv_environment(entry,1,0,wide(data),0,web.pending)>=0
+}
+/// Verify the actual runtime location before creating the controller.
+/// The requested path alone is not proof that the system honored it.
+priv fn web_directory(p:u64,method:u64) -> str needs {Win,Com,std.Unsafe} {
+    let raw=web_output(p,method)
+    if raw==0 {return ""}
+    defer {Win.free_wave(raw)}
+    let text=from_wide(raw)
+    if text.ends_with("\\") && text.len()>3 {text=text[0..text.len()-1].clone()}
+    if normal_dir(text,false) {text} else {""}
+}
+priv fn right_environment(env:u64,expected:Identity) -> bool needs {Win,Com,std.Unsafe} {
+    let env7=web_interface(env,WEB_ENV7)
+    if env7==0 {return false}
+    defer {release(env7)}
+    let data=web_directory(env7,15)
+    data!="" && same_id(expected,get_id(data,true))
+}
+/// A fresh login requires a private controller. Only the explicit handoff
+/// from Local v0.1.1 may access its original persistent profile.
+priv fn owned_profile(mut pins:Vec<u64>,profile:u64,expected:Identity,legacy:bool) -> bool needs {Win,Com,std.Unsafe} {
+    if profile==0 {return false}
+    let transient:[u32;1]=[0]
+    if Com.wv_value(slot(profile,4),profile,mut transient)<0 || (transient[0]!=0)==legacy {return false}
+    let actual=web_directory(profile,5)
+    if actual=="" {return false}
+    let id=get_id(actual,true)
+    if id.index==0 || !pin_directory(mut pins,actual,id) {return false}
+    let ancestor=parent_dir(actual)
+    while ancestor.len()>3 {
+        if same_id(expected,get_id(ancestor,true)) {return true}
+        ancestor=parent_dir(ancestor)
+    }
+    false
+}
+priv fn make_controller(mut web:Browser) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if web.hwnd==0 || Win.visible(web.hwnd)==0 {return false}
+    if !right_environment(web.env,web.folder) {web.wrong_folder=true;return false}
+    web.pending=web_handler(.Controller)
+    if web.env==0 || web.pending==0 {return false}
+    web.phase = .Preparing(.Controller)
+    if web.legacy {return Com.wv_pair(slot(web.env,3),web.env,web.hwnd,web.pending)>=0}
+    let env10=web_interface(web.env,WEB_ENV10)
+    if env10==0 {return false}
+    defer {release(env10)}
+    let options=web_output(env10,20)
+    if options==0 {return false}
+    defer {release(options)}
+    if Com.wv_int(slot(options,6),options,1)<0 {return false}
+    Com.wv_with_options(slot(env10,21),env10,web.hwnd,options,web.pending)>=0
+}
+priv fn configure_web(mut web:Browser) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if web.controller==0 {return false}
+    let ctl=web.controller
+    let core=web_output(ctl,25)
+    if core==0 {return false}
+    defer {release(core)}
+    web.view=web_interface(core,WEB_CORE)
+    if web.view==0 {return false}
+    let profile=web_output(web.view,105)
+    defer {release(profile)}
+    if !owned_profile(mut web.pins,profile,web.folder,web.legacy) {web.wrong_folder=true;return false}
+    web_options(web.view) && add_web_events(mut web)
+}
+/// Keep the official window's preferred scheme in its isolated profile.
+/// Automatic and contrast modes defer to the operating system.
+priv fn web_theme(web:Browser,mode:ThemeMode,contrast:bool) -> bool needs {Com,std.Unsafe} {
+    if web.view==0 {return false}
+    let profile=web_output(web.view,105)
+    if profile==0 {return false}
+    defer {release(profile)}
+    let desired=if contrast {0u32} else {theme_code(mode)}
+    let value:[u32;1]=[0]
+    if Com.wv_value(slot(profile,8),profile,mut value)>=0 && value[0]==desired {return true}
+    Com.wv_int(slot(profile,9),profile,desired)>=0 &&
+        Com.wv_value(slot(profile,8),profile,mut value)>=0 && value[0]==desired
+}
+priv fn navigate_official(mut web: Browser, destination: OfficialHost) -> bool needs {Win,Com,std.Unsafe} {
+    if !visible_login(web) || web.view==0 || web.start==0 || web.complete==0 {return false}
+    let url=match destination { .Account => "$LOGIN_ACCOUNT/login", .Home => LOGIN_HOME }
+    web_write(web.start,3,0)
+    web_write(web.start,6,0)
+    web_write(web.complete,3,0)
+    web.host = .None
+    web.nav_id=0
+    web.phase=WebPhase.Loading
+    web.status="公式ページを読み込んでいます…"
+    web.deadline=Win.ticks()+30000
+    Com.wv_text(slot(web.view,5),web.view,wide(url))>=0
+}
+/// No document may navigate before the visible login window and its
+/// controller agree on their state. A failed Bounds call is also fatal.
+priv fn visible_login(web:Browser) -> bool needs {Win,Com,std.Unsafe} {
+    if web.controller==0 || web.hwnd==0 || Win.visible(web.hwnd)==0 {return false}
+    let shown:[u32;1]=[0]
+    Com.wv_value(slot(web.controller,3),web.controller,mut shown)>=0 && shown[0]!=0
+}
+priv fn present_login(web:Browser,dialogs:[Dialog]) -> bool needs {Win,Com,std.Unsafe} {
+    if web.hwnd==0 || Win.visible(web.hwnd)==0 {return false}
+    for d in dialogs {
+        if d.section is .Login && web.hwnd==d.s.hwnd && !d.close {
+            if !place_browser(web,d.s,145.0) || Com.wv_int(slot(web.controller,4),web.controller,1)<0 {return false}
+            return visible_login(web)
+        }
+    }
+    false
+}
+priv fn place_browser(web:Browser,s:Screen,top:f32) -> bool needs {Com,std.Unsafe} {
+    if web.controller==0 || s.hwnd!=web.hwnd || s.height<=top+59.0 {return false}
+    let w=(s.width*s.scale).to_i32()
+    let h=((s.height-59.0)*s.scale).to_i32()
+    let rect:[i32;4]=[0,(top*s.scale).to_i32(),w,h]
+    // put_Bounds takes RECT by value. x64 passes its address. ARM64
+    // splits the four signed LONGs into two little-endian words.
+    if TARGET_ARM64 {
+        return Com.wv_pair(slot(web.controller,6),web.controller,pair(0,rect[1].to_u32()),pair(w.to_u32(),h.to_u32()))>=0
+    }
+    Com.wv_box(slot(web.controller,6),web.controller,rect)>=0
+}
+test "all WebView event hooks are registered by paired slots" {
+    assert WEB_BINDINGS.len() == 7
+    let methods: Set<u64> = Set.new()
+    let kinds: Set<u64> = Set.new()
+    for binding in WEB_BINDINGS {
+        assert binding.add > 0 && methods.insert(binding.add) && methods.insert(binding.add + 1)
+        let code = callback_code(binding.kind)
+        assert code >= 4 && code <= 10 && kinds.insert(code)
+    }
+}

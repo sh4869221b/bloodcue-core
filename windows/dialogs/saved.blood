@@ -1,0 +1,163 @@
+namespace player
+
+priv const SAVED_WINDOW:u64=37300
+priv const SAVE_CURRENT:u64=37301
+priv const COPY_WATCH:u64=37302
+priv const COPY_POSITION:u64=37303
+priv const SAVED_OPEN:u64=37304
+priv const SAVED_RESUME:u64=37305
+priv const SAVED_DROP:u64=37306
+priv const SAVED_RECORD:u64=37307
+priv const SAVED_UNDO:u64=37308
+priv const SAVED_PURGE:u64=37309
+priv const SAVED_DAYS:u64=37310
+priv const SAVED_COPY:u64=37315
+priv const SAVE_ROW:u64=37316
+priv const SAVE_ROUTE:u64=37317
+priv const COPY_ROUTE:u64=37318
+priv const RANGES:[u64;4]=[1,7,30,0]
+
+priv struct SavedView {
+    revision:u64=0
+    mapping:Vec<u64>=[]
+    query:str=""
+    period:u64=0
+    confirm:bool=false
+}
+
+priv fn media_title(m:Model) -> str {
+    if m.demo {return "同期デモ  ·  映像と弾幕のテスト"}
+    if m.media_title!="" {return m.media_title.clone()}
+    if ACCEPT_FILES || m.demo {basename(m.media).to_owned()} else {m.media.clone()}
+}
+priv fn media_key(m:Model) -> str {
+    if m.watch_id!="" {m.watch_id.clone()} else {m.video_id.clone()}
+}
+priv fn selected_saved(s:WatchLibrary,d:Dialog,tab:SavedTab) -> Option<Saved> {
+    if d.saved.revision!=s.revision || d.selected>=d.saved.mapping.len() {return .None}
+    let idx=d.saved.mapping[d.selected]
+    if tab==.Recent && idx<s.data.recent.len() {return .Some(s.data.recent[idx].clone())}
+    if tab==.Pins && idx<s.data.pins.len() {return .Some(s.data.pins[idx].clone())}
+    .None
+}
+priv fn locator_label(loc:Locator) -> str {
+    match loc {
+        .Service(r) => browse.link(r)
+        .File {path,..} => path.clone()
+    }
+}
+priv fn item_detail(item:Saved,history:bool) -> str needs {Win} {
+    if !history {return locator_label(item.locator)}
+    let position=if item.completed {"再生済み"} else if item.position>0 {"続き ${bloodcue.time_text(item.position/10000)}"} else {""}
+    "${previous_date(item.watched)}   $position"
+}
+
+priv fn draw_saved(mut d:Dialog,app:App,body:Rect,page:SavedTab) needs {Win,Com,std.Unsafe} {
+    let w=body.w
+    let y=body.y+10.0
+    let t=d.s.palette
+    d.saved.revision=app.shelf.revision
+    if app.shelf.warning!="" {say(mut d,app.shelf.warning,true)}
+    if page==.Privacy {
+        let title=if app.m.preferences.history {"視聴履歴を記録する   オン"} else {"視聴履歴を記録する   オフ"}
+        let base=scroll_content(mut d,body,316.0)
+        switch_row(mut d.s,SAVED_RECORD,base+8.0,title,app.m.preferences.history,app.preferences.writable)
+        option_hint(mut d.s,base+49.0,"視聴した動画と日時を、この端末に最大100件保存します")
+        option_hint(mut d.s,base+72.0,"オフにしても既存の履歴と登録済み項目は消えません")
+        option_title(mut d.s,base+112.0,"履歴を消去する期間")
+        choice_bar(mut d.s,base+149.0,["24時間","7日間","30日間","すべて"],SAVED_DAYS,d.saved.period)
+        if d.saved.confirm {
+            option_hint(mut d.s,base+196.0,"対象の視聴履歴を消去します。登録済み項目は残ります")
+            button(mut d.s,CANCEL,rect(18.0,base+230.0,119.0,35.0),"キャンセル",false)
+            primary(mut d.s,ACCEPT,rect(146.0,base+230.0,156.0,35.0),"履歴を消去")
+        } else {button(mut d.s,SAVED_PURGE,rect(18.0,base+207.0,228.0,35.0),"選んだ期間の履歴を消去",false)}
+        return
+    }
+    let history=page==.Recent
+    let items=if history {app.shelf.data.recent} else {app.shelf.data.pins}
+    edit_line(mut d,y,"動画名・URLなど","検索","クリア")
+    d.saved.mapping=search_entries(items,d.saved.query)
+    let n=d.saved.mapping.len()
+    let box_area=rect(20.0,y+46.0,w-40.0,maxf(48.0,body.h-111.0))
+    start_list(mut d,box_area,n,49.0)
+    if n==0 {
+        let empty=if d.saved.query!="" {"条件に一致する項目がありません"}
+            else if history && !app.m.preferences.history {"「履歴の管理」から記録を開始できます"}
+            else if history {"視聴履歴はありません"} else {"再生中に Ctrl+D で登録できます"}
+        draw_text(mut d.s,box_area,empty,13.0,t.muted,1,false)
+    }
+    for i in d.top..std.num.min(d.top+d.page,n) {
+        let b=list_item(mut d,box_area,i)
+        let e=items[d.saved.mapping[i]]
+        let ink=list_ink(d,i)
+        fit_label(mut d.s,rect(b.x+9.0,b.y+1.0,b.w-18.0,23.0),e.title,14.0,ink,true)
+        fit_label(mut d.s,rect(b.x+9.0,b.y+25.0,b.w-18.0,18.0),item_detail(e,history),11.5,if i==d.selected {ink} else {t.muted},false)
+        d.s.hits[d.s.hits.len()-1].hint="${e.title}    ${locator_label(e.locator)}"
+    }
+    let foot=bottom(body)-45.0
+    if selected_saved(app.shelf,d,page) is .Some(target) {
+        primary(mut d.s,SAVED_OPEN,rect(20.0,foot,76.0,33.0),"開く")
+        if history && target.position>0 && !target.completed {
+            button(mut d.s,SAVED_RESUME,rect(99.0,foot,78.0,33.0),"続きから",false)
+        }
+        if target.locator is .Service(_) {button(mut d.s,SAVED_COPY,rect(178.0,foot,82.0,33.0),"URLコピー",false)}
+        button(mut d.s,SAVED_DROP,rect(w-175.0,foot,68.0,33.0),if history {"消去"} else {"解除"},false)
+    }
+    if app.shelf.undo is .Some(_) {button(mut d.s,SAVED_UNDO,rect(w-104.0,foot,84.0,33.0),"取り消す",true)}
+}
+priv fn privacy_action(mut app:App,mut d:Dialog,id:u64) needs {Win} {
+    if id==SAVED_RECORD {
+        d.saved.confirm=false
+        let old=app.m.preferences.history
+        app.m.preferences.history=!old
+        if !save_preferences(mut app) {
+            // A failure must never enable recording. When disabling fails
+            // stop this process too and clearly report the persistence error.
+            app.m.preferences.history=false
+            app.shelf.active=.None
+            say(mut d,"保存できません。今回は記録を停止しました",true)
+            return
+        }
+        if old {app.shelf.active=.None}
+        else if app.m.media!="" && !app.m.demo {start_record(mut app)}
+        say(mut d,if old {"履歴の記録を停止しました"} else {"履歴の記録を開始しました"},false)
+    } else if id>=SAVED_DAYS && id<SAVED_DAYS+4 {
+        d.saved.period=id-SAVED_DAYS
+        d.saved.confirm=false
+    } else if id==SAVED_PURGE {d.saved.confirm=true;d.s.focus=CANCEL}
+    else if id==CANCEL {d.saved.confirm=false}
+    else if id==ACCEPT && d.saved.confirm && d.saved.revision==app.shelf.revision {
+        d.saved.confirm=false
+        let ok=purge_recent(mut app.shelf,RANGES[d.saved.period],wall_ms())
+        say(mut d,if ok {"対象の履歴を消去しました"} else {LIBRARY_ERROR},!ok)
+    }
+}
+priv fn saved_action(mut app:App,mut d:Dialog,id:u64,tab:SavedTab) needs {Win} {
+    if tab==.Privacy {privacy_action(mut app,mut d,id);return}
+    if id==APPLY || id==RESET {
+        if id==RESET {set_input(mut d,"",false)}
+        d.saved.query=d.text.clone()
+        d.top=0
+        d.selected=0
+        d.s.focus=LIST_AREA
+        let _=Win.set_focus(d.s.hwnd)
+        return
+    }
+    if d.saved.revision!=app.shelf.revision {say(mut d,"項目を選び直してください",true);return}
+    if id==SAVED_UNDO {
+        let ok=undo_item(mut app.shelf)
+        say(mut d,if ok {"項目を戻しました"} else {"元に戻せません"},!ok)
+        return
+    }
+    let .Some(e)=selected_saved(app.shelf,d,tab) else {return}
+    if id==SAVED_DROP {
+        let ok=remove_item(mut app.shelf,d.saved.mapping[d.selected],tab==.Recent)
+        say(mut d,if ok {"一覧から外しました。ファイルとコメントは保持されます"} else {LIBRARY_ERROR},!ok)
+    } else if id==SAVED_COPY && e.locator is .Service(route) {
+        let ok=copy_visible_info(d.s.hwnd,browse.link(route))
+        say(mut d,if ok {"URLをコピーしました"} else {"コピーできません"},!ok)
+    } else if id==SAVED_OPEN || id==SAVED_RESUME {
+        if !open_saved(mut app,e,id==SAVED_RESUME) {say(mut d,"ファイルの場所、またはオフライン設定を確認してください",true);return}
+        d.close=true
+    }
+}

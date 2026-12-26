@@ -1,0 +1,103 @@
+namespace player
+
+/// No arbitrary URL, header bag, redirect, media host or comment server
+/// belongs to this interface. A caller passes a typed operation, and its
+/// request is checked against the same route immediately before sending.
+priv enum NativeEndpoint {
+    Verify
+    Read {route:browse.Route, stamp:u64}
+    Grant {id:str}
+}
+priv fn designated(request:HttpsRequest,endpoint:NativeEndpoint) -> bool {
+    if !(request.content is .Utf8) {return false}
+    match endpoint {
+        .Verify => request.host==browse.API && request.path==browse.VERIFY_PATH && request.post is .None
+        .Read {route,stamp} => {
+            let .Some(target)=browse.request(route,true,stamp) else {return false}
+            browse.credentials(target.service) && request.post is .None &&
+                request.host==browse.hostname(target.service) && request.path==target.path
+        }
+        .Grant {id} => {
+            if !browse.watch_id(id) || request.host!=browse.API || !(request.post is .Some(_)) {return false}
+            let prefix="/v1/watch/$id/access-rights/hls?actionTrackId="
+            if !request.path.starts_with(prefix) || request.path.len()<=prefix.len() || request.path.len()>2048 {return false}
+            let track=request.path[prefix.len()..request.path.len()]
+            for ch in track.chars() {
+                if !(ch>='a' && ch<='z') && !(ch>='A' && ch<='Z') && !(ch>='0' && ch<='9') &&
+                    ch!='-' && ch!='_' && ch!='.' && ch!='~' && ch!='%' {return false}
+            }
+            true
+        }
+    }
+}
+priv fn session_line(request:HttpsRequest,endpoint:NativeEndpoint,login:ProtectedLogin) -> str
+    needs {Win} fails {HttpFailure}
+{
+    if !designated(request,endpoint) {fail .Status(403)}
+    let .Some(value)=unlock_login(login) else {fail .SessionUnavailable}
+    "Cookie: user_session=${value.value}\r\n"
+}
+
+priv fn authorized_get(session:HttpSession,op:NativeEndpoint,login:ProtectedLogin) -> Vec<u8>
+    needs {Win} fails {HttpFailure}
+{
+    let target=match op {
+        .Verify=>HttpsRequest {host:browse.API,path:browse.VERIFY_PATH,limit:1048576}
+        .Read {route,stamp}=>{
+            let .Some(req)=browse.request(route,true,stamp) else {fail .Status(403)}
+            HttpsRequest {host:browse.hostname(req.service),path:req.path.clone()}
+        }
+        .Grant {..}=>fail .Status(403)
+    }
+    let line=session_line(target,op,login)?
+    send_https(session,target,line)?
+}
+
+@derive(Copy,Eq,std.Json)
+priv enum LoginCheck { Ready, Expired, RateLimited, Invalid }
+priv fn login_outcome(reason:browse.Failure) -> LoginCheck {
+    match reason {
+        .Login => .Expired
+        .Busy => .RateLimited
+        _=>.Invalid
+    }
+}
+priv fn verify_native(login:ProtectedLogin,cancel:u64) -> LoginCheck needs {Win} {
+    let http=open_http(.Comments,cancel,Win.ticks()) ?? return .Invalid
+    defer close_http(move http)
+    let response=try {authorized_get(http,.Verify,login)?} catch {err=>return login_outcome(browse_failure(err))}
+    let reason=browse.verified_user(response) ?? return .Invalid
+    if reason is .Some(problem) {login_outcome(problem)} else {.Ready}
+}
+@c_fn("bc_session")
+pub fn account_worker(block:u64) -> u32 {
+    provide {std.Unsafe} {provide {Win} {
+        let cancel=std.ffi.Ptr.from_raw<u64>(block).read()
+        let ticket=std.json.decode_bytes<ProtectedLogin>(input_copy(block)) ?? return 1u32
+        if cancelled(cancel) {return 1u32}
+        let result=verify_native(ticket,cancel)
+        if !cancelled(cancel) {publish_result(block,std.json.encode(result))}
+        0u32
+    }}
+}
+
+test "native login is never attached to comments, thumbnails, snapshot, fragments or redirected URLs" {
+    let req=HttpsRequest {host:browse.API,path:browse.VERIFY_PATH}
+    assert designated(req,.Verify)
+    for host in ["nvapi.nicovideo.jp.example.invalid","public.nvcomment.nicovideo.jp",
+        "delivery.domand.nicovideo.jp","asset.domand.nicovideo.jp","tn.smilevideo.jp",browse.SNAPSHOT,"127.0.0.1"] {
+        req.host=host.clone()
+        assert !designated(req,.Verify)
+    }
+    let watch=browse.Route {section:.Watch,key:"sm9"}
+    let dest=browse.request(watch,true,40).get()?
+    let op=NativeEndpoint.Read {route:watch.clone(),stamp:40}
+    req=HttpsRequest {host:browse.hostname(dest.service),path:dest.path.clone()}
+    assert designated(req,op)
+    req.path.push("&extra=true")
+    assert !designated(req,op)
+    req=HttpsRequest {host:browse.API,path:"/v1/watch/sm9/access-rights/hls?actionTrackId=test",post:.Some("{}")}
+    assert designated(req,.Grant {id:"sm9"}) && !designated(req,.Grant {id:"sm99"})
+    req.path.push("\r\n")
+    assert !designated(req,.Grant {id:"sm9"})
+}

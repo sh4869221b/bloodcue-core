@@ -1,0 +1,52 @@
+namespace player
+
+/// Fullscreen has its own temporary set of reading windows. Preserve
+/// the window (including a manual scroll position and a paused follow
+/// state) when it belonged to the normal workspace.
+@derive(Copy,Eq)
+priv enum ReadingWindow { Standard, Parked(bool), Reopened(bool), Temporary }
+
+priv fn reading_window(section:DialogSection) -> bool {
+    section is .Comments(_) | .Overview
+}
+priv fn park_reading(mut d:Dialog,minimized:bool) needs {Win} {
+    d.visibility=.Parked(minimized)
+    clear_pointer(mut d.s)
+    d.s.hot=0
+    d.reading.popup=Popup {}
+    let _=Win.show(d.s.hwnd,0)
+}
+priv fn reconcile_reading(mut app:App) needs {Win} {
+    for d in mut app.windows {
+        if !reading_window(d.section) {continue}
+        let hw=d.s.hwnd
+        if app.m.full {
+            if d.visibility==.Standard && !d.close {
+                park_reading(mut d,Win.minimized(hw)!=0)
+            } else if d.visibility is .Reopened(minimized) && d.close {
+                d.close=false
+                park_reading(mut d,minimized)
+                let _=Win.raise_window(app.s.hwnd)
+            }
+            continue
+        }
+        match d.visibility {
+            .Temporary=>{d.close=true;d.prior_focus=app.s.focus}
+            .Parked(minimized) | .Reopened(minimized)=>{
+                d.visibility=.Standard
+                d.close=false
+                let _=Win.show(hw,if minimized {7u32} else {4u32})
+                d.s.dirty=true
+            }
+            .Standard=>{}
+        }
+    }
+}
+test "full screen isolates only the two non-modal reading windows" {
+    for section in [DialogSection.Comments(.Timeline),DialogSection.Comments(.Blocked),DialogSection.Overview] {
+        assert reading_window(section)
+    }
+    for section in [DialogSection.Saved(.Recent),DialogSection.Settings(.Past),DialogSection.Login,DialogSection.Shortcuts] {
+        assert !reading_window(section)
+    }
+}

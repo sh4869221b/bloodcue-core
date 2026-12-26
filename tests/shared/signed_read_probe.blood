@@ -1,0 +1,52 @@
+namespace player
+
+/// Both packages exercise the same menu, actor, parsing, NG, density
+/// and logout path. Only wire responses and the media are synthetic.
+priv fn signed_comment_probe(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !session_step(mut app,"seed") || !advance_test(mut app,100) {return false}
+    request_media(mut app,q.media,.Demo)
+    app.m.pending_demo=true
+    if !wait_playing(mut app) || !app.m.demo || !test_click(mut app,PAUSE) {return false}
+    // Treat the open test clip as an explicitly identified video.
+    app.m.demo=false
+    app.m.video_id="sm9"
+    if !probe_select_source(mut app,FETCH_SESSION) || !settled(mut app) || !advance_test(mut app,100) ||
+        !no_browser(app) || !signed_in(app.account) || app.flow.display_login!=issued_login(app.account) ||
+        app.flow.source!=.Loaded(.Session) || app.flow.seed || app.m.rows.len()!=1 ||
+        app.m.rows[0].body!="合成の視聴コメント" || app.m.heat.max!=1 {return false}
+    history_command(mut app,HISTORY_ADD)
+    if lookup_busy(app.flow) || app.saves.last!=0 || app.saves.active.thread!=0 {return false}
+    let folder=join_path(app.m.profile,"comments")
+    for name in ["sm9.json","sm9.history.json"] {
+        if get_id(join_path(folder,name),false).index!=0 {return false}
+    }
+    log("probe=signed-comments-no-cache")
+    let revision=app.account.revision
+    for blocked in ["sm10","sm11"] {
+        app.m.video_id=blocked.clone()
+        if !probe_select_source(mut app,FETCH_SESSION) || !settled(mut app) || !signed_in(app.account) ||
+            app.account.revision!=revision || app.flow.warning!=browse.problem(.Refused) ||
+            app.m.rows.len()!=1 || !no_browser(app) {return false}
+    }
+    log("probe=thread-rejection-kept-login")
+    app.m.video_id="sm12"
+    if !probe_select_source(mut app,FETCH_SESSION) || !settled(mut app) || !advance_test(mut app,100) ||
+        signed_in(app.account) || app.account.current is .Some(_) || app.account.store.raw!="{}" ||
+        app.m.rows.len()!=0 || app.m.all.len()!=0 || app.m.heat.max!=0 || app.flow.display_login is .Some(_) ||
+        app.flow.request_login is .Some(_) || !no_browser(app) {return false}
+    if !probe_select_source(mut app,FETCH_SESSION) || !app.m.notice.contains("公式ログイン") || !no_browser(app) {return false}
+    log("probe=watch-unauthorized-cleared-signed-comments")
+    // The player now has no account. Hiding the overlay should defer
+    // the public request until the list itself is opened, not forever.
+    app.m.video_id="sm9"
+    app.m.config.comments=false
+    app.m.config.density=true
+    begin_comments(mut app)
+    if !settled(mut app) || !advance_test(mut app,90) || !(app.flow.intent is .Automatic) ||
+        app.m.rows.len()!=0 || app.m.heat.max!=0 || !no_browser(app) {return false}
+    if !child_shortcut(mut app,76,COMMENT_LIST) || !settled(mut app) || !advance_test(mut app,100) ||
+        app.m.config.comments || app.flow.source!=.Loaded(.Public) || app.m.heat.max!=1 ||
+        app.m.rows.len()!=1 || !no_browser(app) || !close_child(mut app,COMMENT_LIST) {return false}
+    log("probe=timeline-guest-fetch-without-overlay")
+    !app.m.config.comments && app.m.rows.len()==1 && app.m.heat.max==1
+}

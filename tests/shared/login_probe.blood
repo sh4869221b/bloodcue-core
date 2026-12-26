@@ -1,0 +1,66 @@
+namespace player
+
+// A pending synthetic environment. No installed runtime, actual site,
+// credentials or controller are used. Exercise the real login window,
+// ownership of its COM callback, Escape, close, timeout and late error.
+@c_fn("bc_test_login")
+pub fn pending_login(installed:u32,reserved:u32,folder:u64,options:u64,handler:u64) -> i32 {
+    if installed!=1 || reserved!=0 || folder==0 || options!=0 || handler==0 {return -1i32}
+    provide {std.Unsafe} {
+        if callback_kind(web_read(handler,2))!=.Some(.Environment) {return -1i32}
+        web_write(handler,5,752)
+    }
+    0i32
+}
+priv fn login_disposed(app:App) -> bool needs {Win} {
+    app.web.hwnd==0 && app.web.controller==0 && app.web.view==0 && app.web.env==0 && app.web.pending==0 &&
+        app.web.pins.len()==0 && app.web.events.len()==0 && app.web.phase==.Idle &&
+        child_hwnd(app,LOGIN_VIEW)==0 && !loading_account(app.account)
+}
+priv fn interactive_probe(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !session_step(mut app,"transient") || !signed_in(app.account) {return false}
+    let rev=app.account.revision
+    if !child_shortcut(mut app,188,SETTINGS) || !child_click(mut app,SETTINGS,TAB_ID+3) ||
+        !child_click(mut app,SETTINGS,CHECK_LOGIN) || !wait_session(mut app) || !no_browser(app) {return false}
+    app.web_entry=Callbacks.test_login_fn().raw()
+    if app.web_entry==0 {return false}
+    for i in 0..5u64 {
+        if !child_click(mut app,SETTINGS,LOGIN) {return false}
+        let h=child_hwnd(app,LOGIN_VIEW)
+        let pending=app.web.pending
+        if app.account.attempts!=i+1 || h==0 || Win.visible(h)==0 || app.web.hwnd!=h ||
+            app.web.phase!=.Preparing(.Environment) || pending==0 || web_read(pending,5)!=752 {return false}
+        if i==0 {
+            // A second click must raise this exact window, not start a second login.
+            if !child_click(mut app,SETTINGS,LOGIN) || child_hwnd(app,LOGIN_VIEW)!=h || app.account.attempts!=1 {return false}
+            if Com.release(slot(pending,1),pending)!=2 {return false}
+            let closed=test_key(mut app,h,27)
+            let hr=Com.wv_pair(slot(pending,3),pending,0x80004005,0)
+            let refs=Com.release(slot(pending,2),pending)
+            if !closed || hr!=0 || refs!=0 {return false}
+        } else if i==1 {
+            if !close_child(mut app,LOGIN_VIEW) {return false}
+        } else if i==2 {
+            if Com.wv_pair(slot(pending,3),pending,0x80004005,0)!=0 {return false}
+        } else if i==3 {app.web.deadline=Win.ticks()}
+        else {app.m.config.offline=true}
+        if !advance_test(mut app,95) || Win.is_window(h)!=0 || !login_disposed(app) {return false}
+        if i!=4 && (!signed_in(app.account) || app.account.revision!=rev || app.account.store.raw!="{}") {return false}
+    }
+    app.request=ui_request(LOGIN)
+    if !advance_test(mut app,90) || app.account.attempts!=5 || !login_disposed(app) || signed_in(app.account) {return false}
+    log("probe=visible-only-login-cancel-timeout-callback-offline")
+    // Exercise the production source adapter after the simulated
+    // environment error and logout. The synthetic entry point is still
+    // installed so any implicit retry is observable via attempts.
+    if !q.demo || !q.explicit || basename(q.media)!="sync.mp4" || !close_child(mut app,SETTINGS) {return false}
+    app.m.config.offline=false
+    start_source(mut app,q)
+    if !wait_playing(mut app) || !app.m.demo || app.m.rows.len()!=12 ||
+        app.p.t.state!=.Playing || app.p.t.media==0 || app.p.v.uploaded<2 ||
+        !test_click(mut app,PAUSE) || app.p.t.state!=.Paused || !child_shortcut(mut app,76,COMMENT_LIST) ||
+        !close_child(mut app,COMMENT_LIST) || !login_disposed(app) ||
+        app.account.attempts!=5 || signed_in(app.account) {return false}
+    log("probe=unavailable-webview-native-playback-and-list")
+    true
+}

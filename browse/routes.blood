@@ -1,0 +1,250 @@
+namespace browse
+
+/// A route describes user intent. It never contains an arbitrary URL,
+/// transport headers, a cookie, or the results of a signed request.
+@derive(Copy, Eq, std.Json)
+pub enum Section {
+    Search, Tag, Watch, Videos, Lists, MyLists, List, Mine,
+    SeriesIndex, Series, History, Favorites
+}
+@derive(Copy, Eq, std.Json)
+pub enum Order { Hot, Personal, Date, Views, CommentDate, Likes, Comments, Lists, Duration }
+
+pub const ORDERS: [Order;9] = [.Hot,.Personal,.Date,.Views,.CommentDate,.Likes,.Comments,.Lists,.Duration]
+pub const HOME: str = "https://www.nicovideo.jp/"
+pub const API: str = "nvapi.nicovideo.jp"
+pub const SNAPSHOT: str = "snapshot.search.nicovideo.jp"
+pub const PAGE_CAP: u64 = 9999
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Route {
+    section: Section
+    key: str = ""
+    page: u64 = 0
+    start: u64 = 0
+    // Distinguish a request for the beginning from an untimed link.
+    from_zero: bool = false
+    order: Order = .Hot
+    ascending: bool = false
+}
+pub fn ordered(o: Order) -> bool { !(o is .Hot | .Personal) }
+pub fn order_name(o: Order) -> str {
+    match o {
+        .Hot => "ニコニコで人気", .Personal => "あなたへのおすすめ", .Date => "投稿日時",
+        .Views => "再生数", .CommentDate => "コメント日時", .Likes => "いいね！数",
+        .Comments => "コメント数", .Lists => "マイリスト登録数", .Duration => "再生時間"
+    }
+}
+priv fn sort_key(o: Order) -> str {
+    match o {
+        .Hot => "", .Personal => "personalized", .Date => "f", .Views => "v",
+        .CommentDate => "n", .Likes => "likeCount", .Comments => "r", .Lists => "m", .Duration => "l"
+    }
+}
+pub fn heading(s: Section) -> str {
+    match s {
+        .Search => "キーワード検索", .Tag => "タグ検索", .Watch => "動画詳細", .Videos => "投稿動画",
+        .Lists => "公開マイリスト", .MyLists => "自分のマイリスト", .List => "マイリスト",
+        .Mine => "自分のリスト", .SeriesIndex => "シリーズ一覧", .Series => "シリーズ",
+        .History => "視聴履歴", .Favorites => "登録済み"
+    }
+}
+pub fn search(s: Section) -> bool { s is .Search | .Tag }
+pub fn private_page(s: Section) -> bool { s is .MyLists | .Mine }
+pub fn local_page(s: Section) -> bool { s is .History | .Favorites }
+pub fn numeric(s: str, limit: u64) -> bool {
+    s.len() > 0 && s.len() <= limit && s.byte(0) != '0' && bloodcue.digits(s)
+}
+pub fn watch_id(s: str) -> bool { bloodcue.valid_id(s) || numeric(s,20) }
+
+priv fn safe_text(s: str) -> bool {
+    if s.len()==0 || s.len()>1024 || s.trim()!=s {return false}
+    for c in s.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || (c >= 0x202a && c <= 0x202e) {return false}
+    }
+    true
+}
+pub fn timed_watch(r:Route) -> bool {r.start!=0 || r.from_zero}
+pub fn valid(r: Route) -> bool {
+    if r.start>86400 || (r.from_zero && r.start!=0) || (timed_watch(r) && r.section!=.Watch) {return false}
+    if r.page > PAGE_CAP || (r.ascending && !ordered(r.order)) {return false}
+    if !search(r.section) && (r.ascending || r.order != .Hot) {return false}
+    match r.section {
+        .Search | .Tag => safe_text(r.key)
+        .Watch => r.page==0 && watch_id(r.key)
+        .Videos | .Lists | .SeriesIndex => numeric(r.key,9)
+        .List | .Mine | .Series => numeric(r.key,12)
+        .MyLists => r.key==""
+        .History | .Favorites => r.key=="" && r.page==0
+    }
+}
+pub fn component(s: str) -> str {
+    let encoded=""
+    std.enc.push_percent(mut encoded,s,.Component)
+    encoded
+}
+priv fn decoded(s: str) -> str fails {std.Malformed} {
+    let text=""
+    std.enc.push_percent_decode(mut text,s)?
+    text
+}
+
+/// Presentation state never enters the watch API URL. It only affects
+/// the public share link and the seek after a successful open.
+pub fn link(r:Route) -> str {
+    let base=canonical(r)
+    if base=="" {return ""}
+    if r.from_zero {return "$base?from=0"}
+    if r.section==.Watch {return share(r.key,r.start*1000)}
+    if r.page==0 {return base}
+    let separator=if base.contains("?") {"&"} else {"?"}
+    "$base${separator}page=${r.page+1}"
+}
+pub fn canonical(r: Route) -> str {
+    if !valid(r) {return ""}
+    let k=r.key
+    match r.section {
+        .Watch => "${HOME}watch/$k"
+        .Search | .Tag => {
+            let kind=if r.section == .Tag {"tag"} else {"search"}
+            let base="$HOME$kind/${component(k)}"
+            if r.order == .Hot {return base}
+            let order=if r.ascending {"a"} else {"d"}
+            "$base?sort=${sort_key(r.order)}&order=$order"
+        }
+        .Videos => "${HOME}user/$k/video"
+        .Lists => "${HOME}user/$k/mylist"
+        .List => "${HOME}mylist/$k"
+        .MyLists => "${HOME}my/mylist"
+        .Mine => "${HOME}my/mylist/$k"
+        .Series => "${HOME}series/$k"
+        .SeriesIndex => "${HOME}user/$k/series"
+        .History | .Favorites => ""
+    }
+}
+/// URL consumed by go-nico-list. No page fragment, private API host,
+/// login state or query metadata is shared with the external tool.
+pub fn list_url(r:Route) -> Option<str> {
+    if !valid(r) {return .None}
+    let k=r.key
+    match r.section {
+        .Videos=>.Some("${HOME}user/$k")
+        .List | .Mine=>.Some("${HOME}mylist/$k")
+        _=>.None
+    }
+}
+pub fn share(id: str, ms: u64) -> str {
+    if !watch_id(id) {return ""}
+    let base="${HOME}watch/$id"
+    if ms<1000 {base} else {"$base?from=${std.num.min(ms,86400000u64)/1000}"}
+}
+
+priv fn from_path(parts: [str]) -> Option<Route> {
+    if parts.len()==2 {
+        let k=parts[1].clone()
+        let section: Section = match parts[0] {
+            "watch" => .Watch
+            "user" => .Videos
+            "series" => .Series
+            "mylist" => .List
+            "my" if k=="mylist" => return .Some(Route {section:.MyLists})
+            "search" | "tag" => {
+                let term=decoded(k) ?? return .None
+                return .Some(Route {section:if parts[0]=="tag" {.Tag} else {.Search},key:term})
+            }
+            _ => return .None
+        }
+        return .Some(Route {section,key:std.text.ascii_lower_str(k)})
+    }
+    if parts.len()==3 {
+        if parts[0]=="my" && parts[1]=="mylist" {return .Some(Route {section:.Mine,key:parts[2].clone()})}
+        if parts[0]!="user" {return .None}
+        let section:Section=match parts[2] {
+            "series" => .SeriesIndex, "video" => .Videos, "mylist" => .Lists, _ => return .None
+        }
+        return .Some(Route {section,key:parts[1].clone()})
+    }
+    if parts.len()==4 && parts[0]=="user" && numeric(parts[1],9) && parts[2]=="mylist" {
+        return .Some(Route {section:.List,key:parts[3].clone()})
+    }
+    .None
+}
+priv fn search_params(mut r: Route, query: str) {
+    let asc=false
+    for pair in query.split("&") {
+        let kv=pair.split("=")
+        if kv.len()!=2 { continue }
+        if kv[0]=="order" {asc=kv[1]=="a"}
+        if kv[0]=="sort" {
+            for o in ORDERS {if sort_key(o)==kv[1] {r.order=o;break}}
+        }
+    }
+    r.ascending=asc && ordered(r.order)
+}
+priv fn location_params(mut r:Route,query:str) -> bool {
+    let seen=false
+    for pair in query.split("&") {
+        let kv=pair.split("=")
+        if kv.len()==0 {continue}
+        let timed=r.section==.Watch
+        if kv[0]!=if timed {"from"} else {"page"} {continue}
+        if seen || kv.len()!=2 || kv[1].len()==0 || kv[1].len()>10 || !bloodcue.digits(kv[1]) {return false}
+        let value=std.text.parse_u64(kv[1]) ?? return false
+        if timed {r.start=value;r.from_zero=value==0}
+        else if value==0 {return false}
+        else {r.page=value-1}
+        seen=true
+    }
+    true
+}
+/// Do not use the entered address for I/O. Always construct a fresh endpoint
+/// from the validated route, dropping tracking parameters and fragments.
+pub fn parse_link(s: str) -> Option<Route> {
+    if s.len()>4096 {return .None}
+    for c in s.chars() {if c<=32 || c==92 || c==127 {return .None}}
+    let lower=std.text.ascii_lower_str(s)
+    let short=lower.starts_with("https://nico.ms/")
+    let prefix=if short {"https://nico.ms/"} else if lower.starts_with("https://nicovideo.jp/") {"https://nicovideo.jp/"} else {HOME}
+    if !lower.starts_with(prefix) {return .None}
+    let uri=s[prefix.len()..s.len()].clone().split("#")
+    let pair=uri[0].split("?")
+    let path=pair[0].clone()
+    if path.ends_with("/") {path=path[0..path.len()-1].clone()}
+    let short_watch=short && watch_id(std.text.ascii_lower_str(path))
+    if short && !short_watch && !path.starts_with("series/") {return .None}
+    let r=if short_watch {Route {section:.Watch,key:std.text.ascii_lower_str(path)}} else {from_path(path.split("/"))?}
+    if r.section==.MyLists && uri.len()==2 && uri[1].starts_with("/") {
+        r=Route {section:.Mine,key:uri[1][1..uri[1].len()].clone()}
+    }
+    if pair.len()>2 {return .None}
+    if pair.len()==2 {
+        if search(r.section) {search_params(mut r,pair[1])}
+        if !location_params(mut r,pair[1]) {return .None}
+    }
+    if !valid(r) {return .None}
+    .Some(move r)
+}
+
+@derive(Copy)
+pub struct SearchOptions {tag:bool=false,order:Order=.Hot,ascending:bool=false}
+pub fn input(raw:str,options:SearchOptions) -> Option<Route> {
+    let SearchOptions {tag,order,ascending}=options
+    let term=raw.trim()
+    if term.len()==0 || term.len()>4096 {return .None}
+    let id=std.text.ascii_lower_str(term)
+    if watch_id(id) {return .Some(Route {section:.Watch,key:id})}
+    if id.contains("://") || id.starts_with("//") || id.starts_with("file:") {return parse_link(term)}
+    if !safe_text(term) {return .None}
+    .Some(Route {section:if tag {.Tag} else {.Search},key:term,order,ascending:ordered(order) && ascending})
+}
+
+test "a link from zero explicitly restarts but a plain watch link can refocus" {
+    let .Some(plain)=parse_link("https://nico.ms/sm9") else {assert false;return}
+    let .Some(zero)=parse_link("https://nico.ms/sm9?from=0") else {assert false;return}
+    let .Some(timed)=parse_link("https://nico.ms/sm9?from=5") else {assert false;return}
+    assert !timed_watch(plain) && timed_watch(zero) && timed_watch(timed)
+    assert canonical(plain)==canonical(zero) && link(zero)=="https://www.nicovideo.jp/watch/sm9?from=0"
+    assert !valid(Route {section:.Watch,key:"sm9",start:2,from_zero:true})
+    assert !valid(Route {section:.List,key:"12",from_zero:true})
+}

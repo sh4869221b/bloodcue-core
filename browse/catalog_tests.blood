@@ -1,0 +1,47 @@
+namespace browse
+
+test "all routes pass through the same response decoders in the offline catalog" {
+    for section in [Section.Search,.Tag,.Watch,.List,.Mine,.Series,.Videos,.SeriesIndex,.Lists,.MyLists] {
+        let key=match section {.Watch=>DEMO_ID,.MyLists=>"",_=>"123"}
+        let r=Route {section,key}
+        let svc=request(r,true,0).get()?.service
+        let sample=sample(r)
+        let result=decode(r,svc,sample)?
+        assert result.items.len()==1 && !result.more
+        let row=result.items[0]
+        if row.route.section==.Watch {
+            assert row.route.key==DEMO_ID && row.views=="123" && row.comments=="12" && row.owner=="321"
+            assert row.tags.len()==2 && row.duration==16
+        }
+    }
+}
+test "snapshot and primary pages retain order, sensitivity flags and server pagination" {
+    let q=Route {section:.Search,key:"音",order:.Date,page:1,ascending:true}
+    let page=decode(q,.Public,r#"{"meta":{"status":200},"data":{"items":[{"id":"sm2","title":"二","requireSensitiveMasking":true,"tag":{"items":[{"name":"例"}]}},{"id":"bad"},{"id":"so5"}],"totalCount":35,"hasNext":true}}"#)?
+    assert page.more && page.items.len()==3 && page.items[0].masked && page.items[0].tags[0]=="例"
+    assert !page.items[1].playable && page.items[2].title=="so5" && page.unavailable==1
+    let fallback=decode(q,.Snapshot,r#"{"meta":{"status":200,"totalCount":64},"data":[{"contentId":"sm2","lengthSeconds":43,"userId":"12","tags":"a b a","title":"例","startTime":"2026-12-01"}]}"#)?
+    assert !fallback.more && fallback.items[0].tags.len()==2 && fallback.items[0].date=="2026-12-01"
+    assert fallback.items[0].owner=="12" && fallback.items[0].duration==43
+    assert snapshot(q).get()?.path.contains("_sort=%2BstartTime&_limit=32&_offset=32")
+}
+test "a malformed or mixed-up answer cannot replace the visible page" {
+    let q=Route {section:.Watch,key:"sm3"}
+    assert (try decode(q,.GuestWatch,sample(q))) is .Err(.Invalid)
+    assert (try decode(q,.SignedWatch,r#"{"meta":{"status":401}}"#)) is .Err(.Login)
+    assert (try decode(q,.GuestWatch,r#"{"meta":{"status":401}}"#)) is .Err(.Refused)
+    assert (try decode(q,.SignedWatch,r#"{"meta":{"status":401}}{}"#)) is .Err(.Invalid)
+    assert (try decode(q,.GuestWatch,r#"{"meta":{"status":429}}"#)) is .Err(.Busy)
+    let search=Route {section:.Search,key:"X"}
+    for body in [r#"{"meta":{"status":200},"data":{"items":[]}}[]"#,r#"{"meta":{"status":200,"status":403},"data":{"items":[]}}"#,
+        r#"{"meta":{"status":200},"data":{"items":[],"items":[{}]}}"#,r#"{"meta":{"status":200},"data":{"items":null}}"#,
+        r#"{"meta":{"status":200},"data":{"hasNext":true}}"#,""] {
+        assert (try decode(search,.Public,body)) is .Err(.Invalid)
+    }
+}
+test "untrusted list entries do not expose private series" {
+    let r=Route {section:.SeriesIndex,key:"1"}
+    let p=decode(r,.Public,r#"{"meta":{"status":200},"data":{"totalCount":25,"items":[{"id":1,"isPublic":false,"title":"hidden"},{"id":2,"title":"two"}]}}"#)?
+    assert p.items.len()==1 && p.unavailable==1 && p.more
+    assert p.items[0].route.section==.Series && p.items[0].route.key=="2"
+}

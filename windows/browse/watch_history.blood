@@ -1,0 +1,164 @@
+namespace player
+
+priv fn previous_index(shelf:WatchLibrary,loc:Locator) -> Option<u64> {
+    let i=saved_index(shelf.data.recent,loc)?
+    if same_locator(shelf.data.recent[i].locator,loc) {.Some(i)} else {.None}
+}
+priv fn record_allowed(app:App) -> bool needs {Win} {
+    if !app.m.preferences.history || !app.preferences.writable || !app.shelf.store.writable {return false}
+    let preferences=open_doc(app.preferences.path,app.preferences.limit)
+    preferences.writable && preferences.raw==app.preferences.raw
+}
+priv fn checkpoint_playback(mut app:App) needs {Win} {
+    let .Some(loc)=app.shelf.active else {return}
+    if app.m.demo || app.m.media=="" || app.start_pending {return}
+    let .Some(i)=previous_index(app.shelf,loc) else {return}
+    app.shelf.progress_at=Win.ticks()+15000
+    if !record_allowed(app) {
+        app.shelf.active=.None
+        return
+    }
+    let next=app.shelf.data.clone()
+    let length=app.p.t.length
+    let complete=app.p.t.state==.Ended
+    next.recent[i].duration=length
+    next.recent[i].position=if complete {0u64} else {std.num.min(app.p.t.media,length)}
+    next.recent[i].completed=complete
+    if !publish_shelf(mut app.shelf,move next,false) {
+        app.shelf.active=.None
+        tell(mut app.m,LIBRARY_ERROR,true)
+    }
+}
+priv fn previous_date(stamp:u64) -> str needs {Win} {
+    if stamp==0 || stamp>253402300799999 {return ""}
+    date_modified((stamp+11644473600000)*10000)
+}
+priv fn record_view(mut app:App,saved:Saved,track:bool) needs {Win} {
+    if track {
+        app.shelf.active=.None
+        app.shelf.previous=0
+    }
+    let row=saved.clone()
+    if previous_index(app.shelf,row.locator) is .Some(i) {
+        let previous=app.shelf.data.recent[i]
+        if track {app.shelf.previous=previous.watched}
+        row.position=previous.position
+        row.duration=previous.duration
+        row.completed=previous.completed
+    }
+    if !record_allowed(app) {return}
+    row.watched=wall_ms()
+    if !saved_valid(row,true) {return}
+    let next=app.shelf.data.clone()
+    add_front(mut next.recent,move row,MAX_RECENT)
+    if publish_shelf(mut app.shelf,move next,true) {
+        if track {
+            app.shelf.active=.Some(saved.locator.clone())
+            app.shelf.progress_at=Win.ticks()+15000
+        }
+    } else {tell(mut app.m,LIBRARY_ERROR,true)}
+    refresh_dialogs(mut app)
+}
+priv fn current_item(m:Model) -> Option<Saved> {
+    if m.media=="" || m.demo {return .None}
+    if ACCEPT_FILES && local_absolute(m.media) && m.active_id.index!=0 {
+        return .Some(make_pin(.File {path:m.media.clone(),id:m.active_id,folder:false},basename(m.media).to_owned()))
+    }
+    if !ACCEPT_FILES && browse.watch_id(m.watch_id) {
+        return .Some(make_pin(.Service(browse.Route {section:.Watch,key:m.watch_id.clone()}),m.media_title))
+    }
+    .None
+}
+priv fn start_record(mut app:App) needs {Win} {
+    if current_item(app.m) is .Some(item) {record_view(mut app,item,true)}
+    else {app.shelf.active=.None;app.shelf.previous=0}
+}
+priv fn open_saved(mut app:App,e:Saved,resume:bool) -> bool needs {Win} {
+    if !locator_valid(e.locator,e.watched!=0) {return false}
+    let offset=if !resume || e.completed {0u64} else {e.position}
+    match e.locator {
+        .File {path,id,folder} => {
+            if !ACCEPT_FILES || !normal_dir(parent_dir(path),false) || !same_id(id,get_id(path,folder)) {return false}
+            if folder {
+                if app.m.full {full_mode(app.s.hwnd,mut app.m,mut app.s,false,false)}
+                toggle_panel(mut app,true)
+                open_input(mut app,path,.Folder)
+            } else {
+                request_media(mut app,path,.Library)
+                if app.m.pending=="" {return false}
+                app.restart_at=offset
+                app.expected=id
+            }
+        }
+        .Service(route) => {
+            if app.m.config.offline {return false}
+            open_service_item(mut app,route,e.title,offset)
+        }
+    }
+    true
+}
+priv fn copy_watch(mut app:App,id:str,with_time:bool) needs {Win} {
+    if !browse.watch_id(id) || app.m.demo {return}
+    let ms=if with_time {app.p.t.media/10000} else {0u64}
+    let link=browse.share(id,ms)
+    let ok=copy_visible_info(app.s.hwnd,link)
+    tell(mut app.m,if ok {"動画URLをコピーしました"} else {"クリップボードを開けません"},!ok)
+    app.s.dirty=true
+}
+priv fn save_favorite(mut app:App,e:Saved) needs {Win} {
+    let i=saved_index(app.shelf.data.pins,e.locator)
+    if i is .Some(pos) && same_locator(app.shelf.data.pins[pos].locator,e.locator) {
+        tell(mut app.m,"すでに登録済みです   Ctrl+H で確認できます",false)
+    } else {
+        let problem=pin_item(mut app,e)
+        tell(mut app.m,if problem=="" {"登録済みに追加しました"} else {problem.clone()},problem!="")
+    }
+    app.s.dirty=true
+    refresh_dialogs(mut app)
+}
+
+/// Use the timestamp from before this playback started. Do not use a
+/// similarly named replacement file or another copy with the same video ID.
+priv fn row_watched(shelf:WatchLibrary,m:Model,pos:u64) -> u64 {
+    if pos>=m.lib.visible.len() || shelf.data.recent.len()==0 {return 0}
+    let row=at(m.lib,pos)
+    if row.dir {return 0}
+    if ACCEPT_FILES {
+        if row.id.index==0 {return 0}
+        let target=row_path(m.lib,pos)
+        if same_id(m.active_id,row.id) && m.media==target {return shelf.previous}
+        for item in shelf.data.recent {
+            if item.locator is .File {path,id,..} && path==target && same_id(id,row.id) {return item.watched}
+        }
+    } else if row.video!="" {
+        if row.video==m.watch_id {return shelf.previous}
+        for item in shelf.data.recent {
+            if item.locator is .Service(r) && r.section==.Watch && r.key==row.video {return item.watched}
+        }
+    }
+    0
+}
+test "previous watch on the current row is stable and does not follow a different file identity" {
+    let m=Model {watch_id:"sm9",media:"C:\\clip.mp4",active_id:Identity {volume:1,index:5,created:42}}
+    m.lib.prefs.folder="C:\\"
+    m.lib.rows=[Entry {name:"clip.mp4",video:"sm9",id:m.active_id}]
+    m.lib.visible=[0]
+    let shelf=WatchLibrary {previous:123}
+    let loc=if ACCEPT_FILES {Locator.File {path:m.media.clone(),id:m.active_id,folder:false}}
+        else {Locator.Service(browse.Route {section:.Watch,key:"sm9"})}
+    let item=make_pin(loc,"test")
+    item.watched=456
+    shelf.data.recent=[move item]
+    assert row_watched(shelf,m,0)==123
+    m.watch_id=""
+    m.active_id=Identity {}
+    assert row_watched(shelf,m,0)==456
+    m.lib.rows[0].id.index=9
+    m.lib.rows[0].video="sm12"
+    assert row_watched(shelf,m,0)==0 && row_watched(shelf,m,10)==0
+}
+
+priv fn watch_address(id:str) -> str {
+    if !browse.watch_id(id) {return ""}
+    "${browse.HOME}watch/$id"
+}

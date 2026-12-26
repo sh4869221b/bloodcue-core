@@ -1,0 +1,46 @@
+namespace player
+
+/// Three independent launches. Start with no media so a restore cannot
+/// open a window over an empty player or an unrelated input field.
+priv fn panels_probe(mut app:App,q:Launch,step:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !q.demo || !advance_test(mut app,80) || app.windows.len()!=0 || !no_browser(app) {return false}
+    let p=app.m.preferences
+    if step=="panels-save" && p.remember_readers {return false}
+    if step=="panels-reopen" && (!p.remember_readers || !p.show_comments || !p.show_overview) {return false}
+    if step=="panels-clear" && (p.remember_readers || p.show_overview || p.show_comments) {return false}
+    let _=Win.raise_window(app.s.hwnd)
+    focus_player(mut app,0)
+    start_source(mut app,q)
+    if !wait_playing(mut app) || !app.m.demo || app.m.rows.len()!=12 || !no_browser(app) {return false}
+    if step=="panels-reopen" {
+        let h=child_hwnd(app,COMMENT_LIST)
+        let info=child_hwnd(app,TITLE_HINT)
+        if app.windows.len()!=2 || h==0 || info==0 || Win.visible(h)==0 || Win.visible(info)==0 {
+            log("probe=passive-restore-failed");return false
+        }
+        if !advance_test(mut app,280) || ((Win.user_get(h,-20) | Win.user_get(info,-20)) & NO_ACTIVATE.to_u64())!=0 {
+            log("probe=reader-not-interactive");return false
+        }
+        if app.s.focus!=0 || Win.focus()!=app.s.hwnd {log("probe=stolen-player-focus");return false}
+        if !test_key(mut app,app.s.hwnd,32) || app.p.t.state!=.Paused {return false}
+        if !child_shortcut(mut app,73,TITLE_HINT) || Win.focus()!=info || !close_child(mut app,TITLE_HINT) || app.m.preferences.show_overview || !app.m.preferences.show_comments {return false}
+        if !child_shortcut(mut app,188,SETTINGS) || !child_click(mut app,SETTINGS,KEEP_READERS) ||
+            app.m.preferences.remember_readers || app.m.preferences.show_comments ||
+            !close_child(mut app,SETTINGS) || Win.visible(h)==0 {return false}
+        log("probe=passive-restore-preserved-player-focus")
+        return no_browser(app)
+    }
+    if app.windows.len()!=0 {return false}
+    if step=="panels-clear" {return true}
+    if !child_shortcut(mut app,76,COMMENT_LIST) || !child_shortcut(mut app,188,SETTINGS) ||
+        !child_click(mut app,SETTINGS,KEEP_READERS) || !close_child(mut app,SETTINGS) ||
+        !app.m.preferences.remember_readers || !app.m.preferences.show_comments || app.m.preferences.show_overview {return false}
+    if !child_shortcut(mut app,73,TITLE_HINT) || !app.m.preferences.show_overview {return false}
+    let disk=app.preferences.raw.clone()
+    let comments=child_hwnd(app,COMMENT_LIST)
+    if !test_key(mut app,child_hwnd(app,TITLE_HINT),122) || !app.m.full ||
+        !child_shortcut(mut app,76,COMMENT_LIST) || Win.post(comments,16,0,0)==0 ||
+        !advance_test(mut app,125) || Win.visible(comments)!=0 || disk!=app.preferences.raw {return false}
+    log("probe=parked-windows-saved")
+    no_browser(app)
+}

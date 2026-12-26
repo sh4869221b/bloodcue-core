@@ -1,0 +1,164 @@
+namespace player
+
+priv fn advance_test(mut app:App,minimum:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let now=Win.ticks()
+    loop {
+        if (player_step(mut app, now) ?? return false) is .Exit { return false }
+        if Win.ticks()-now>=minimum {return true}
+    }
+    false
+}
+priv fn test_showpoint(mut app:App,name:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    log("probe=$name")
+    let hold=std.text.parse_u64(env("PROBE_HOLD_MS")) ?? 0u64
+    if hold==0 {return true}
+    advance_test(mut app,std.num.min(hold,10000u64))
+}
+priv fn settled(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    settled_with_retiring(mut app,true)
+}
+priv fn settled_with_retiring(mut app:App,wait_old:bool) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let now=Win.ticks()
+    while Win.ticks()-now<20000 {
+        if (player_step(mut app, now) ?? return false) is .Exit { return false }
+        if !app.m.lib.loading && app.m.pending=="" && app.opening.task.thread==0 && !app.start_pending &&
+           (!wait_old || app.retiring.task.thread==0) && !lookup_busy(app.flow) {return true}
+    }
+    false
+}
+/// A completed open can still be displaying preroll. Wait for media time
+/// AND a subsequent decoded image instead of assuming either after a delay.
+priv fn wait_playing(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !settled(mut app) || app.m.media=="" || app.p.t.state!=.Playing {return false}
+    let began=Win.ticks()
+    let start=app.p.t.media
+    while Win.ticks()-began<6000 {
+        if (player_step(mut app,began) ?? return false) is .Exit || app.p.t.state!=.Playing {return false}
+        if app.p.t.media>start && app.p.v.uploaded>=2 && !lookup_busy(app.flow) {return true}
+    }
+    log("probe=playback-not-advancing")
+    false
+}
+priv fn in_window(s:Screen,id:u64) -> bool {
+    let r=area_for(s,id)
+    r.w>=8.0 && r.h>=8.0 && r.x>=0.0 && r.y>=0.0 && right(r)<=s.width+0.25 && bottom(r)<=s.height+0.25 &&
+        locate(s,cx(r),cy(r))==id
+}
+priv fn test_controls(s:Screen) -> bool needs {Win} {
+    for id in [START,BACK,PAUSE,FORWARD,SEEK,RATE,MUTE,VOLUME,FULLSCREEN,TOGGLE_COMMENTS,MENU,OPEN] {
+        if !in_window(s,id) {log("probe=misplaced-$id");return false}
+    }
+    true
+}
+priv fn test_key(mut app:App,h:u64,key:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if Win.post(h,0x100,key,1)==0 || Win.post(h,0x101,key,0xc0000001)==0 {return false}
+    advance_test(mut app,70)
+}
+priv fn post_click(s:Screen,id:u64,double:bool) -> bool needs {Win} {
+    if !in_window(s,id) {return false}
+    let r=area_for(s,id)
+    let x=((cx(r)*s.scale)+0.5).to_u64()
+    let y=((cy(r)*s.scale)+0.5).to_u64()
+    let lp=x+(y<<16)
+    let h=s.hwnd
+    if Win.post(h,0x200,0,lp)==0 || Win.post(h,0x201,1,lp)==0 || Win.post(h,0x202,0,lp)==0 {return false}
+    if double {return Win.post(h,0x203,1,lp)!=0 && Win.post(h,0x202,0,lp)!=0}
+    true
+}
+priv fn test_click(mut app:App,id:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !post_click(app.s,id,false) {log("probe=missing-control-$id");return false}
+    advance_test(mut app,95)
+}
+priv fn size_player(mut app:App,w:i32,h:i32) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let dpi=Win.dpi_for(app.s.hwnd).to_i32()
+    if Win.place(app.s.hwnd,0,24,24,w*dpi/96,h*dpi/96,0x04)==0 {return false}
+    app.s.dirty=true
+    if !advance_test(mut app,200) {return false}
+    log("probe=dpi-$dpi-${app.s.width.to_u64()}x${app.s.height.to_u64()}")
+    true
+}
+priv fn child_index(app:App,kind:u64) -> u64 {
+    for i in 0..app.windows.len() {if window_code(section_kind(app.windows[i].section)) == kind {return i}}
+    app.windows.len()
+}
+priv fn child_hwnd(app:App,kind:u64) -> u64 {
+    let i=child_index(app,kind)
+    if i>=app.windows.len() {return 0}
+    app.windows[i].s.hwnd
+}
+priv fn close_child(mut app:App,kind:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let h=child_hwnd(app,kind)
+    if h==0 || Win.post(h,16,0,0)==0 {return false}
+    if !advance_test(mut app,125) || Win.is_window(h)!=0 {return false}
+    if app.m.popup.kind != .Closed {log("probe=popup-reopened-on-close");return false}
+    true
+}
+priv fn child_click(mut app:App,kind:u64,id:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let i=child_index(app,kind)
+    if i>=app.windows.len() {log("probe=missing-window-$kind");return false}
+    if !in_window(app.windows[i].s,id) && app.windows[i].scroll_max!=0 {
+        let _=test_key(mut app,app.windows[i].s.hwnd,35)
+        if !in_window(app.windows[i].s,id) {let _=test_key(mut app,app.windows[i].s.hwnd,36)}
+    }
+    if !post_click(app.windows[i].s,id,false) {log("probe=window-$kind-missing-$id");return false}
+    advance_test(mut app,100)
+}
+priv fn child_type(mut app:App,kind:u64,text:str,submit:bool) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !child_click(mut app,kind,EDIT_FIELD) {return false}
+    let i=child_index(app,kind)
+    let edit=app.windows[i].s.edit
+    if edit==0 || Win.visible(edit)==0 || Win.title(edit,wide(text))==0 {log("probe=edit-missing");return false}
+    if !advance_test(mut app,60) || edit_value(app.windows[i].s)!=text {return false}
+    if submit {return test_key(mut app,edit,13)}
+    true
+}
+priv fn child_shortcut(mut app:App,key:u64,kind:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    key_main(mut app, KeyStroke { key: key, ctrl: true })
+    if !advance_test(mut app,175) {return false}
+    let h=child_hwnd(app,kind)
+    h!=0 && Win.visible(h)!=0 && Win.minimized(h)==0
+}
+priv fn local_point(s:Screen,x:f32,y:f32) -> u64 {
+    ((x*s.scale)+0.5).to_u64() | (((y*s.scale)+0.5).to_u64()<<16)
+}
+priv fn drag_to(mut app:App,id:u64,dx:f32,dy:f32) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !in_window(app.s,id) {log("probe=missing-drag-$id");return false}
+    let r=area_for(app.s,id)
+    let a=local_point(app.s,cx(r),cy(r))
+    let b=local_point(app.s,cx(r)+dx,cy(r)+dy)
+    let h=app.s.hwnd
+    if Win.post(h,0x200,0,a)==0 || Win.post(h,0x201,1,a)==0 || Win.post(h,0x200,1,b)==0 ||
+       Win.post(h,0x202,0,b)==0 {return false}
+    advance_test(mut app,85) && app.m.drag is .Idle
+}
+priv fn click_option(mut app:App,kind:u64,id:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let .Some(page) = menu_page(kind) else { return false }
+    if !test_click(mut app,kind) || app.m.popup.kind != .Page(page) {log("probe=missing-popup-$kind");return false}
+    for i in 0..app.m.popup.items.len() {
+        if app.m.popup.items[i].id==id && !app.m.popup.items[i].disabled {return test_click(mut app,MENU_ID+i)}
+    }
+    log("probe=missing-choice-$id")
+    false
+}
+
+// A 2x1 RGB PNG fixture for the real WIC decoder and offline image queue.
+priv const SAMPLE_PNG:[u8;72]=[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,2,0,0,0,1,8,2,0,0,0,123,64,232,221,0,0,0,15,73,68,65,84,120,156,99,48,184,186,37,185,243,39,0,11,84,3,159,90,74,166,83,0,0,0,0,73,69,78,68,174,66,96,130]
+priv fn wait_picture(mut app:App,id:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let start=Win.ticks()
+    while Win.ticks()-start<5000 {
+        if !advance_test(mut app,35) {return false}
+        if app.images.cache.get_view(id) is .Some(pic) {return pic.bitmap!=0 && pic.width==2 && pic.height==1}
+    }
+    false
+}
+
+// All network bytes used here are synthetic. Only the HTTP result is
+// replaced. The player receives the normal validated, scoped rows.
+priv fn probe_select_source(mut app:App,command:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !click_option(mut app,MENU,COMMENT_MENU) || app.m.popup.kind != .Page(.Comments) {return false}
+    for i in 0..app.m.popup.items.len() {
+        let item=app.m.popup.items[i]
+        if item.id==command && !item.disabled {return test_click(mut app,MENU_ID+i)}
+    }
+    false
+}

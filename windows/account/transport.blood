@@ -1,0 +1,7 @@
+namespace player
+
+/// The production target has no mock transport selector, test flags
+/// or secondary endpoint. Only the probe target substitutes this file.
+priv fn send_https(session:HttpSession,request:HttpsRequest,line:str) -> Vec<u8> needs {Win} fails {HttpFailure} {
+    winhttp_send(session,request,line)?
+}

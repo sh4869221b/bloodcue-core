@@ -1,0 +1,104 @@
+namespace browse
+
+/// Native requests carry only the application's verified, Secure login.
+/// Values use RFC 6265 cookie-octet. Domain and path must cover both the
+/// watch and API hosts. Session cookies never become restart credentials.
+pub fn session_value(value:str) -> bool {
+    if value.len()==0 || value.len()>4096 {return false}
+    for c in value.chars() {
+        if c<33 || c>126 || c==34 || c==44 || c==59 || c==92 {return false}
+    }
+    true
+}
+@derive(Copy)
+pub struct CookieFlags {secure:bool,http_only:bool}
+pub fn session_scope(name:str,domain:str,path:str,flags:CookieFlags) -> bool {
+    name=="user_session" && domain==".nicovideo.jp" && path=="/" && flags.secure && flags.http_only
+}
+
+pub const VERIFY_PATH:str="/v1/users/me"
+/// An HTTP success, a stored cookie or a watch page alone is insufficient.
+/// Project the response to a status, retaining no user details or user ID.
+pub fn verified_user(raw:[u8]) -> Option<Failure> fails {std.json.Bad} {
+    if raw.len()==0 || raw.len()>1048576 {return .Some(.Invalid)}
+    let stream=std.json.Cursor.new(raw)
+    let .Some(root)=stream.next_doc()? else {return .Some(.Invalid)}
+    let meta=root.field("meta")?
+    if !bloodcue.unique_fields(root)? || !bloodcue.unique_fields(meta)? {return .Some(.Invalid)}
+    let status=meta.field("status")?.as_u64()?
+    if status!=200 {return .Some(if stream.at_end() {reason(status)} else {.Invalid})}
+    let data=root.field("data")?
+    if !bloodcue.unique_fields(data)? {return .Some(.Invalid)}
+    let id=data_id(data,"id")
+    if id=="" {
+        if (try data.field("user")) is .Ok(nested) {
+            if !bloodcue.unique_fields(nested)? {return .Some(.Invalid)}
+            id=data_id(nested,"id")
+        }
+    }
+    if !stream.at_end() {return .Some(.Invalid)}
+    viewer_id_problem(id)
+}
+priv fn viewer_id_problem(id:str) -> Option<Failure> {
+    if numeric(id,20) {return .None}
+    if id=="0" {.Some(.Login)} else {.Some(.Invalid)}
+}
+
+/// A signed watch can be missing, throttled or malformed while the
+/// login is still usable. Only an explicit unauthorized/guest result
+/// on the requested video warrants dropping the saved login preference.
+pub fn viewer_problem(raw:[u8],id:str) -> Option<Failure> fails {std.json.Bad} {
+    if !watch_id(id) || raw.len()>bloodcue.MAX_REPLY {return .Some(.Invalid)}
+    let stream=std.json.Cursor.new(raw)
+    let .Some(root)=stream.next_doc()? else {return .Some(.Invalid)}
+    let meta=root.field("meta")?
+    if !bloodcue.unique_fields(root)? || !bloodcue.unique_fields(meta)? {return .Some(.Invalid)}
+    let status=meta.field("status")?.as_u64()?
+    if status!=200 {return .Some(if stream.at_end() {reason(status)} else {.Invalid})}
+    let data=root.field("data")?
+    let video=data.field("video")?
+    if !bloodcue.unique_fields(data)? || !bloodcue.unique_fields(video)? || data_id(video,"id")!=id {return .Some(.Invalid)}
+    let viewer=data.field("viewer")?
+    let result:Option<Failure>=if viewer.kind()? is .Null {.Some(.Login)}
+        else if bloodcue.unique_fields(viewer)? {viewer_id_problem(data_id(viewer,"id"))}
+        else {.Some(.Invalid)}
+    if stream.at_end() {result} else {.Some(.Invalid)}
+}
+
+test "only exact first-party secure login scope is usable by both native hosts" {
+    let both=CookieFlags {secure:true,http_only:true}
+    assert session_scope("user_session",".nicovideo.jp","/",both)
+    for domain in ["","nicovideo.jp","nvapi.nicovideo.jp",".nicovideo.jp.invalid","other.invalid"] {
+        assert !session_scope("user_session",domain,"/",both)
+    }
+    assert !session_scope("user_session",".nicovideo.jp","/api",both)
+    assert !session_scope("other",".nicovideo.jp","/",both)
+    assert !session_scope("user_session",".nicovideo.jp","/",CookieFlags {secure:false,http_only:true})
+    assert !session_scope("user_session",".nicovideo.jp","/",CookieFlags {secure:true,http_only:false})
+    assert session_value("synthetic-1._~=")
+    for x in ["", "a b","a,b","a;b","a\\b","a\"b","a\r\nb","日本語",std.text.repeat("a",4097)] {
+        assert !session_value(x)
+    }
+}
+test "account and signed viewer checks reject anonymous mismatches and ambiguous metadata" {
+    let ok=r#"{"meta":{"status":200},"data":{"id":11}}"#
+    assert verified_user(ok)? is .None
+    assert verified_user(ok.replace("11","0"))?==.Some(.Login)
+    assert verified_user(ok.replace("200","429"))?==.Some(.Busy)
+    assert verified_user(ok.replace("200","401"))?==.Some(.Login)
+    assert verified_user(ok.replace("11","11,\"id\":11"))?==.Some(.Invalid)
+    assert verified_user(r#"{"meta":{"status":200},"data":{"user":{"id":"99"}}}"#)? is .None
+    let raw=r#"{"meta":{"status":200},"data":{"video":{"id":"sm9"},"viewer":{"id":"123"}}}"#
+    assert viewer_problem(raw,"sm9")? is .None
+    assert viewer_problem(raw,"sm10")?==.Some(.Invalid)
+    assert viewer_problem(raw.replace("123","0"),"sm9")?==.Some(.Login)
+    assert viewer_problem(raw.replace(r#"{"id":"123"}"#,"null"),"sm9")?==.Some(.Login)
+    assert viewer_problem(raw.replace("123","bad"),"sm9")?==.Some(.Invalid)
+    assert viewer_problem(raw.replace("200","403"),"sm9")?==.Some(.Refused)
+    assert viewer_problem(raw.replace("200","429"),"sm9")?==.Some(.Busy)
+    assert viewer_problem(raw.replace("200","503"),"sm9")?==.Some(.Network)
+    assert viewer_problem(r#"{"meta":{"status":401}}"#,"sm9")?==.Some(.Login)
+    assert viewer_problem(r#"{"meta":{"status":429}}"#,"sm9")?==.Some(.Busy)
+    assert viewer_problem(r#"{"meta":{"status":401}}{}"#,"sm9")?==.Some(.Invalid)
+    assert verified_user(r#"{"meta":{"status":200},"data":{}}"#)?==.Some(.Invalid)
+}

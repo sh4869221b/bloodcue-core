@@ -1,0 +1,187 @@
+namespace browse
+
+/// Only a validated service route can be opened. An external address is
+/// presentation/clipboard text and cannot be passed to a catalog worker.
+@derive(Eq,std.Json)
+pub enum LinkTarget { Open(Route), CopyText(str) }
+@derive(std.Json)
+pub struct Reference { caption:str, target:LinkTarget }
+
+priv fn usable_address(raw:str) -> bool {
+    if raw=="" || raw.len()>4096 || raw.contains("\\") {return false}
+    for c in raw.chars() {
+        if c<=32 || (c>=127 && c<=159) || c==0xad || c==0x61c || c==0xfeff ||
+            c==0x180e || (c>=0x200b && c<=0x200f) || (c>=0x2028 && c<=0x202e) ||
+            (c>=0x2060 && c<=0x206f) || c==0x110bd || c==0x110cd ||
+            (c>=0xe0000 && c<=0xe007f) {return false}
+    }
+    true
+}
+pub fn external_text(raw:str) -> Option<str> {
+    if !usable_address(raw) || (!raw.starts_with("https://") && !raw.starts_with("http://")) {return .None}
+    let start=if raw.starts_with("https://") {8u64} else {7u64}
+    let authority=raw[start..raw.len()].clone().split("/")
+    if authority[0]=="" || authority[0].contains("@") {return .None}
+    let parsed=std.url.parse(raw) ?? return .None
+    if parsed.userinfo!="" || parsed.host=="" || parsed.text.len()>4096 {return .None}
+    // Never expose failed watch, account or media addresses as copy links.
+    let host=parsed.host
+    if host=="nicovideo.jp" || host.ends_with(".nicovideo.jp") || host=="nico.ms" ||
+        host.ends_with(".nico.ms") || host=="niconico.jp" || host.ends_with(".niconico.jp") {return .None}
+    .Some(parsed.text)
+}
+priv fn description_target(token:str) -> Option<LinkTarget> {
+    if !usable_address(token) {return .None}
+    if token.starts_with("https://") || token.starts_with("http://") {
+        if parse_link(token) is .Some(r) {
+            if private_page(r.section) || local_page(r.section) {return .None}
+            return .Some(.Open(move r))
+        }
+        return .Some(.CopyText(external_text(token)?))
+    }
+    if bloodcue.valid_id(token) {return .Some(.Open(Route {section:.Watch,key:token.clone()}))}
+    if token.starts_with("mylist/") || token.starts_with("series/") {
+        return .Some(.Open(parse_link("$HOME$token")?))
+    }
+    .None
+}
+priv fn unescape(text:str) -> str {
+    text.replace("&lt;","<").replace("&gt;",">").replace("&quot;","\"").replace("&#39;","'").replace("&amp;","&")
+}
+priv fn remember_link(mut page:Page,token:str,caption:str) {
+    let .Some(target)=description_target(unescape(token)) else {return}
+    let known=0u64
+    let external=0u64
+    for saved in mut page.links {
+        if saved.target==target {
+            if saved.caption=="" && caption!="" {saved.caption=printable(unescape(caption),160)}
+            return
+        }
+        if saved.target is .Open(_) {known+=1} else {external+=1}
+    }
+    if (target is .Open(_) && known>=24) || (target is .CopyText(_) && external>=12) {
+        page.omitted=true
+        return
+    }
+    page.links.push(Reference {caption:printable(unescape(caption),160),target:move target})
+}
+
+/// A conservative href reader. Non-anchor attributes never become
+/// destinations. Duplicate keys and missing quotes reject this link.
+priv fn anchor(tag:str) -> Option<str> {
+    if tag.len()<3 || (tag.byte(0)!=65 && tag.byte(0)!=97) || tag.byte(1)>32 {return .None}
+    let i=1u64
+    let address:Option<str>=.None
+    while i<tag.len() {
+        while i<tag.len() && tag.byte(i)<=32 {i+=1}
+        if i==tag.len() {break}
+        let start=i
+        while i<tag.len() && tag.byte(i)>32 && tag.byte(i)!=61 {i+=1}
+        if start==i {return .None}
+        let href=std.text.ascii_lower_str(tag[start..i].clone())=="href"
+        while i<tag.len() && tag.byte(i)<=32 {i+=1}
+        if i>=tag.len() || tag.byte(i)!=61 {continue}
+        i+=1
+        while i<tag.len() && tag.byte(i)<=32 {i+=1}
+        if i>=tag.len() {return .None}
+        let q=tag.byte(i)
+        if q!=39 && q!=34 {return .None}
+        i+=1
+        let begin=i
+        while i<tag.len() && tag.byte(i)!=q {i+=1}
+        if i==tag.len() {return .None}
+        if href {
+            if address is .Some(_) {return .None}
+            address=.Some(tag[begin..i].clone())
+        }
+        i+=1
+    }
+    move address
+}
+priv fn bare_link(mut page:Page,text:str) {
+    let end=text.len()
+    while end!=0 {
+        let c=text.byte(end-1)
+        if c!=46 && c!=33 && c!=44 && c!=59 && c!=63 {break}
+        end-=1
+    }
+    if end!=0 {remember_link(mut page,text[0..end].clone(),"")}
+}
+
+/// The source is never rendered as HTML. Links and explanatory text are
+/// separate. Retain the author's wording but always show the destination.
+pub fn describe(mut page:Page,html:str) {
+    let out=std.text.Builder.new()
+    let tag=std.text.Builder.new()
+    let word=std.text.Builder.new()
+    let label=std.text.Builder.new()
+    let active:Option<str>=.None
+    let in_tag=false
+    let truncated=false
+    let n=0u64
+    for ch in html.chars() {
+        if n>=8192 {page.omitted=true;truncated=true;break}
+        n+=1
+        if in_tag {
+            if ch!=62 {tag.push_char(ch);continue}
+            let raw=tag.to_str().trim()
+            if std.text.ascii_lower_str(raw)=="/a" {
+                if active is .Some(src) {remember_link(mut page,src,label.to_str())}
+                active=.None
+                label=std.text.Builder.new()
+            } else if anchor(raw) is .Some(uri) {
+                active=.Some(move uri)
+                label=std.text.Builder.new()
+            }
+            tag=std.text.Builder.new()
+            out.push_str(" ")
+            in_tag=false
+            continue
+        }
+        if ch==60 {
+            if active is .None {bare_link(mut page,word.to_str())}
+            word=std.text.Builder.new()
+            in_tag=true
+            continue
+        }
+        out.push_char(ch)
+        if active is .Some(_) {label.push_char(ch);continue}
+        if ch<=32 || ch==62 || ch==34 || ch==39 || ch==40 || ch==41 || ch==0x3000 || ch==0x3001 || ch==0x3002 {
+            bare_link(mut page,word.to_str())
+            word=std.text.Builder.new()
+        } else {word.push_char(ch)}
+    }
+    if active is .None && !in_tag && !truncated {bare_link(mut page,word.to_str())}
+    page.description=printable(unescape(out.to_str()),8192)
+}
+test "a description keeps author captions and only hrefs become actions" {
+    let p=Page {}
+    describe(mut p,r#"試験 <a title="sm5" href="https://www.nicovideo.jp/watch/sm9"><b>次回</b></a> sm9 mylist/3 <b>本文</b> https://example.org/a"#)
+    assert p.description.contains("次回") && p.description.contains("本文") && !p.description.contains("href")
+    assert p.links.len()==3 && p.links[0].caption=="次回"
+    let .Open(video)=p.links[0].target else {assert false;return}
+    let .Open(list)=p.links[1].target else {assert false;return}
+    assert video.key=="sm9" && list.section==.List && p.links[2].target==.CopyText("https://example.org/a")
+    assert anchor("a href='sm5' href='sm7'") is .None
+}
+test "copy-only URLs exclude credentials, reserved domains, deceptive controls and active content" {
+    for raw in ["file:///tmp/test","javascript:alert(1)","data:text/plain,hi","https://demo:fake@example.invalid",
+        "https://example.invalid/\nhello","https://example.invalid\\other","https://delivery.domand.nicovideo.jp/x"] {
+        assert external_text(raw) is .None
+    }
+    assert external_text("https://例え.jp/path")==.Some("https://xn--r8jz45g.jp/path")
+}
+test "link limits, explicit punctuation and a copy-only destination have independent semantics" {
+    let p=Page {}
+    let text=std.text.Builder.new()
+    for i in 1..26u64 {text.push_str("sm$i ")}
+    text.push_str("<a href='https://example.invalid/?q=1&amp;k=2'>原典</a>")
+    describe(mut p,text.to_str())
+    assert p.links.len()==25 && p.omitted && p.links[24].target==.CopyText("https://example.invalid/?q=1&k=2")
+    let other=Page {}
+    describe(mut other,"<a href='https://www.nicovideo.jp/tag/U.S.A.'>作品を探す</a> https://www.nicovideo.jp/tag/U.S.A.")
+    assert other.links.len()==2 && other.links[0].caption=="作品を探す"
+    let .Open(a)=other.links[0].target else {assert false;return}
+    let .Open(b)=other.links[1].target else {assert false;return}
+    assert a.key=="U.S.A." && b.key=="U.S.A"
+}

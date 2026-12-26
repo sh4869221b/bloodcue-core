@@ -1,0 +1,71 @@
+namespace player
+
+/// Creating the second dialog may take longer than the whole guard
+/// interval. Arm it from first paint so no restored surface can take
+/// focus before the message pump has processed the initial show.
+@derive(Copy)
+priv enum ReaderActivation { Normal, AwaitingPaint, Settling(u64) }
+
+priv const NO_ACTIVATE:u32=0x08000000
+priv fn allow_activation(h:u64) needs {Win} {
+    let style=Win.user_get(h,-20)
+    if (style & NO_ACTIVATE.to_u64())!=0 {
+        let _=Win.user_set(h,-20,style-NO_ACTIVATE.to_u64())
+    }
+}
+
+/// The normal reading workspace survives a restart only by choice.
+/// Never restore a login, a settings page, an edit or a fullscreen overlay.
+priv fn reader_choice(p:PlayerPreferences,enabled:bool,windows:[Dialog]) -> PlayerPreferences {
+    let next=p
+    next.remember_readers=enabled
+    next.show_comments=false
+    next.show_overview=false
+    if enabled {
+        for d in windows {
+            if d.close || d.visibility==.Temporary {continue}
+            if d.section is .Comments(_) {next.show_comments=true}
+            if d.section is .Overview {next.show_overview=true}
+        }
+    }
+    next
+}
+priv fn reader_preference(mut app:App,enabled:bool) -> bool needs {Win} {
+    let next=reader_choice(app.m.preferences,enabled,app.windows)
+    if !save_doc(mut app.preferences,std.json.encode(next)) {return false}
+    app.m.preferences=next
+    true
+}
+priv fn remember_reader(mut app:App,kind:DialogKind,open:bool) needs {Win} {
+    let next=app.m.preferences
+    if !next.remember_readers {return}
+    if kind==.Comments {next.show_comments=open}
+    else if kind==.Overview {next.show_overview=open}
+    else {return}
+    if save_doc(mut app.preferences,std.json.encode(next)) {app.m.preferences=next}
+    else {tell(mut app.m,"開閉状態を保存できません。今回のウィンドウだけに適用しました",true)}
+}
+priv fn restore_readers(mut app:App) needs {Win,Com,std.Unsafe} {
+    if app.readers_restored || app.m.media=="" || app.m.full || Win.minimized(app.s.hwnd)!=0 {return}
+    app.readers_restored=true
+    let p=app.m.preferences
+    if !p.remember_readers {return}
+    if p.show_comments {present_dialog(mut app,.Show(.Comments),.Restore)}
+    if p.show_overview {present_dialog(mut app,.Show(.Overview),.Restore)}
+}
+
+test "remember the normal reading workspace only, including parked but not temporary windows" {
+    let prior=PlayerPreferences {history:true,keep_audio:true,follow:false}
+    let windows=[Dialog {section:.Comments(.Blocked),visibility:.Parked(false)},
+        Dialog {section:.Overview,visibility:.Temporary},Dialog {section:.Login},Dialog {section:.Settings(.General)}]
+    let next=reader_choice(prior,true,windows)
+    assert next.remember_readers && next.show_comments && !next.show_overview
+    assert next.history && next.keep_audio && !next.follow
+    let restored=reader_choice(next,true,[Dialog {section:.Overview,visibility:.Reopened(true)},Dialog {section:.Comments(.Timeline),close:true}])
+    assert restored.show_overview && !restored.show_comments
+    let disabled=reader_choice(restored,false,windows)
+    assert !disabled.remember_readers && !disabled.show_comments && !disabled.show_overview
+    let doc=Document {raw:r#"{"version":1,"keep_audio":true,"last_volume":17}"#,writable:true}
+    let old=read_preferences(mut doc)
+    assert !old.remember_readers && !old.show_comments && !old.show_overview && old.last_volume==17
+}

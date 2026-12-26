@@ -1,0 +1,83 @@
+namespace player
+
+/// Announce each transition once, even while video continues to repaint.
+/// Repeating the same save operation is a new result, not a redraw.
+priv struct Announcements {
+    generation:u64=0
+    revision:u64=0
+    loading:bool=false
+    failure:str=""
+    notices:u64=0
+    opening:bool=false
+    phase:Preparation=.Local
+    refill:bool=false
+    play_generation:u64=0
+    state:str=""
+}
+
+priv fn status_update(mut previous:Announcements,m:Model) -> str {
+    let new_list=previous.generation!=m.lib.generation || previous.revision!=m.lib.revision ||
+        previous.loading!=m.lib.loading || previous.failure!=m.lib.error
+    let result=previous.notices!=m.notices
+    let pending=m.pending!=""
+    let playback=previous.opening!=pending || previous.play_generation!=m.generation ||
+        (pending && previous.phase!=m.diagnostics.phase)
+    let buffering=!pending && previous.refill!=m.refill.visible
+    let changed=previous.state!=m.status
+    if !new_list && !result && !playback && !changed && !buffering {return ""}
+    previous=Announcements {generation:m.lib.generation,revision:m.lib.revision,loading:m.lib.loading,
+        failure:m.lib.error.clone(),notices:m.notices,opening:pending,phase:m.diagnostics.phase,
+        refill:m.refill.visible,play_generation:m.generation,state:m.status.clone()}
+    if result && m.notice!="" {return m.notice.clone()}
+    if playback {
+        if pending {return preparation_text(m.diagnostics.phase)}
+        if m.diagnostics.stage is .Ready(_) {return "動画の準備ができました"}
+        if m.diagnostics.stage is .Stopped {return "再生を終了しました"}
+    }
+    if buffering && m.refill.visible {return loading_message(m)}
+    if new_list {
+        if m.lib.loading {return "一覧を読み込んでいます"}
+        if m.lib.error!="" {return m.lib.error.clone()}
+        if m.lib.loaded && m.lib.visible.len()==0 {return empty_collection(m)}
+        if m.lib.loaded {return "一覧に ${m.lib.visible.len()} 件の項目があります"}
+    }
+    if changed && m.status!="" {return m.status.clone()}
+    ""
+}
+
+test "the live region announces each transition exactly once including identical later results" {
+    let m=Model {}
+    let a=Announcements {}
+    assert status_update(mut a,m)==""
+    m.lib.loading=true
+    assert status_update(mut a,m)=="一覧を読み込んでいます" && status_update(mut a,m)==""
+    m.lib.loading=false
+    m.lib.error="失敗しました"
+    assert status_update(mut a,m)==m.lib.error && status_update(mut a,m)==""
+    m.lib.error=""
+    m.lib.loaded=true
+    m.lib.visible=[0,1]
+    m.lib.revision+=1
+    assert status_update(mut a,m)=="一覧に 2 件の項目があります" && status_update(mut a,m)==""
+    for i in 0..2 {
+        tell(mut m,"保存しました",false)
+        assert status_update(mut a,m)=="保存しました" && status_update(mut a,m)==""
+    }
+}
+
+test "stream readiness and refills announce one transition at a time without repeating a title" {
+    let m=Model {pending:"video"}
+    let a=Announcements {}
+    m.diagnostics.phase=.Authorize
+    assert status_update(mut a,m)==preparation_text(.Authorize)
+    assert status_update(mut a,m)==""
+    m.diagnostics.phase=.Picture
+    assert status_update(mut a,m)==preparation_text(.Picture)
+    m.pending=""
+    m.diagnostics.stage=.Ready(.Software)
+    assert status_update(mut a,m)=="動画の準備ができました"
+    m.refill.visible=true
+    assert status_update(mut a,m).contains("再バッファ") && status_update(mut a,m)==""
+    m.refill.visible=false
+    assert status_update(mut a,m)==""
+}

@@ -1,0 +1,259 @@
+namespace browse
+
+/// Only display metadata survives the catalog worker. Access keys,
+/// untrusted URLs, cookies and response JSON are never part of a Page.
+@derive(std.Json)
+pub struct Card {
+    route: Route
+    title: str = ""
+    owner: str = ""
+    author: str = ""
+    tags: Vec<str> = []
+    date: str = ""
+    latest: str = ""
+    duration: u64 = 0
+    views: str = ""
+    comments: str = ""
+    likes: str = ""
+    lists: str = ""
+    masked: bool = false
+    playable: bool = true
+    note: str = ""
+}
+@derive(std.Json)
+pub struct Page {
+    items: Vec<Card> = []
+    title: str = ""
+    description: str = ""
+    links: Vec<Reference> = []
+    omitted: bool = false
+    more: bool = false
+    pagination: bool = false
+    total: Option<u64> = .None
+    unavailable: u64 = 0
+    service: Service = .Public
+}
+@derive(Copy, Eq, std.Json)
+pub enum Failure { Invalid, Incomplete, Offline, Login, Refused, Busy, Network, Missing, Unavailable, Cancelled }
+pub fn problem(reason: Failure) -> str {
+    match reason {
+        .Incomplete => "一覧全体を確認できません。前の表示を維持しました"
+        .Invalid => "応答を確認できませんでした"
+        .Offline => "オフラインです。設定で通信を有効にしてください"
+        .Login => "公式サイトでのログインが必要です"
+        .Refused => "公開範囲・視聴条件を確認してください"
+        .Busy => "アクセスが集中しています。時間をおいて再試行してください"
+        .Network => "接続できません。通信環境を確認してください"
+        .Missing => "動画または一覧が見つかりません"
+        .Unavailable => "この配信は BloodCue で再生できません"
+        .Cancelled => "読み込みを取り消しました"
+    }
+}
+pub fn reason(status: u64) -> Failure {
+    match status {
+        401 => .Login, 403 => .Refused, 404 | 410 => .Missing,
+        429 => .Busy, 500 | 502 | 503 | 504 => .Network, _ => .Invalid
+    }
+}
+pub fn printable(text: str, limit: u64) -> str {
+    let out=std.text.Builder.new()
+    let n=0u64
+    for c in text.chars() {
+        if n>=limit {break}
+        if c<32 || (c>=127 && c<=159) || (c>=0x202a && c<=0x202e) || (c>=0x2066 && c<=0x2069) {
+            if c==10 || c==13 || c==9 {out.push_str(" ")}
+        } else {out.push_char(c)}
+        n+=1
+    }
+    out.to_str().trim()
+}
+
+priv fn field(c: std.json.Cursor, key: str, limit: u64) -> str {
+    let v=c.field(key) ?? return ""
+    printable(v.as_str() ?? return "",limit)
+}
+priv fn data_id(c: std.json.Cursor, key: str) -> str {
+    let n=c.field(key) ?? return ""
+    if (n.kind() ?? .Null) is .Str {return n.as_str() ?? ""}
+    let value=n.as_u64() ?? return ""
+    "$value"
+}
+priv fn metric(c: std.json.Cursor, key: str) -> str {
+    let m=c.field(key) ?? return ""
+    let n=m.as_u64() ?? return ""
+    "$n"
+}
+priv fn optional(c: std.json.Cursor,key: str) -> Option<u64> {
+    let m=c.field(key) ?? return .None
+    .Some(m.as_u64() ?? return .None)
+}
+priv fn flag(c: std.json.Cursor,key: str,otherwise: bool) -> bool {
+    let m=c.field(key) ?? return otherwise
+    m.as_bool() ?? otherwise
+}
+priv fn add_tag(mut tags: Vec<str>, value: str) {
+    if tags.len()<24 && value.len()<=256 && safe_text(value) && !tags.contains(value) {
+        tags.push(value.clone())
+    }
+}
+priv fn tags_of(c: std.json.Cursor, mut tags: Vec<str>) fails {std.json.Bad} {
+    let values=c
+    match c.kind()? {
+        .Str => {
+            let text=c.as_str()?
+            if text.len()<=8192 {
+                for name in text.split(" ") {add_tag(mut tags,name)}
+            }
+            return
+        }
+        .Object => values=c.field("items")?
+        .Array => {}
+        _ => return
+    }
+    for i in 0..128u64 {
+        let .Some(item)=values.next_elem()? else {break}
+        let value=if item.kind()? is .Str {item.as_str()?} else {field(item,"name",128)}
+        add_tag(mut tags,value)
+        if tags.len()==24 {break}
+    }
+}
+priv fn attributes(mut card: Card,c: std.json.Cursor) {
+    for name in ["tags","tag"] {
+        if (try c.field(name)) is .Ok(value) {
+            // A malformed optional tag set must not leave a partial tag menu.
+            if (try tags_of(value,mut card.tags)) is .Err(_) {card.tags.clear();continue}
+            if card.tags.len()>0 {break}
+        }
+    }
+    if (try c.field("owner")) is .Ok(owner) {
+        let id=data_id(owner,"id")
+        if numeric(id,9) && field(owner,"ownerType",16)!="channel" {card.owner=id}
+        card.author=field(owner,"name",128)
+        if card.author=="" {card.author=field(owner,"nickname",128)}
+    }
+    if card.author=="" && (try c.field("channel")) is .Ok(channel) {
+        card.author=field(channel,"name",128)
+    }
+}
+priv fn card_from(c: std.json.Cursor, id_hint: str, snap: bool) -> Option<Card> fails {std.json.Bad} {
+    if !bloodcue.unique_fields(c)? {return .None}
+    let raw=data_id(c,if snap {"contentId"} else {"id"})
+    let id=std.text.ascii_lower_str(if raw=="" {id_hint.clone()} else {raw})
+    if !watch_id(id) {return .None}
+    let title=field(c,"title",512)
+    let row=Card {route:Route {section:.Watch,key:id.clone()},title:if title=="" {id} else {title}}
+    row.date=field(c,if snap {"startTime"} else {"registeredAt"},48)
+    row.latest=field(c,"lastCommentTime",48)
+    row.duration=std.num.min(optional(c,if snap {"lengthSeconds"} else {"duration"}) ?? 0,86400u64)
+    if c.opt_field("requireSensitiveMasking")? is .Some(mask) {row.masked=mask.as_bool()?}
+    if snap {
+        row.views=metric(c,"viewCounter")
+        row.comments=metric(c,"commentCounter")
+        row.likes=metric(c,"likeCounter")
+        row.lists=metric(c,"mylistCounter")
+        let owner=data_id(c,"userId")
+        if numeric(owner,9) {row.owner=owner}
+    } else if c.opt_field("count")? is .Some(count) {
+        row.views=metric(count,"view")
+        row.comments=metric(count,"comment")
+        row.likes=metric(count,"like")
+        row.lists=metric(count,"mylist")
+    }
+    attributes(mut row,c)
+    .Some(move row)
+}
+priv fn result_item(item: std.json.Cursor, r: Route, snap: bool) -> Option<Card> fails {std.json.Bad} {
+    if !(item.kind()? is .Object) || !bloodcue.unique_fields(item)? {return .None}
+    if r.section is .Lists | .MyLists | .SeriesIndex {
+        if !private_page(r.section) && !flag(item,"isPublic",true) {return .None}
+        let id=data_id(item,"id")
+        if !numeric(id,12) {return .None}
+        let section:Section=match r.section {.SeriesIndex=>.Series,.MyLists=>.Mine,_=>.List}
+        let title=field(item,if section==.Series {"title"} else {"name"},512)
+        let label=if title=="" {"${heading(section)} $id"} else {title}
+        let count=metric(item,"itemsCount")
+        return .Some(Card {route:Route {section,key:id},title:label,note:if count=="" {heading(section)} else {"$count 件"}})
+    }
+    if search(r.section) {return card_from(item,"",snap)?}
+    let .Some(video)=item.opt_field(if r.section==.Videos {"essential"} else {"video"})? else {return .None}
+    if !(video.kind()? is .Object) {return .None}
+    card_from(video,field(item,"watchId",22),false)?
+}
+
+priv fn decode_page(r: Route, service: Service, bytes: [u8]) -> Page fails {std.json.Bad, Failure} {
+    if !valid(r) || bytes.len()==0 || bytes.len()>bloodcue.MAX_REPLY || local_page(r.section) {fail Failure.Invalid}
+    let raw=std.json.Cursor.new(bytes)
+    let .Some(root)=raw.next_doc()? else {fail Failure.Invalid}
+    if !bloodcue.unique_fields(root)? {fail Failure.Invalid}
+    let meta=root.field("meta")?
+    if !bloodcue.unique_fields(meta)? {fail Failure.Invalid}
+    let status=meta.field("status")?.as_u64()?
+    if status!=200 {
+        if !raw.at_end() {fail Failure.Invalid}
+        if status==401 && !credentials(service) {fail Failure.Refused}
+        fail reason(status)
+    }
+    let data=root.field("data")?
+    let snap=service==.Snapshot
+    if snap && !search(r.section) {fail Failure.Invalid}
+    if !snap && !bloodcue.unique_fields(data)? {fail Failure.Invalid}
+    let page=Page {service,title:heading(r.section)}
+    if r.section==.Watch {
+        let .Some(row)=card_from(data.field("video")?,"",false)? else {fail Failure.Invalid}
+        if row.route.key!=r.key {fail Failure.Invalid}
+        let card=move row
+        card.route.start=r.start
+        card.route.from_zero=r.from_zero
+        attributes(mut card,data)
+        page.title=card.title.clone()
+        if data.field("video")?.opt_field("description")? is .Some(summary) {
+            describe(mut page,summary.as_str() ?? "")
+        }
+        page.items.push(move card)
+        if !raw.at_end() {fail Failure.Invalid}
+        return move page
+    }
+    let info=if snap {meta} else {data}
+    if r.section is .List | .Mine {
+        info=data.field("mylist")?
+        if !bloodcue.unique_fields(info)? {fail Failure.Invalid}
+        page.title=field(info,"name",512)
+    }
+    if r.section==.Series && data.opt_field("detail")? is .Some(detail) {
+        page.title=field(detail,"title",512)
+    }
+    let count_key=if r.section is .List | .Mine {"totalItemCount"} else {"totalCount"}
+    page.total=optional(info,count_key)
+    let list=if snap {data} else {info.field(if r.section is .Lists | .MyLists {"mylists"} else {"items"})?}
+    let n=0u64
+    loop {
+        let .Some(item)=list.next_elem()? else {break}
+        if n>=200 {fail Failure.Invalid}
+        n+=1
+        if result_item(item,r,snap)? is .Some(row) {
+            page.items.push(move row)
+        } else {
+            page.unavailable+=1
+            // Do not expose hidden lists or convert a missing video into a search.
+            if !(r.section is .Lists | .MyLists | .SeriesIndex) {
+                page.items.push(Card {route:Route {section:.Watch},title:"現在表示できない動画",playable:false})
+            }
+        }
+    }
+    let size=page_size(r.section)
+    let more=if page.total is .Some(total) {(r.page+1)*size<total} else {n>=size}
+    page.pagination=page.total is .Some(_)
+    if info.opt_field("hasNext")? is .Some(has_next) && !(has_next.kind()? is .Null) {
+        let _=has_next.as_bool()?
+        page.pagination=true
+    }
+    page.more=flag(info,"hasNext",more) && r.page<PAGE_CAP && (!snap || (r.page+1)*size<100000)
+    if !raw.at_end() {fail Failure.Invalid}
+    move page
+}
+pub fn decode(r: Route, service: Service, bytes: [u8]) -> Page fails {Failure} {
+    try {decode_page(r,service,bytes)?} catch {
+        std.json.Bad {..} => fail .Invalid
+        _ => ?
+    }
+}

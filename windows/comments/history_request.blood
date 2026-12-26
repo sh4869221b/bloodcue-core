@@ -1,0 +1,70 @@
+namespace player
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields:true)
+priv struct HistoryRead {video:str,before:u64,ticket:ProtectedLogin}
+@derive(std.Json)
+priv struct TargetRef {id:str,fork:str}
+@derive(std.Json)
+priv struct HistoryReply {targets:str,page:str}
+
+priv fn past_http(err:HttpFailure) -> str {
+    match err {
+        .Status(401)=>"\"login\""
+        .Status(429)=>"\"limit\""
+        .Status(_)=>"\"refused\""
+        .Deadline=>"\"timeout\""
+        .Native {..} | .Cancelled=>"\"network\""
+        _=>"\"invalid\""
+    }
+}
+/// This host has no session capability. A rejected thread key
+/// must never be mistaken for the account API rejecting a login.
+priv fn thread_error(err:HttpFailure) -> str {
+    if err is .Status(401) {"\"refused\""} else {past_http(err)}
+}
+/// Keep the private watch document on its worker. The comment server
+/// gets only the returned thread plan and an explicit cursor.
+priv fn history_page(q:HistoryRead,cancel:u64) -> str needs {Win} {
+    if !bloodcue.valid_id(q.video) || q.before==0 || q.before>9223372037 {return "\"invalid\""}
+    let op=NativeEndpoint.Read {route:browse.Route {section:.Watch,key:q.video.clone()},stamp:wall_ms()}
+    let http=open_http(.Comments,cancel,Win.ticks()) ?? return "\"network\""
+    defer close_http(move http)
+    let raw=try {authorized_get(http,op,q.ticket)?} catch {err=>return past_http(err)}
+    if (browse.viewer_problem(raw,q.video) ?? .Some(.Invalid)) is .Some(issue) {
+        return match issue {
+            .Login=>"\"login\"", .Busy=>"\"limit\"", .Refused=>"\"refused\"",
+            .Network=>"\"network\"", _=>"\"invalid\""
+        }
+    }
+    let .Some(plan)=(bloodcue.past_plan_for(raw,q.video,q.before) ?? .None) else {return "\"invalid\""}
+    let req=HttpsRequest {host:bloodcue.host_name(plan.host),path:"/v1/threads",post:.Some(plan.body.clone())}
+    let data=try {request_bytes(http,req)?} catch {err=>return thread_error(err)}
+    let page=std.bytes.to_str(data) ?? return "\"invalid\""
+    let targets:Vec<TargetRef>=[]
+    for t in plan.targets {targets.push(TargetRef {id:t.id.clone(),fork:t.fork.clone()})}
+    std.json.encode(HistoryReply {targets:std.json.encode(targets),page})
+}
+@c_fn("bc_history")
+pub fn history_worker(block:u64) -> u32 {
+    provide {std.Unsafe} {provide {Win} {
+        let cancel=std.ffi.Ptr.from_raw<u64>(block).read()
+        let q=std.json.decode_bytes<HistoryRead>(input_copy(block)) ?? return 1u32
+        if cancelled(cancel) {return 1u32}
+        let result=history_page(q,cancel)
+        if !cancelled(cancel) {publish_result(block,result)}
+        0u32
+    }}
+}
+test "native history attaches its cursor without exposing the viewer to thread servers" {
+    let raw=r#"{"meta":{"status":200},"data":{"viewer":{"id":"123"},"video":{"id":"sm9"},"comment":{"nvComment":{"threadKey":"mock","server":"https://nvcomment.nicovideo.jp","params":{"language":"en","targets":[{"id":"1","fork":"main"}]}}}}}"#
+    let plan=bloodcue.past_plan_for(raw,"sm9",654)?.get()?
+    assert plan.body.contains("\"when\":654") && plan.body.contains("\"language\":\"ja-jp\"")
+    assert !plan.body.contains("viewer") && !plan.body.contains("123")
+    assert !bloodcue.plan_for(raw,"sm9")?.get()?.body.contains("when")
+    assert bloodcue.past_plan_for(raw,"sm9",0)? is .None
+    assert bloodcue.past_plan_for(raw,"sm10",654)? is .None
+    assert page_error(past_http(.Status(429)))==PAST_LIMIT && page_error(past_http(.Status(401)))==PAST_LOGIN
+    assert page_error(thread_error(.Status(401)))==PAST_REFUSED && page_error(thread_error(.Status(429)))==PAST_LIMIT
+    assert page_error(past_http(.Deadline))==PAST_TIME && page_error(past_http(.Partial))==PAST_BAD
+}

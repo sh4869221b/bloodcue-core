@@ -1,0 +1,31 @@
+namespace player
+
+/// The title stays on the worker. Requests are made for the original
+/// route, starting at page one, with one deadline for the entire scan.
+priv fn collection_titles(q:CatalogQuery,cancel:u64,login:Option<ProtectedLogin>)
+    -> browse.Page needs {Win} fails {browse.Failure}
+{
+    let scan=browse.scan(q.route,q.query)?
+    if q.demo {
+        let .Some(req)=browse.request(q.route,true,0) else {fail .Invalid}
+        let page=browse.decode(q.route,req.service,browse.sample(q.route))?
+        browse.extend(mut scan,q.route,move page)?
+        return browse.finish_scan(move scan)?
+    }
+    if browse.private_page(q.route.section)!=(login is .Some(_)) {fail .Login}
+    let session=try {open_http(.Comments,cancel,Win.ticks())?} catch {e=>fail browse_failure(e)}
+    defer close_http(move session)
+    while browse.next_batch(scan) is .Some(r) {
+        let stamp=wall_ms()
+        let .Some(req)=browse.request(r,login is .Some(_),stamp) else {fail .Invalid}
+        let page=if login is .Some(ticket) {
+            if r.section!=.Mine || !browse.credentials(req.service) {fail .Refused}
+            let op=NativeEndpoint.Read {route:r.clone(),stamp}
+            let data=try {authorized_get(session,op,ticket)?} catch {e=>fail browse_failure(e)}
+            browse.decode(r,req.service,data)?
+        } else {read_page(session,r,req)?}
+        try {check_request(session)?} catch {e=>fail browse_failure(e)}
+        browse.extend(mut scan,r,move page)?
+    }
+    browse.finish_scan(move scan)?
+}

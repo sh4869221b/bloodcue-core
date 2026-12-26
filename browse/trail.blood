@@ -1,0 +1,91 @@
+namespace browse
+
+/// Commit a visit only after decoding the entire response. A cancelled,
+/// malformed or out-of-order result cannot move the back/forward cursor.
+/// This is a per-window navigation stack, never persisted as watch history.
+pub const TRAIL_LIMIT: u64 = 64
+@derive(Copy, Eq)
+pub enum Direction { New, Back, Forward, Refresh }
+@derive(Eq)
+pub struct Visit { route: Route, query: str = "", cursor: u64 = 0, top: u64 = 0 }
+pub struct Trail {
+    entries: Vec<Visit> = []
+    index: u64 = 0
+}
+pub struct Destination { direction: Direction, visit: Visit }
+
+pub fn current(t: Trail) -> Option<Visit> {
+    if t.index>=t.entries.len() {return .None}
+    .Some(t.entries[t.index].clone())
+}
+pub fn locate(t: Trail, d: Direction) -> Option<Destination> {
+    let i=match d {
+        .New => return .None
+        .Refresh => t.index
+        .Forward => t.index+1
+        .Back => if t.index==0 {return .None} else {t.index-1}
+    }
+    if i>=t.entries.len() {return .None}
+    .Some(Destination {direction:d,visit:t.entries[i].clone()})
+}
+pub fn remember(mut t: Trail, cursor: u64, top: u64) {
+    if t.index>=t.entries.len() {return}
+    t.entries[t.index].cursor=cursor
+    t.entries[t.index].top=top
+}
+pub fn arrive(mut t: Trail, dest: Destination) -> bool {
+    if !valid(dest.visit.route) {return false}
+    if dest.visit.query!="" && (!filterable(dest.visit.route.section) || dest.visit.route.page!=0 || !safe_text(dest.visit.query)) {return false}
+    if dest.direction!=.New {
+        let .Some(expected)=locate(t,dest.direction) else {return false}
+        if expected.visit.route!=dest.visit.route || expected.visit.query!=dest.visit.query {return false}
+        if dest.direction==.Back {t.index-=1}
+        if dest.direction==.Forward {t.index+=1}
+        return true
+    }
+    if t.index<t.entries.len() && t.entries[t.index].route==dest.visit.route && t.entries[t.index].query==dest.visit.query {
+        t.entries[t.index]=dest.visit.clone()
+        return true
+    }
+    while t.entries.len()>t.index+1 {let _=t.entries.try_remove(t.index+1)}
+    if t.entries.len()>=TRAIL_LIMIT {let _=t.entries.try_remove(0)}
+    t.index=t.entries.len()
+    t.entries.push(dest.visit.clone())
+    true
+}
+pub fn destination(r: Route) -> Destination {
+    Destination {direction:.New,visit:Visit {route:r.clone()}}
+}
+@derive(Copy,Eq)
+pub enum PageTurn { First, Previous, Next }
+pub fn paged(r:Route,turn:PageTurn,more:bool) -> Option<Route> {
+    if local_page(r.section) || r.section==.Watch || !valid(r) {return .None}
+    if turn==.Next {
+        if !more || r.page>=PAGE_CAP {return .None}
+    } else if r.page==0 {return .None}
+    let target=r.clone()
+    target.page=match turn {.First=>0,.Previous=>r.page-1,.Next=>r.page+1}
+    .Some(move target)
+}
+
+test "back and forward restore the viewport, ignore stale results and discard the abandoned branch" {
+    let t=Trail {}
+    let first=Route {section:.Tag,key:"合成"}
+    let second=paged(first,.Next,true).get()?
+    assert paged(first,.Previous,true) is .None && paged(first,.Next,false) is .None
+    assert paged(second,.First,false)==.Some(first.clone())
+    assert arrive(mut t,destination(first))
+    remember(mut t,13,9)
+    assert arrive(mut t,destination(second))
+    let back=locate(t,.Back).get()?
+    assert back.visit.top==9 && back.visit.cursor==13 && arrive(mut t,back)
+    assert !arrive(mut t,back)
+    let abandoned=locate(t,.Forward).get()?
+    assert arrive(mut t,destination(Route {section:.Videos,key:"32"}))
+    assert !arrive(mut t,abandoned) && locate(t,.Forward) is .None
+    assert current(t).get()?.route.key=="32"
+    for i in 1..72u64 {
+        assert arrive(mut t,destination(Route {section:.Tag,key:"$i"}))
+    }
+    assert t.entries.len()==TRAIL_LIMIT && current(t).get()?.route.key=="71"
+}

@@ -1,0 +1,29 @@
+namespace player
+
+priv fn draw_empty(mut s:Screen,m:Model,r:Rect) needs { Com,std.Unsafe } {
+    let p=s.paint
+    let t=s.palette
+    let x=cx(r)
+    let y=cy(r)-3.0
+    let ink=if t.contrast {t.text} else {0xeef6ffu32}
+    let soft=if t.contrast {t.muted} else {0x9daec2u32}
+    let mint=if t.contrast {t.text} else {0x56e4c3u32}
+    if r.h>235.0 {
+        let yy=y-70.0
+        outline(p,rect(x-40.0,yy-23.0,80.0,48.0),10.0,1.8,if t.contrast {t.text} else {0x476078u32})
+        line(p,x-39.0,yy+14.0,x+39.0,yy+14.0,1.2,0x476078)
+        circle(p,x-17.0,yy+14.0,3.2,mint)
+        play_mark(p,x,yy-4.0,10.0,mint)
+    }
+    let title=if m.pending!="" {preparation_text(m.diagnostics.phase)} else {EMPTY_PROMPT}
+    let help=if m.pending!="" {"Esc で準備を中止できます"} else {EMPTY_HELP}
+    draw_text(mut s,rect(r.x,y-34.0,r.w,38.0),title,21.0,ink,1,true)
+    draw_text(mut s,rect(r.x,y+6.0,r.w,26.0),help,13.0,soft,1,false)
+    if r.h>168.0 {
+        let b=rect(x-87.0,y+52.0,174.0,42.0)
+        hit(mut s,OPEN,b,"$OPEN_LABEL   Ctrl+O",false)
+        pill(p,b,8.0,if t.contrast {t.accent} else {mint})
+        if s.hot==OPEN && !t.opaque { shade(p,b,8.0,0xffffff,0.15) }
+        draw_text(mut s,b,"$OPEN_LABEL    Ctrl+O",14.0,if t.contrast {t.on_accent} else {0x102f2au32},1,true)
+    }
+}

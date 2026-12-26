@@ -1,0 +1,207 @@
+namespace player
+
+/// A saved locator never includes delivery URLs, arbitrary browser
+/// targets, credentials, response JSON or comment text.
+@derive(std.Json)
+priv enum Locator { File {path:str, id:Identity, folder:bool}, Service(browse.Route) }
+@derive(std.Json)
+@std.Json(deny_unknown_fields:true)
+priv struct Saved {
+    locator:Locator
+    title:str
+    watched:u64=0
+    position:u64=0
+    duration:u64=0
+    completed:bool=false
+}
+@derive(std.Json)
+@std.Json(deny_unknown_fields:true)
+priv struct LibraryData {
+    version:u64=1
+    pins:Vec<Saved>=[]
+    recent:Vec<Saved>=[]
+}
+priv const MAX_PINS:u64=500
+priv const MAX_RECENT:u64=100
+priv const DAY_MS:u64=86400000
+priv const LIBRARY_LIMIT:u64=8388608
+priv const LIBRARY_ERROR:str="保存内容が壊れているか変更されています。上書きせずに停止しました"
+priv struct UndoEntry {item:Saved, index:u64, history:bool}
+priv struct WatchLibrary {
+    store:Document=Document {}
+    data:LibraryData=LibraryData {}
+    undo:Option<UndoEntry>=.None
+    revision:u64=1
+    previous:u64=0
+    active:Option<Locator>=.None
+    progress_at:u64=0
+    warning:str=""
+}
+priv fn locator_key(loc:Locator) -> str {
+    match loc {
+        .File {path,..} => "path:$path"
+        .Service(r) => "route:${browse.link(r)}"
+    }
+}
+priv fn same_locator(a:Locator,b:Locator) -> bool {
+    match a {
+        .Service(r) => b is .Service(s) && browse.link(r)==browse.link(s)
+        .File {path,id,folder} => b is .File {path:p,id:stamp,folder:dir} && path==p && folder==dir && same_id(id,stamp)
+    }
+}
+priv fn locator_valid(loc:Locator,history:bool) -> bool {
+    match loc {
+        .File {path,id,folder} => ACCEPT_FILES && id.index!=0 && path.len()<=32767 &&
+            local_absolute(path) && (if folder {!history} else {video_name(path)})
+        .Service(r) => browse.valid(r) && !browse.local_page(r.section) &&
+            (!history || r.section==.Watch) && (!ACCEPT_FILES || r.section==.Watch)
+    }
+}
+priv fn saved_valid(e:Saved,history:bool) -> bool {
+    if !locator_valid(e.locator,history) || e.title=="" || e.title.len()>4096 || e.title.contains("\0") ||
+        e.watched>253402300799999 || e.position>e.duration || e.duration>LIMIT {return false}
+    if history {e.watched!=0}
+    else {e.watched==0 && e.position==0 && e.duration==0 && !e.completed}
+}
+priv fn items_valid(entries:[Saved],history:bool) -> bool {
+    let keys:Set<str>=Set.new()
+    for item in entries {
+        if !saved_valid(item,history) || !keys.insert(locator_key(item.locator)) {return false}
+    }
+    true
+}
+priv fn data_valid(d:LibraryData) -> bool {
+    d.version==1 && d.pins.len()<=MAX_PINS && d.recent.len()<=MAX_RECENT &&
+        items_valid(d.pins,false) && items_valid(d.recent,true)
+}
+priv fn shelf_data(mut doc:Document) -> LibraryData {
+    if doc.raw=="" {return LibraryData {}}
+    let data=std.json.decode<LibraryData>(doc.raw) ?? LibraryData {version:0}
+    if data_valid(data) {return move data}
+    doc.writable=false
+    LibraryData {}
+}
+priv fn load_shelf(mut app:App) needs {Win} {
+    app.shelf.store=open_doc(join_path(app.m.profile,"saved-items.json"),LIBRARY_LIMIT)
+    app.shelf.data=shelf_data(mut app.shelf.store)
+    if !app.shelf.store.writable {
+        app.shelf.warning=LIBRARY_ERROR
+        tell(mut app.m,LIBRARY_ERROR,true)
+    }
+}
+priv fn publish_shelf(mut shelf:WatchLibrary,move next:LibraryData,structural:bool) -> bool needs {Win} {
+    if !data_valid(next) || !save_doc(mut shelf.store,std.json.encode(next)) {
+        shelf.warning=LIBRARY_ERROR
+        return false
+    }
+    shelf.data=move next
+    shelf.warning=""
+    if structural {shelf.revision+=1}
+    true
+}
+priv fn saved_index(items:[Saved],target:Locator) -> Option<u64> {
+    let key=locator_key(target)
+    for i in 0..items.len() {if locator_key(items[i].locator)==key {return .Some(i)}}
+    .None
+}
+priv fn add_front(mut items:Vec<Saved>,move row:Saved,max:u64) {
+    if saved_index(items,row.locator) is .Some(i) {let _=items.try_remove(i)}
+    if items.len()>=max {let _=items.try_remove(items.len()-1)}
+    items.push(move row)
+    let pos=items.len()-1
+    while pos>0 {items.swap(pos,pos-1);pos-=1}
+}
+priv fn make_pin(loc:Locator,title:str) -> Saved {
+    let short=browse.printable(title,512)
+    Saved {locator:loc.clone(),title:if short=="" {"名称未設定"} else {short}}
+}
+priv fn pin_item(mut app:App,row:Saved) -> str needs {Win} {
+    if !saved_valid(row,false) {return "登録できない項目です"}
+    let data=app.shelf.data.clone()
+    let found=saved_index(data.pins,row.locator) is .Some(_)
+    if !found && data.pins.len()>=MAX_PINS {return "登録は 500 件までです"}
+    add_front(mut data.pins,row.clone(),MAX_PINS)
+    if !publish_shelf(mut app.shelf,move data,true) {return LIBRARY_ERROR}
+    app.shelf.undo=.None
+    ""
+}
+priv fn remove_item(mut shelf:WatchLibrary,index:u64,history:bool) -> bool needs {Win} {
+    let next=shelf.data.clone()
+    let removed=if history {next.recent.try_remove(index)} else {next.pins.try_remove(index)}
+    let .Some(item)=removed else {return false}
+    if !publish_shelf(mut shelf,move next,true) {return false}
+    if history && shelf.active is .Some(loc) && same_locator(loc,item.locator) {
+        shelf.active=.None
+        shelf.previous=0
+    }
+    shelf.undo=.Some(UndoEntry {item:move item,index,history})
+    true
+}
+priv fn undo_item(mut shelf:WatchLibrary) -> bool needs {Win} {
+    let .Some(command)=shelf.undo else {return false}
+    let next=shelf.data.clone()
+    if command.history {
+        if next.recent.len()>=MAX_RECENT || saved_index(next.recent,command.item.locator) is .Some(_) {return false}
+        next.recent.push(command.item.clone())
+        let i=next.recent.len()-1
+        while i>command.index {next.recent.swap(i,i-1);i-=1}
+    } else {
+        if next.pins.len()>=MAX_PINS || saved_index(next.pins,command.item.locator) is .Some(_) {return false}
+        next.pins.push(command.item.clone())
+        let i=next.pins.len()-1
+        while i>command.index {next.pins.swap(i,i-1);i-=1}
+    }
+    if !publish_shelf(mut shelf,move next,true) {return false}
+    shelf.undo=.None
+    true
+}
+priv fn purge_recent(mut shelf:WatchLibrary,days:u64,now:u64) -> bool needs {Win} {
+    if !(days==0 || days==1 || days==7 || days==30) {return false}
+    let earliest=if days==0 || now<days*DAY_MS {0u64} else {now-days*DAY_MS}
+    let next=shelf.data.clone()
+    next.recent.retain {item=>item.watched<earliest}
+    if !publish_shelf(mut shelf,move next,true) {return false}
+    shelf.undo=.None
+    shelf.previous=0
+    shelf.active=.None
+    true
+}
+priv fn search_entries(items:[Saved],text:str) -> Vec<u64> {
+    let terms=std.text.ascii_lower_str(text.trim()).replace("　"," ").split(" ")
+    let result:Vec<u64>=[]
+    for i in 0..items.len() {
+        let key=locator_key(items[i].locator)
+        let folded=std.text.ascii_lower_str("${items[i].title} $key")
+        let matched=true
+        for word in terms {if word!="" && !folded.contains(word) {matched=false;break}}
+        if matched {result.push(i)}
+    }
+    move result
+}
+
+test "bookmarks preserve query sort, bound history and never retain opaque URLs" {
+    let pins:Vec<Saved>=[]
+    let r=browse.Route {section:.Search,key:"空 青",order:.Views}
+    let saved=make_pin(.Service(move r),"A sample")
+    assert saved_valid(saved,false)==!ACCEPT_FILES
+    assert !saved_valid(saved,true)
+    add_front(mut pins,saved.clone(),MAX_PINS)
+    add_front(mut pins,saved.clone(),MAX_PINS)
+    assert pins.len()==1 && search_entries(pins,"a　SAMPLE").len()==1
+    let recent:Vec<Saved>=[]
+    for i in 1..103u64 {
+        let watched=Saved {locator:.Service(browse.Route {section:.Watch,key:"sm$i"}),title:"$i",watched:i}
+        add_front(mut recent,move watched,MAX_RECENT)
+    }
+    assert recent.len()==100 && recent[0].title=="102" && recent[99].title=="3"
+    assert items_valid(recent,true)
+    assert !locator_valid(.Service(browse.Route {section:.Watch,key:"https://example.invalid"}),false)
+    assert !locator_valid(.File {path:r"\\server\outside.mp4",id:Identity {index:1},folder:false},true)
+}
+test "future or damaged libraries cannot be replaced by a blank document" {
+    for raw in [r#"{"version":2}"#,"{",r#"{"version":1,"extra":[]}"#] {
+        let doc=Document {raw:raw.clone(),writable:true}
+        let lib=shelf_data(mut doc)
+        assert !doc.writable && doc.raw==raw && lib.pins.len()==0
+    }
+}

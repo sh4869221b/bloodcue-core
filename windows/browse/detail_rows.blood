@@ -1,0 +1,130 @@
+namespace player
+
+priv const CATALOG_OWNER:u64=4008
+priv const CATALOG_LISTS:u64=4009
+priv const CATALOG_SERIES:u64=4010
+priv const CATALOG_TAGS:u64=4200
+priv const CATALOG_LINKS:u64=4400
+
+priv fn short_date(text:str) -> str {
+    if text.len()<10 {return ""}
+    for i in 0..10u64 {
+        let c=text.byte(i)
+        if i==4 || i==7 {if c!=45 {return ""}}
+        else if c<48 || c>57 {return ""}
+    }
+    text[0..10].clone()
+}
+
+priv fn card_entry(card:browse.Card,demo:bool) -> Entry {
+    let folder=card.route.section!=.Watch
+    let id=card.route.key
+    let title=if card.masked {"表示制限のある動画"} else {card.title.clone()}
+    let note=card.note.clone()
+    if !folder && card.playable && !card.masked {
+        let time=if card.duration==0 {""} else {bloodcue.time_text(card.duration*1000)}
+        let date=short_date(card.date)
+        let info=VideoFields {date,video:id.clone(),author:card.author.clone(),title:title.clone(),duration:time}
+        let facts:Vec<str>=[]
+        if info.date!="" {facts.push(info.date.clone())}
+        if card.views!="" {facts.push("再生 ${card.views}")}
+        if card.comments!="" {facts.push("コメント ${card.comments}")}
+        if card.likes!="" {facts.push("いいね ${card.likes}")}
+        if card.lists!="" {facts.push("マイリスト ${card.lists}")}
+        for part in facts {
+            if note!="" {note.push("   ·   ")}
+            note.push(part)
+        }
+        if note=="" {note=id.clone()}
+        return Entry {name:title,subtitle:note,title:.Columns(move info),video:if demo {""} else {id.clone()}}
+    }
+    if note=="" {note=if card.masked {"公式ページで視聴条件を確認してください"} else {"利用できません"}}
+    Entry {name:title,subtitle:note,title:.Plain,dir:folder}
+}
+
+priv struct InfoLine {id:u64=0, text:str}
+priv fn detail_rows(c:browse.Card,page:browse.Page,width:f32) -> Vec<InfoLine> {
+    let lines:Vec<InfoLine>=[]
+    if c.masked {return [InfoLine {text:"公式サイトで視聴条件を確認してください"}]}
+    if browse.timed_watch(c.route) {lines.push(InfoLine {text:"指定された再生位置   ${bloodcue.time_text(c.route.start*1000)}"})}
+    if c.owner!="" {
+        lines.push(InfoLine {id:CATALOG_OWNER,text:"${c.author}   ›   投稿動画"})
+        lines.push(InfoLine {id:CATALOG_LISTS,text:"公開マイリスト"})
+        lines.push(InfoLine {id:CATALOG_SERIES,text:"シリーズ一覧"})
+    } else if c.author!="" {lines.push(InfoLine {text:c.author.clone()})}
+    let meta=card_entry(c,true)
+    if meta.subtitle!="" {lines.push(InfoLine {text:meta.subtitle.clone()})}
+    for i in 0..c.tags.len() {lines.push(InfoLine {id:CATALOG_TAGS+i,text:"# ${c.tags[i]}"})}
+    for i in 0..page.links.len() {
+        let reference=page.links[i]
+        let caption=if reference.caption=="" {""} else {"${reference.caption}   ·   "}
+        let text=match reference.target {
+            .Open(r)=>"$caption${browse.heading(r.section)}   ›   ${r.key}"
+            .CopyText(url)=>"外部URLをコピー   ›   $url   ${reference.caption}"
+        }
+        lines.push(InfoLine {id:CATALOG_LINKS+i,text})
+    }
+    if page.omitted {lines.push(InfoLine {text:"一部のリンクまたは長い説明を省略しています。"})}
+    let count=maxf(8.0,(width-30.0)/15.0).to_u64()
+    let part=std.text.Builder.new()
+    let used=0u64
+    for ch in page.description.chars() {
+        if ch==10 || used>=count {
+            lines.push(InfoLine {text:part.to_str()})
+            part=std.text.Builder.new()
+            used=0
+        }
+        if ch!=10 {part.push_char(ch);used+=1}
+    }
+    if used>0 {lines.push(InfoLine {text:part.to_str()})}
+    move lines
+}
+
+/// Both the search detail and playing-video overview use typed destinations.
+/// Never interpret a fragment from the description as a network address.
+priv fn linked_route(c:browse.Card,page:browse.Page,action:u64) -> Option<browse.Route> {
+    if c.masked {return .None}
+    let r=if action>=CATALOG_LINKS && action<CATALOG_LINKS+page.links.len() {
+        let .Open(link)=page.links[action-CATALOG_LINKS].target else {return .None}
+        link.clone()
+    } else if action>=CATALOG_TAGS && action<CATALOG_TAGS+c.tags.len() {
+        browse.Route {section:.Tag,key:c.tags[action-CATALOG_TAGS].clone()}
+    } else {
+        let section=match action {
+            CATALOG_OWNER=>browse.Section.Videos
+            CATALOG_SERIES=>browse.Section.SeriesIndex
+            CATALOG_LISTS=>browse.Section.Lists
+            _=>return .None
+        }
+        browse.Route {section,key:c.owner.clone()}
+    }
+    if !browse.valid(r) || browse.local_page(r.section) || browse.private_page(r.section) {return .None}
+    .Some(r)
+}
+
+test "overview links resolve only known public destinations for the selected card" {
+    let c=browse.Card {route:browse.Route {section:.Watch,key:"sm9"},owner:"123",tags:["言葉"]}
+    let page=browse.Page {links:[
+        browse.Reference {caption:"次回",target:.Open(browse.Route {section:.Watch,key:"sm12"})},
+        browse.Reference {caption:"非公開",target:.Open(browse.Route {section:.Mine,key:"9"})},
+        browse.Reference {caption:"外部",target:.CopyText("https://example.invalid/page")}
+    ]}
+    assert linked_route(c,page,CATALOG_LINKS+2) is .None
+    assert copy_target(c,page,CATALOG_LINKS+2)==.Some("https://example.invalid/page")
+    assert linked_route(c,page,CATALOG_OWNER).get()?.key=="123"
+    assert linked_route(c,page,CATALOG_SERIES).get()?.section==.SeriesIndex
+    assert linked_route(c,page,CATALOG_TAGS).get()?.key=="言葉"
+    assert linked_route(c,page,CATALOG_LINKS).get()?.key=="sm12"
+    assert linked_route(c,page,CATALOG_LINKS+1) is .None
+    assert linked_route(c,page,CATALOG_TAGS+1) is .None
+    c.masked=true
+    assert linked_route(c,page,CATALOG_OWNER) is .None
+    assert detail_rows(c,page,400.0).len()==1
+}
+
+priv fn copy_target(c:browse.Card,page:browse.Page,id:u64) -> Option<str> {
+    if c.masked || id<CATALOG_LINKS || id>=CATALOG_LINKS+page.links.len() {return .None}
+    let .CopyText(url)=page.links[id-CATALOG_LINKS].target else {return .None}
+    if browse.external_text(url)!=.Some(url.clone()) {return .None}
+    .Some(url.clone())
+}

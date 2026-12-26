@@ -1,0 +1,5 @@
+Package {
+    name: "browse"
+    caps: []
+    deps: [Dep { name: "bloodcue", caps: [] }]
+}

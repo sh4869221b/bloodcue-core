@@ -1,0 +1,73 @@
+namespace player
+
+/// Only an explicit request for the current video's comments uses a
+/// protected login. Do not persist thread keys, signed watch responses,
+/// or their rows in the public snapshot, merged history, or settings.
+priv const FETCH_SESSION:u64=919
+priv fn signed_comments(video:str,ticket:ProtectedLogin,cancel:u64) -> bloodcue.Batch
+    needs {Win} fails {browse.Failure}
+{
+    if !bloodcue.valid_id(video) {fail .Invalid}
+    let http=try {open_http(.Comments,cancel,Win.ticks())?} catch {e=>fail browse_failure(e)}
+    defer close_http(move http)
+    let endpoint=NativeEndpoint.Read {route:browse.Route {section:.Watch,key:video.clone()},stamp:wall_ms()}
+    let raw=try {authorized_get(http,endpoint,ticket)?} catch {e=>fail browse_failure(e)}
+    if (browse.viewer_problem(raw,video) ?? .Some(.Invalid)) is .Some(issue) {fail issue}
+    let .Some(plan)=(bloodcue.plan_for(raw,video) ?? .None) else {fail .Invalid}
+    let req=HttpsRequest {host:bloodcue.host_name(plan.host),path:"/v1/threads",post:.Some(plan.body.clone())}
+    let reply=try {request_bytes(http,req)?} catch {e=>fail comment_service_problem(e)}
+    bloodcue.response_batch(reply,video,mut plan.targets) ?? fail .Invalid
+}
+
+/// A 401 from the thread API means a thread key was rejected. The
+/// endpoint never receives an account proof and cannot invalidate one.
+priv fn comment_service_problem(e:HttpFailure) -> browse.Failure {
+    if e is .Status(401) {.Refused} else {browse_failure(e)}
+}
+priv fn session_batch(q:CommentQuery,s:Signing,cancel:u64) -> CommentData needs {Win} {
+    let .Some(ticket)=q.ticket else {return CommentData {error:WEB_NEED_LOGIN}}
+    let batch=try {signed_comments(q.video,ticket,cancel)?} catch {
+        e=>return CommentData {error:browse.problem(e),expired:e==.Login}
+    }
+    if cancelled(cancel) {return CommentData {}}
+    bind_batch(mut batch,s,false)
+}
+
+priv fn request_signed_comments(mut app:App) needs {Win,Callbacks,std.Unsafe} {
+    if app.m.demo || app.m.media=="" || !bloodcue.valid_id(app.m.video_id) {return}
+    if app.m.config.offline {tell(mut app.m,browse.problem(.Offline),true);return}
+    if !signed_in(app.account) || app.m.config.clear_login {
+        tell(mut app.m,"「過去・ログイン設定」で公式ログインを完了してください",true)
+        return
+    }
+    if past_busy(app.flow) || lookup_busy(app.flow) {
+        tell(mut app.m,"コメント取得の完了後にもう一度お試しください",false)
+        return
+    }
+    app.flow.intent=.None
+    app.flow.auto=false
+    start_lookup(mut app,.Session,"")
+}
+
+priv fn forget_account_comments(mut app:App) needs {Win} {
+    if !holds_login(app.account,app.flow.request_login) {
+        stop_lookup(mut app.flow)
+        app.flow.detail=""
+        refresh_badge(mut app)
+    }
+    if holds_login(app.account,app.flow.display_login) {return}
+    app.flow.display_login=.None
+    app.flow.source=.Unread
+    app.flow.seed=false
+    app.flow.warning=""
+    app.flow.saved=""
+    clear_rows(mut app.m)
+    apply_filters(mut app)
+    refresh_badge(mut app)
+}
+
+test "the thread endpoint cannot expire a login even when it rejects an authenticated watch key" {
+    assert comment_service_problem(.Status(401))==.Refused && comment_service_problem(.Status(403))==.Refused
+    assert comment_service_problem(.Status(429))==.Busy && comment_service_problem(.Deadline)==.Network
+    assert browse_failure(.Status(401))==.Login && browse_failure(.Status(403))==.Refused
+}

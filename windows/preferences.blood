@@ -1,0 +1,72 @@
+namespace player
+
+/// Keep the v1 settings document byte-compatible with existing Local
+/// installations. The family features have a separate guarded document.
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct PlayerPreferences {
+    version:u64=1
+    follow:bool=true
+    history:bool=false
+    keep_audio:bool=false
+    remember_readers:bool=false
+    show_overview:bool=false
+    show_comments:bool=false
+    last_volume:u64=50
+    last_muted:bool=false
+}
+priv fn read_preferences(mut doc:Document) -> PlayerPreferences {
+    if doc.raw=="" {return PlayerPreferences {}}
+    let p=std.json.decode<PlayerPreferences>(doc.raw) ?? PlayerPreferences {version:0}
+    if p.version!=1 || p.last_volume>100 {
+        doc.writable=false
+        return PlayerPreferences {history:false}
+    }
+    p
+}
+priv fn save_preferences(mut app:App) -> bool needs {Win} {
+    save_doc(mut app.preferences,std.json.encode(app.m.preferences))
+}
+test "a future player preference version is retained without creating new watch records" {
+    let d=Document {raw:r#"{"version":2,"history":true}"#,writable:true}
+    let p=read_preferences(mut d)
+    assert !p.history && !d.writable && d.raw.contains("true")
+    let restored=Document {raw:std.json.encode(PlayerPreferences {follow:false}),writable:true}
+    assert !read_preferences(mut restored).follow && restored.writable
+}
+
+/// The user's fixed startup volume stays in the v1 file. A remembered
+/// gain is a separate preference shared by the two playback entry points.
+priv fn initial_volume(mut m:Model) {
+    m.start_volume=m.config.volume
+    if m.preferences.keep_audio {
+        m.config.volume=m.preferences.last_volume
+        m.config.muted=m.preferences.last_muted
+    }
+}
+priv fn audio_preference(mut app:App,enabled:bool) -> bool needs {Win} {
+    let next=app.m.preferences
+    next.keep_audio=enabled
+    next.last_volume=if enabled {app.m.config.volume} else {50u64}
+    next.last_muted=enabled && app.m.config.muted
+    if !save_doc(mut app.preferences,std.json.encode(next)) {return false}
+    app.m.preferences=next
+    true
+}
+priv fn remember_gain(mut app:App) -> bool needs {Win} {
+    let p=app.m.preferences
+    if !p.keep_audio || (p.last_muted==app.m.config.muted && p.last_volume==app.m.config.volume) {return true}
+    audio_preference(mut app,true)
+}
+test "startup volume remains fixed unless this profile opted into retaining the previous gain" {
+    let doc=Document {raw:r#"{"version":1,"follow":false,"history":true}"#,writable:true}
+    let m=Model {config:Settings {volume:35},preferences:read_preferences(mut doc)}
+    initial_volume(mut m)
+    assert doc.writable && m.preferences.history && !m.preferences.follow && !m.preferences.keep_audio
+    assert m.config.volume==35 && !m.config.muted
+    m.preferences=PlayerPreferences {keep_audio:true,last_volume:17,last_muted:true}
+    initial_volume(mut m)
+    assert m.start_volume==35 && m.config.volume==17 && m.config.muted
+    doc.raw=std.json.encode(PlayerPreferences {keep_audio:true,last_volume:101})
+    assert !read_preferences(mut doc).keep_audio && !doc.writable
+}

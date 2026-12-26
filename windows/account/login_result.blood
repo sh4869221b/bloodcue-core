@@ -1,0 +1,80 @@
+namespace player
+
+// Microsoft.Web.WebView2 1.0.4191.47 ICoreWebView2_2, CookieManager,
+// CookieList and Cookie. Read only the authentication result of the
+// visible app-owned controller, before releasing all WebView objects.
+priv const IID_WEB_COOKIE_VIEW:Guid=Guid {a:0x4b5ee6709e8f0cf8,b:0x4c18e361e073bcb2}
+priv fn first_party_login(web:Browser) -> bool needs {Win,Com,std.Unsafe} {
+    visible_login(web) && web.view!=0 && web.nav_id!=0 && web.start!=0 &&
+        web_read(web.start,3)==0 && web.host is .Some(.Home) && web_source(web.view,4) is .Some(.Home)
+}
+priv fn login_result_request(mut web:Browser) -> bool needs {Win,Com,Callbacks,std.Unsafe} {
+    if web.phase!=.Showing || web.pending!=0 || !first_party_login(web) {return false}
+    let v2=web_interface(web.view,IID_WEB_COOKIE_VIEW)
+    if v2==0 {return false}
+    defer {release(v2)}
+    let manager=web_output(v2,66)
+    if manager==0 {return false}
+    defer {release(manager)}
+    web.pending=web_handler(.LoginCookies)
+    if web.pending==0 {return false}
+    web_write(web.start,6,1)
+    web.phase=.Reading
+    web.status="認証結果を確認しています…"
+    web.deadline=Win.ticks()+8000
+    Com.wv_cookies(slot(manager,5),manager,wide(LOGIN_HOME),web.pending)>=0
+}
+
+priv fn cookie_field(cookie:u64,method:u64,max:u64) -> str needs {Win,Com,std.Unsafe} {
+    let p=web_output(cookie,method)
+    if p==0 {return ""}
+    defer {Win.free_wave(p)}
+    if Win.length(p).to_u64()>max {return ""}
+    from_wide(p)
+}
+priv fn cookie_flag(cookie:u64,method:u64) -> Option<bool> needs {Com,std.Unsafe} {
+    let flag:[u32;1]=[0]
+    if Com.wv_value(slot(cookie,method),cookie,mut flag)<0 {return .None}
+    .Some(flag[0]!=0)
+}
+priv fn login_value(cookie:u64) -> Option<SessionValue> needs {Win,Com,std.Unsafe} {
+    let name=cookie_field(cookie,3,32)
+    if name!="user_session" {return .None}
+    let domain=cookie_field(cookie,6,64)
+    let path=cookie_field(cookie,7,32)
+    let flags=browse.CookieFlags {secure:cookie_flag(cookie,14)?,http_only:cookie_flag(cookie,10)?}
+    if !browse.session_scope(name,domain,path,flags) {return .None}
+    let expires=0u64
+    if !cookie_flag(cookie,16)? {
+        let seconds:[f64;1]=[0.0]
+        if Com.wv_expiry(slot(cookie,8),cookie,mut seconds)<0 ||
+            !(seconds[0]>=1.0 && seconds[0]<=253402300799.0) {return .None}
+        expires=seconds[0].to_u64()
+        if expires<=wall_ms()/1000 {return .None}
+    }
+    let value=cookie_field(cookie,4,4096)
+    if !browse.session_value(value) {return .None}
+    .Some(SessionValue {value,expires})
+}
+
+priv fn take_login(web:Browser,binding:str) -> Option<ProtectedLogin> needs {Win,Com,std.Unsafe} {
+    if web.phase!=.Reading || !first_party_login(web) || web_read(web.pending,3)!=1 ||
+        callback_kind(web_read(web.pending,2))!=.Some(.LoginCookies) {return .None}
+    let list=web_take(web.pending)
+    if list==0 {return .None}
+    defer {release(list)}
+    let count:[u32;1]=[0]
+    if Com.wv_value(slot(list,3),list,mut count)<0 || count[0]>256 {return .None}
+    let selected:Option<SessionValue>=.None
+    for i in 0..count[0].to_u64() {
+        let out:[u64;1]=[0]
+        if Com.out_index(slot(list,4),list,i.to_u32(),mut out)<0 || out[0]==0 {return .None}
+        let candidate=login_value(out[0])
+        release(out[0])
+        if candidate is .Some(_) {
+            if selected is .Some(_) {return .None}
+            selected=move candidate
+        }
+    }
+    protect_login(selected?,binding)
+}

@@ -1,0 +1,95 @@
+"""Check dependency pinning using disposable repositories, without a network."""
+from pathlib import Path
+import hashlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+CORE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CORE / 'tools'))
+from package import check_documents, FILES
+import pin
+
+
+def git(root, *args):
+    return subprocess.check_output([
+        "git", "-C", str(root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args
+    ], text=True).strip()
+
+
+class Portable(unittest.TestCase):
+    def test_guide_and_distributable_notices(self):
+        files = {name: (CORE / ("GUIDE.md" if name == "README.md" else name)).read_bytes() for name in FILES}
+        check_documents(files)
+        self.assertTrue({"LICENSE.md","NOTICES.md","notices/LICENSE","notices/MyGo-LICENSE"} <= files.keys())
+        self.assertEqual(hashlib.sha256((CORE/"testdata/sync.mp4").read_bytes()).hexdigest(),
+                         'dc59e4145d7a69f5a7137904264b3e83e3eb6ab266948c7cb090b6ed7ae65d21')
+        with self.assertRaises(ValueError):
+            check_documents({"guide.md": b"[bad](../not-an-asset)"})
+
+    def test_no_app_adapter_or_build_products(self):
+        self.assertFalse((CORE/"source").exists())
+        self.assertFalse((CORE/"delivery").exists())
+        for raw in git(CORE, "ls-files").splitlines():
+            self.assertNotRegex(raw.lower(), r'\.(?:exe|dll|pdb|zip|bundle|log|trc|pfx|key|pem)$')
+
+    def test_workspace_has_no_network_capabilities(self):
+        for part in ("cue","browse"):
+            self.assertIn("caps: []", (CORE/part/"package.blood").read_text())
+            self.assertNotIn("std.Unsafe", "\n".join(p.read_text() for p in (CORE/part).glob("*.blood")))
+        self.assertEqual((CORE/'workspace.blood').read_text().count("0.0.23"),1)
+
+
+class GitPin(unittest.TestCase):
+    def setUp(self):
+        trial = tempfile.TemporaryDirectory()
+        self.addCleanup(trial.cleanup)
+        self.app = Path(trial.name).resolve()
+        self.core = self.app/'bloodcue-core'
+        self.core.mkdir()
+        self.original = (pin.APP, pin.CORE)
+        self.addCleanup(self.restore)
+        pin.APP, pin.CORE = self.app, self.core
+        for path in (self.app,self.core):
+            git(path,"init","-q","-b","main")
+            shutil.copyfile(CORE/'workspace.blood',path/'workspace.blood')
+        git(self.core,"add","workspace.blood")
+        git(self.core,"commit","-qm","Core")
+        self.sha=git(self.core,"rev-parse","HEAD")
+        (self.app/".gitmodules").write_text('[submodule "bloodcue-core"]\n\tpath = bloodcue-core\n\turl = '+pin.REMOTE+'\n')
+        git(self.app,"add","workspace.blood",".gitmodules")
+        git(self.app,"update-index","--add","--cacheinfo","160000,"+self.sha+",bloodcue-core")
+        git(self.app,"commit","-qm","App")
+        self.assertEqual(pin.verify(),self.sha)
+
+    def restore(self):
+        pin.APP, pin.CORE = self.original
+
+    def test_checkout_drift_and_uncommitted_pin(self):
+        git(self.core,"commit","--allow-empty","-qm","New core")
+        with self.assertRaisesRegex(ValueError,"revision mismatch"):pin.verify()
+        git(self.app,"add","bloodcue-core")
+        with self.assertRaisesRegex(ValueError,"revision mismatch"):pin.verify()
+        git(self.app,"commit","-qm","Update pin")
+        self.assertEqual(pin.verify(),git(self.core,"rev-parse","HEAD"))
+
+    def test_untracked_and_modified_core(self):
+        new = self.core/"extra.blood"
+        new.write_text("# fixture")
+        with self.assertRaisesRegex(ValueError,"Local edits"):pin.verify()
+        new.unlink()
+        (self.core/"workspace.blood").write_text('modified')
+        with self.assertRaisesRegex(ValueError,"Local edits"):pin.verify()
+
+    def test_unexpected_dependency_or_version(self):
+        spec = self.app/"workspace.blood"
+        spec.write_text('toolchain: "other"')
+        with self.assertRaisesRegex(ValueError,"0.0.23"):pin.verify()
+        (self.app/'.gitmodules').write_text('[submodule "bloodcue-core"]\n\turl = https://example.invalid/\n')
+        with self.assertRaisesRegex(ValueError,"origin"):pin.verify()
+
+
+if __name__ == "__main__":
+    unittest.main()

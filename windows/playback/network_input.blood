@@ -1,0 +1,33 @@
+namespace player
+
+/// The adapter owns the running transport. The common decoder borrows
+/// the initial loopback URL only until both source readers have opened.
+/// The canonical watch ID and title are the only publishable fields.
+priv struct NetworkInput { generation:u64,url:str,id:str,title:str,refresh:bool=false,login:Option<u64>=.None,notice:u64=0 }
+
+/// Re-check the capability issued by our own loopback worker. No user or
+/// service URL can become a Media Foundation source through this adapter.
+priv fn own_source(url:str) -> bool {
+    let start="http://127.0.0.1:"
+    if !url.starts_with(start) || url.len()>100 {return false}
+    let parts=url[start.len()..url.len()].clone().split("/")
+    if parts.len()!=3 || !browse.numeric(parts[0],5) || (std.text.parse_u64(parts[0]) ?? 0)>65535 ||
+        parts[1].len()!=48 || parts[2]!="0.m3u8" {return false}
+    for c in parts[1].chars() {if !(c>=48 && c<=57) && !(c>=97 && c<=102) {return false}}
+    true
+}
+
+test "the network reader accepts only an issued initial loopback path" {
+    let token="0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert own_source("http://127.0.0.1:45123/$token/0.m3u8")
+    for uri in ["https://www.nicovideo.jp/watch/sm9","http://127.0.0.1:0/$token/0.m3u8",
+        "http://localhost:45123/$token/0.m3u8","http://127.0.0.1:12/$token/1.m3u8",
+        "http://127.0.0.1:1/$token/0.m3u8?next","http://127.0.0.1:1@other.invalid/$token/0.m3u8"] {
+        assert !own_source(uri)
+    }
+}
+
+/// The UI borrows the staged job event only while opening this generation.
+priv fn delivery_rejected(notice:u64) -> bool needs {Win} {
+    notice!=0 && Win.wait(notice,0)==0
+}

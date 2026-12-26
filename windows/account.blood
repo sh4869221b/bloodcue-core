@@ -1,0 +1,366 @@
+namespace player
+
+@derive(Copy, Eq)
+priv enum AccountMode { Interactive, Check, Restore, Logout }
+@derive(Copy, Eq)
+priv enum AccountPhase { Idle, Interactive, Checking, Active, Clearing }
+
+/// The durable and active session state has no browser or controller.
+/// Authentication is the only point where this state meets a WebView.
+priv struct Account {
+    phase:AccountPhase=.Idle
+    mode:AccountMode=.Check
+    binding:str=""
+    store:Document=Document {}
+    legacy:bool=false
+    candidate:Option<ProtectedLogin>=.None
+    current:Option<ProtectedLogin>=.None
+    checking:Job=Job {}
+    stale:Vec<Job>=[]
+    expires:u64=0
+    check_wall_at:u64=0
+    revision:u64=0
+    attempts:u64=0
+}
+
+priv fn signed_in(a:Account) -> bool {a.phase==.Active && a.current is .Some(_)}
+/// An in-flight request has no authority to sign out a different
+/// account, or publish a private response after its proof was revoked.
+priv fn issued_login(a:Account) -> Option<u64> {
+    if signed_in(a) {.Some(a.revision)} else {.None}
+}
+priv fn holds_login(a:Account,issued:Option<u64>) -> bool {
+    if issued is .Some(revision) {a.current is .Some(_) && a.revision==revision}
+    else {true}
+}
+priv fn loading_account(a:Account) -> bool {a.phase is .Interactive | .Checking}
+priv fn clearing_account(a:Account) -> bool {a.phase==.Clearing}
+priv fn login_mode(request:u64) -> Option<AccountMode> {
+    match request {
+        LOGIN=>.Some(.Interactive)
+        CHECK_LOGIN=>.Some(.Check)
+        RESTORE_LOGIN=>.Some(.Restore)
+        LOGOUT_YES=>.Some(.Logout)
+        _=>.None
+    }
+}
+priv fn can_restore(c:Settings) -> bool {c.restore_login && !c.clear_login && !c.offline}
+priv fn login_label(c:Settings,a:Account,unknown:bool) -> str {
+    if clearing_account(a) {return "ログアウト中"}
+    if c.clear_login {return "ログアウト未完了"}
+    if c.offline {return "オフライン"}
+    if signed_in(a) {return "ログイン済み"}
+    if a.phase==.Interactive {return "ログイン操作中"}
+    if a.phase==.Checking {return "ログイン確認中"}
+    if unknown {return "ログイン状態不明"}
+    if c.restore_login {return "ログイン未確認"}
+    "未ログイン"
+}
+priv fn playback_identity(m:Model,a:Account) -> str {
+    if m.demo {return ""}
+    let id=if bloodcue.valid_id(m.video_id) {m.video_id.clone()} else {""}
+    let state=login_label(m.config,a,m.login_unknown)
+    if id=="" {return state}
+    "$id   ·   $state"
+}
+priv fn account_status(mut app:App,text:str,problem:bool) {
+    app.m.login_unknown=problem && text!=WEB_NEED_LOGIN && text!=PAST_LOGIN
+    app.m.login_status=text.clone()
+    app.s.dirty=true
+    if problem {tell(mut app.m,text,true)}
+    refresh_dialogs(mut app)
+}
+
+@derive(Copy)
+priv enum SessionPreference { Forget, Restore, PendingClear }
+priv fn set_session_preference(mut settings:Settings,choice:SessionPreference) {
+    settings.restore_login=choice is .Restore
+    settings.clear_login=choice is .PendingClear
+}
+priv fn save_account(mut app:App,choice:SessionPreference) -> bool needs {Win} {
+    set_session_preference(mut app.m.config,choice)
+    let settings=app.m.config.clone()
+    settings.volume=app.m.start_volume
+    settings.muted=false
+    save_doc(mut app.m.store,std.json.encode(settings))
+}
+priv fn open_account(mut app:App,demo:bool) needs {Win} {
+    let profile=app.m.profile
+    app.account.binding=login_binding(profile)
+    app.account.store=open_doc(join_path(profile,LOGIN_STORE),MAX_CIPHER)
+    let c=app.m.config
+    app.account.legacy=ACCEPT_FILES && c.restore_login && !c.clear_login &&
+        app.account.store.writable && app.account.store.raw=="" && normal_dir(join_path(profile,"WebView2"),false)
+    if c.clear_login {app.m.login_status=WEB_PURGE_ERROR}
+    else if app.account.legacy {app.m.login_status="旧版からの引き継ぎには公式ログインを開いてください"}
+    else if !demo && can_restore(c) {app.request=.Account(.Restore)}
+    else if c.restore_login {app.m.login_status="ログイン未確認"}
+}
+priv fn dismiss_login(mut app:App) needs {Win,Com,std.Unsafe} {
+    for d in mut app.windows {if d.section is .Login {d.close=true}}
+    release_browser(mut app.web)
+}
+priv fn stop_check(mut a:Account) needs {Win} {
+    retire(mut a.stale,mut a.checking)
+    a.candidate=.None
+}
+priv fn revoke(mut a:Account) {
+    a.current=.None
+    a.expires=0
+    a.check_wall_at=0
+    a.phase=.Idle
+    a.revision+=1
+}
+priv fn close_account(mut app:App,status:str,problem:bool) needs {Win,Com,std.Unsafe} {
+    let wrong=app.web.wrong_folder
+    dismiss_login(mut app)
+    stop_check(mut app.account)
+    forget_source_session(mut app)
+    revoke(mut app.account)
+    account_status(mut app,if wrong {WEB_FOLDER_ERROR} else {status},problem || wrong)
+}
+/// A failed attempt to start a new interactive sign-in says nothing
+/// about the account the player had already verified before it opened.
+priv fn login_failed(mut app:App,message:str) needs {Win,Com,std.Unsafe} {
+    let wrong=app.web.wrong_folder
+    dismiss_login(mut app)
+    stop_check(mut app.account)
+    let prior=app.account.current is .Some(_)
+    app.account.phase=if prior {.Active} else {.Idle}
+    let reason=if wrong {WEB_FOLDER_ERROR} else {message.clone()}
+    account_status(mut app,if prior {"$reason   以前のログインを継続しています"} else {reason},true)
+}
+priv fn cancel_login(mut app:App) needs {Win,Com,std.Unsafe} {
+    dismiss_login(mut app)
+    stop_check(mut app.account)
+    app.account.phase=if app.account.current is .Some(_) {.Active} else {.Idle}
+    account_status(mut app,"ログインを中止しました",false)
+}
+priv fn login_close_request(mut app:App,mut d:Dialog) needs {Win,Com,std.Unsafe} {
+    if d.s.hwnd==app.web.hwnd {cancel_login(mut app)}
+}
+priv fn close_all_accounts(mut app:App) needs {Win,Com,std.Unsafe} {
+    release_browser(mut app.web)
+    stop_check(mut app.account)
+    reap(mut app.account.stale,.All)
+    revoke(mut app.account)
+}
+priv fn begin_logout(mut app:App) needs {Win,Com,std.Unsafe} {
+    cancel_past(mut app,true)
+    dismiss_login(mut app)
+    stop_check(mut app.account)
+    forget_source_session(mut app)
+    revoke(mut app.account)
+    app.account.legacy=false
+    if !save_account(mut app,.PendingClear) {
+        account_status(mut app,"ログアウト予約を記録できません。保存先を確認してください",true)
+        return
+    }
+    app.account.phase=.Clearing
+    account_status(mut app,"保存済みセッションを消去しています",false)
+}
+priv fn finish_logout(mut app:App) needs {Win} {
+    app.account.phase=.Idle
+    if !save_doc(mut app.account.store,"{}") {account_status(mut app,WEB_PURGE_ERROR,true);return}
+    if !save_account(mut app,.Forget) {
+        set_session_preference(mut app.m.config,.PendingClear)
+        account_status(mut app,WEB_PURGE_ERROR,true)
+        return
+    }
+    app.past_guard.stopped=false
+    account_status(mut app,"このアプリからログアウトしました",false)
+}
+priv fn start_check(mut app:App,move candidate:ProtectedLogin) needs {Win,Callbacks,Com,std.Unsafe} {
+    if app.m.config.offline || app.m.config.clear_login {
+        close_account(mut app,WEB_VERIFY_ERROR,true)
+        return
+    }
+    if app.account.binding=="" || candidate.binding!=app.account.binding || app.account.stale.len()>=3 ||
+        app.account.checking.thread!=0 {
+        uncertain_check(mut app,WEB_VERIFY_ERROR)
+        return
+    }
+    // An application can be closed for longer than the stored session
+    // lasts. Distinguish that case before even scheduling a network job.
+    if (try inspect_login(candidate)) is .Err(problem) {
+        if problem==.Expired {reject_proof(mut app,candidate)}
+        else {uncertain_check(mut app,WEB_VERIFY_ERROR)}
+        return
+    }
+    app.account.checking=submit(Callbacks.session_fn().raw(),std.json.encode(candidate))
+    if app.account.checking.thread==0 {uncertain_check(mut app,WEB_VERIFY_ERROR);return}
+    app.account.candidate=.Some(move candidate)
+    app.account.phase=.Checking
+    account_status(mut app,"ログイン状態を確認中…",false)
+}
+priv fn expired_login(mut app:App) needs {Win,Com,std.Unsafe} {
+    cancel_past(mut app,true)
+    let _=save_account(mut app,.Forget)
+    if app.account.store.raw!="" {let _=save_doc(mut app.account.store,"{}")}
+    close_account(mut app,WEB_NEED_LOGIN,true)
+}
+/// A temporary failure is not fresh evidence that an already
+/// verified login was revoked. Never activate an unverified candidate.
+priv fn uncertain_check(mut app:App,status:str) needs {Win,Com,std.Unsafe} {
+    if app.account.current is .None {close_account(mut app,status,true);return}
+    app.account.phase=.Active
+    account_status(mut app,status,true)
+}
+/// The login window can offer a different identity. A rejection of a
+/// new proof cannot invalidate the session the player is already using.
+/// DPAPI produces distinct ciphertexts even for the same session value.
+priv fn other_session(a:Account,proof:ProtectedLogin) -> bool needs {Win} {
+    if a.mode!=.Interactive {return false}
+    let .Some(current)=a.current else {return false}
+    if current.cipher==proof.cipher {return false}
+    let .Some(prior)=unlock_login(current) else {return false}
+    let .Some(next)=unlock_login(proof) else {return true}
+    prior.value!=next.value
+}
+priv fn reject_proof(mut app:App,proof:ProtectedLogin) needs {Win,Com,std.Unsafe} {
+    if other_session(app.account,proof) {login_failed(mut app,WEB_NEED_LOGIN)}
+    else {expired_login(mut app)}
+}
+priv fn finished_check(mut app:App,result:LoginCheck) needs {Win,Com,std.Unsafe} {
+    let .Some(proof)=std.mem.replace(mut app.account.candidate,.None) else {close_account(mut app,WEB_VERIFY_ERROR,true);return}
+    // The deadline may also pass while the verification was in flight.
+    let inspected=try inspect_login(proof)
+    if inspected is .Err(.Expired) {reject_proof(mut app,proof);return}
+    match result {
+        .Ready=>{
+            let .Ok(value)=move inspected else {uncertain_check(mut app,WEB_VERIFY_ERROR);return}
+            let persistent=value.expires!=0
+            let stored=save_doc(mut app.account.store,if persistent {proof.cipher} else {"{}"})
+            let ok=save_account(mut app,if stored && persistent {.Restore} else {.Forget})
+            app.account.expires=value.expires
+            app.account.check_wall_at=0
+            let same=app.account.current is .Some(old) && proof.cipher==old.cipher
+            if !same {
+                if app.account.current is .Some(_) {forget_source_session(mut app)}
+                app.account.revision+=1
+            }
+            app.account.current=.Some(move proof)
+            app.account.phase=.Active
+            app.account.legacy=false
+            let warning=!ok || !stored
+            let message=if warning {"ログイン済みです。再開設定を保存できません"}
+                else if persistent {"ログインを確認しました"} else {"ログイン済みです。この起動中のみ有効です"}
+            account_status(mut app,message,warning)
+        }
+        .RateLimited=>{app.past_guard.stopped=true;uncertain_check(mut app,PAST_LIMIT)}
+        .Expired=>reject_proof(mut app,proof)
+        .Invalid=>uncertain_check(mut app,WEB_VERIFY_ERROR)
+    }
+}
+priv fn account_request(mut app:App,mode:AccountMode) needs {Win,Callbacks,Com,std.Unsafe} {
+    if clearing_account(app.account) {return}
+    if mode==.Logout {begin_logout(mut app);return}
+    if app.m.config.offline || app.m.config.clear_login {
+        account_status(mut app,if app.m.config.clear_login {WEB_PURGE_ERROR} else {"オフライン"},false)
+        return
+    }
+    if mode==.Restore && !can_restore(app.m.config) {return}
+    if app.account.phase==.Interactive {
+        if mode==.Interactive && app.web.hwnd!=0 {
+            let _=Win.show(app.web.hwnd,9)
+            let _=Win.raise_window(app.web.hwnd)
+        }
+        return
+    }
+    if loading_account(app.account) || past_busy(app.flow) {
+        account_status(mut app,"通信の完了後にもう一度お試しください",false)
+        return
+    }
+    app.account.mode=mode
+    if mode==.Interactive {show_login(mut app);return}
+    if app.account.current is .Some(ticket) {start_check(mut app,ticket.clone());return}
+    if app.account.legacy {account_status(mut app,"引き継ぎには公式ログインを開いてください",false);return}
+    let .Some(ticket)=protected_value(app.account.store.raw,app.account.binding) else {
+        account_status(mut app,WEB_NEED_LOGIN,mode==.Check)
+        return
+    }
+    start_check(mut app,move ticket)
+}
+priv fn service_account(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
+    reap(mut app.account.stale,.Ready)
+    if clearing_account(app.account) {finish_logout(mut app)}
+    if app.request is .Account(request) {
+        app.request=.Idle
+        account_request(mut app,request)
+    }
+    if app.m.config.offline && !(app.account.phase is .Idle | .Clearing) {
+        cancel_past(mut app,true)
+        close_account(mut app,"オフライン",false)
+    }
+    if app.account.phase==.Interactive {update_login(mut app,Win.ticks())}
+    if app.account.phase==.Checking && ready_job(app.account.checking) {
+        let bytes=collect(mut app.account.checking,.Receive)
+        let result=std.json.decode_bytes<LoginCheck>(bytes) ?? LoginCheck.Invalid
+        finished_check(mut app,result)
+    }
+    // Local clock only. Checking the stored absolute expiry never issues
+    // a network request or opens a window, even after a long suspension.
+    if signed_in(app.account) && app.account.expires!=0 && Win.ticks()>=app.account.check_wall_at {
+        app.account.check_wall_at=Win.ticks()+5000
+        if wall_ms()/1000>=app.account.expires {expired_login(mut app)}
+    }
+    forget_account_comments(mut app)
+    if app.close_after_clear && !clearing_account(app.account) {
+        app.close_after_clear=false
+        if !app.m.config.clear_login {app.m.done=true}
+    }
+}
+
+test "the native login indicator needs a verified proof and settings never suffice" {
+    let c=Settings {restore_login:true}
+    let a=Account {}
+    assert can_restore(c) && login_label(c,a,false)=="ログイン未確認"
+    a.phase=.Checking
+    assert login_label(c,a,false)=="ログイン確認中"
+    a.phase=.Active
+    assert !signed_in(a)
+    a.current=.Some(ProtectedLogin {cipher:"synthetic",binding:"test"})
+    assert login_label(c,a,false)=="ログイン済み"
+    let m=Model {config:c.clone(),video_id:"sm9"}
+    assert playback_identity(m,a)=="sm9   ·   ログイン済み"
+    c.offline=true
+    assert !can_restore(c) && login_label(c,a,false)=="オフライン"
+    c.offline=false
+    c.clear_login=true
+    assert !can_restore(c) && login_label(c,a,false)=="ログアウト未完了"
+    revoke(mut a)
+    assert a.current is .None && a.revision==1 && a.phase==.Idle
+}
+test "only explicit login requests the browser and interrupted logout stays blocked" {
+    assert login_mode(LOGIN)==.Some(.Interactive)
+    assert login_mode(CHECK_LOGIN)==.Some(.Check)
+    assert login_mode(RESTORE_LOGIN)==.Some(.Restore)
+    assert login_mode(LOGOUT_YES)==.Some(.Logout)
+    for id in [OPEN,LOGIN_PREFS,LOGIN_VIEW,CHECK_LOGIN,RESTORE_LOGIN,LOGOUT,LOGOUT_YES,FETCH,TITLE_HINT] {
+        assert login_mode(id)!=.Some(.Interactive)
+    }
+    let c=Settings {}
+    for mode in [SessionPreference.Restore,SessionPreference.PendingClear,SessionPreference.Forget] {
+        set_session_preference(mut c,mode)
+        let doc=Document {raw:std.json.encode(c)}
+        let next=load_settings(mut doc)
+        assert settings_valid(next) && can_restore(next)==(mode is .Restore)
+        assert next.clear_login==(mode is .PendingClear)
+    }
+}
+
+
+test "a private reply cannot cross expiry, a logout or a new login, even with the same credentials" {
+    let a=Account {phase:.Active,current:.Some(ProtectedLogin {cipher:"mock",binding:"test"})}
+    let ticket=issued_login(a)
+    assert ticket==.Some(0) && holds_login(a,ticket)
+    a.phase=.Checking
+    assert issued_login(a) is .None && holds_login(a,ticket)
+    revoke(mut a)
+    assert !holds_login(a,ticket) && holds_login(a,.None)
+    a.current=.Some(ProtectedLogin {cipher:"mock",binding:"test"})
+    a.phase=.Active
+    assert !holds_login(a,ticket) && holds_login(a,issued_login(a))
+    assert login_outcome(.Refused)==.Invalid && login_outcome(.Busy)==.RateLimited
+    assert login_outcome(.Network)==.Invalid && login_outcome(.Login)==.Expired
+}

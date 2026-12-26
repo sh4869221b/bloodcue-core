@@ -1,0 +1,110 @@
+namespace browse
+
+/// The title query is a property of this visit, not the service URL,
+/// the public clipboard link or the durable video history.
+pub fn filterable(s:Section) -> bool {s is .Videos | .List | .Mine}
+pub fn narrowed(r:Route,text:str) -> Option<Destination> {
+    if !filterable(r.section) || !valid(r) {return .None}
+    let term=text.trim()
+    if term!="" && !safe_text(term) {return .None}
+    let root=r.clone()
+    root.page=0
+    .Some(Destination {direction:.New,visit:Visit {route:root,query:term.clone()}})
+}
+
+pub const MAX_SCAN:u64=100
+pub struct CollectionScan {
+    priv term:str
+    priv source:Route
+    priv seen:Set<str>=Set.new()
+    priv count:u64=0
+    priv next:u64=0
+    priv total:Option<u64>=.None
+    priv page:Page=Page {}
+    priv complete:bool=false
+}
+pub fn scan(r:Route,term:str) -> CollectionScan fails {Failure} {
+    if !valid(r) || r.page!=0 || !filterable(r.section) || !safe_text(term) {fail .Invalid}
+    CollectionScan {term:std.text.lower(term),source:r.clone()}
+}
+pub fn next_batch(st:CollectionScan) -> Option<Route> {
+    if st.complete || st.next>=MAX_SCAN {return .None}
+    let route=st.source.clone()
+    route.page=st.next
+    .Some(move route)
+}
+/// Only a consistent, complete result may replace the visible list. A
+/// private list may contain repeated videos. A user's uploaded videos
+/// may not span two pages with the same ID.
+pub fn extend(mut st:CollectionScan,r:Route,move result:Page) fails {Failure} {
+    if next_batch(st)!=.Some(r.clone()) || !result.pagination ||
+        (result.more && result.items.len()==0) || result.items.len()>page_size(r.section) {fail .Incomplete}
+    let signed=r.section==.Mine
+    if (signed && result.service!=.Signed) || (!signed && result.service!=.Public) {fail .Invalid}
+    if st.next==0 {
+        st.total=result.total
+        st.page.title=result.title.clone()
+        st.page.service=result.service
+    } else if st.total!=result.total {fail .Incomplete}
+    st.count+=result.items.len()
+    if st.total is .Some(n) && (st.count>n || (result.more && st.count>=n)) {fail .Incomplete}
+    for item in result.items {
+        if item.masked || !item.playable || !watch_id(item.route.key) {
+            st.page.unavailable+=1
+            continue
+        }
+        if r.section==.Videos && !st.seen.insert(item.route.key.clone()) {fail .Incomplete}
+        if std.text.lower(item.title).contains(st.term) {st.page.items.push(item.clone())}
+    }
+    st.next+=1
+    if !result.more {
+        if st.total is .Some(n) {if st.count!=n {fail .Incomplete}}
+        st.page.total=.Some(st.page.items.len())
+        st.complete=true
+    }
+}
+pub fn finish_scan(move st:CollectionScan) -> Page fails {Failure} {
+    if !st.complete {fail .Incomplete}
+    move st.page
+}
+
+test "title filtering spans consistent pages, folds Unicode and never matches hidden content" {
+    let r=Route {section:.Videos,key:"123"}
+    let dest=narrowed(r," Ä猫 ").get()?
+    assert dest.visit.query=="Ä猫" && dest.visit.route.key=="123"
+    let st=scan(r,dest.visit.query)?
+    let a=Card {route:Route {section:.Watch,key:"sm1"},title:"Ä猫と遊ぶ"}
+    let b=Card {route:Route {section:.Watch,key:"sm2"},title:"ä猫",masked:true}
+    let c=Card {route:Route {section:.Watch,key:"sm3"},title:"別の動画"}
+    let d=Card {route:Route {section:.Watch,key:"sm4"},title:"白い ä猫"}
+    extend(mut st,r,Page {items:[move a,move b],total:.Some(4),more:true,pagination:true})?
+    let next=next_batch(st).get()?
+    assert next.page==1
+    extend(mut st,next,Page {items:[move c,move d],total:.Some(4),pagination:true})?
+    let output=finish_scan(move st)?
+    assert output.items.len()==2 && output.unavailable==1 && output.items[1].route.key=="sm4" && !output.more
+}
+test "incomplete or mixed collection pages and out-of-order visits fail closed" {
+    let r=Route {section:.Videos,key:"12"}
+    let row=Card {route:Route {section:.Watch,key:"sm1"},title:"猫"}
+    let st=scan(r,"猫")?
+    assert (try extend(mut st,r,Page {})) is .Err(.Incomplete)
+    assert (try extend(mut st,r,Page {pagination:true,more:true})) is .Err(.Incomplete)
+    assert (try extend(mut st,r,Page {pagination:true,service:.Signed})) is .Err(.Invalid)
+    extend(mut st,r,Page {pagination:true,more:true,total:.Some(2),items:[row.clone()]})?
+    let next=next_batch(st).get()?
+    assert (try extend(mut st,r,Page {pagination:true})) is .Err(.Incomplete)
+    assert (try extend(mut st,next,Page {pagination:true,total:.Some(3)})) is .Err(.Incomplete)
+    assert (try extend(mut st,next,Page {pagination:true,total:.Some(2),items:[row.clone()]})) is .Err(.Incomplete)
+    assert (try finish_scan(move st)) is .Err(.Incomplete)
+    assert narrowed(Route {section:.Search,key:"猫"},"猫") is .None
+    assert narrowed(r,"x\ny") is .None
+    let trail=Trail {}
+    assert arrive(mut trail,destination(r))
+    let narrowed=narrowed(r,"猫").get()?
+    assert arrive(mut trail,narrowed) && trail.entries.len()==2
+    assert arrive(mut trail,locate(trail,.Back).get()?) && current(trail).get()?.query==""
+    let jump=locate(trail,.Forward).get()?
+    jump.visit.query="犬"
+    assert !arrive(mut trail,jump)
+}

@@ -1,0 +1,116 @@
+namespace player
+
+// Only an opaque DPAPI value crosses a job boundary. The saved document
+// contains only its ciphertext. Bind it to this application's own directory,
+// so a copied profile or the other product cannot silently assume a session.
+@derive(std.Json)
+@std.Json(deny_unknown_fields:true)
+priv struct ProtectedLogin { cipher:str, binding:str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields:true)
+priv struct SessionValue { version:u64=1, value:str, expires:u64 }
+
+@derive(Copy,Eq)
+priv enum Protection { Seal, Open }
+priv const LOGIN_STORE:str="session.v1"
+priv const MAX_CIPHER:u64=32768
+
+priv fn login_binding(profile:str) -> str needs {Win} {
+    let id=get_id(profile,true)
+    if id.index==0 {return ""}
+    // Some filesystems report directory creation as the most recent
+    // metadata change. The volume and file index are stable on writes.
+    "BloodCue/$PROFILE_NAME/session/1/${id.volume}/${id.index}"
+}
+priv fn protected_value(cipher:str,binding:str) -> Option<ProtectedLogin> {
+    if binding=="" || binding.len()>256 || cipher.len()<16 || cipher.len()>MAX_CIPHER ||
+        cipher.len()%2!=0 || !std.enc.is_lower_hex(cipher) {return .None}
+    .Some(ProtectedLogin {cipher:cipher.clone(),binding:binding.clone()})
+}
+
+/// DATA_BLOB on Windows x64/ARM64 consists of a DWORD with padding and
+/// an LPBYTE. CryptProtectData uses the current user, never machine scope.
+/// The UI-forbidden flag also applies on the native background workers.
+priv fn dpapi(mode:Protection,bytes:[u8],binding:str) -> Option<Vec<u8>> needs {Win} {
+    if binding.len()==0 || binding.len()>256 || bytes.len()==0 || bytes.len()>MAX_CIPHER/2 {return .None}
+    let mem=Win.alloc(64,bytes.len()+binding.len())
+    if mem==0 {return .None}
+    defer {
+        let zero=Vec.filled<u8>(bytes.len(),0)
+        Win.copy_in(mem,zero,bytes.len())
+        let _=Win.free(mem)
+    }
+    Win.copy_in(mem,bytes,bytes.len())
+    Win.copy_in(mem+bytes.len(),binding,binding.len())
+    let input:[u64;2]=[bytes.len(),mem]
+    let entropy:[u64;2]=[binding.len(),mem+bytes.len()]
+    let result:[u64;2]=[0,0]
+    let ok=match mode {
+        .Seal=>Win.protect(input,0,entropy,0,0,1,mut result)
+        .Open=>Win.unprotect(input,0,entropy,0,0,1,mut result)
+    }
+    if ok==0 || result[1]==0 {return .None}
+    defer {let _=Win.free(result[1])}
+    let size=result[0]&0xffffffff
+    if size==0 || size>MAX_CIPHER/2 {return .None}
+    let out=Vec.filled<u8>(size,0)
+    Win.copy_out(mut out,result[1],size)
+    if mode==.Open {Win.copy_in(result[1],Vec.filled<u8>(size,0),size)}
+    .Some(move out)
+}
+@derive(Copy,Eq)
+priv enum ProofError { Unreadable, Expired }
+
+/// Expiration is evidence only when the sealed document, product,
+/// storage location and all fields have already been authenticated.
+priv fn check_lifetime(value:SessionValue,now:u64) fails {ProofError} {
+    if value.version!=1 || !browse.session_value(value.value) || value.expires>253402300799 {fail .Unreadable}
+    if value.expires!=0 && value.expires<=now {fail .Expired}
+}
+priv fn session_usable(value:SessionValue,now:u64) -> bool {
+    (try check_lifetime(value,now)) is .Ok(_)
+}
+priv fn protect_login(value:SessionValue,binding:str) -> Option<ProtectedLogin> needs {Win} {
+    if !session_usable(value,wall_ms()/1000) {return .None}
+    let encoded=std.json.encode(value)
+    let blob=dpapi(.Seal,encoded,binding)?
+    protected_value(std.enc.hex_str(blob),binding)
+}
+priv fn inspect_login(login:ProtectedLogin) -> SessionValue needs {Win} fails {ProofError} {
+    if protected_value(login.cipher,login.binding) is .None {fail .Unreadable}
+    let raw=std.enc.hex_decode_vec(login.cipher) ?? fail .Unreadable
+    let .Some(inner)=dpapi(.Open,raw,login.binding) else {fail .Unreadable}
+    let decoded=try std.json.decode_bytes<SessionValue>(inner)
+    for byte in mut inner {byte=0}
+    let .Ok(value)=move decoded else {fail .Unreadable}
+    check_lifetime(value,wall_ms()/1000)?
+    move value
+}
+priv fn unlock_login(login:ProtectedLogin) -> Option<SessionValue> needs {Win} {
+    let value=inspect_login(login) ?? return .None
+    .Some(move value)
+}
+
+test "only an intact session can provide evidence of expiry" {
+    let v=SessionValue {value:"synthetic",expires:777}
+    assert (try check_lifetime(v,777)) is .Err(.Expired)
+    v.version=2
+    assert (try check_lifetime(v,777)) is .Err(.Unreadable)
+    v.version=1
+    v.value=""
+    assert (try check_lifetime(v,777)) is .Err(.Unreadable)
+}
+
+test "malformed, expired and foreign formats never authorize native requests" {
+    let v=SessionValue {value:"synthetic",expires:123}
+    assert session_usable(v,122) && !session_usable(v,123)
+    v.expires=0
+    assert session_usable(v,123)
+    v.version=2
+    assert !session_usable(v,123)
+    for x in ["","{}","bad\n","abc123","0123456789abcdef0",std.text.repeat("a",MAX_CIPHER+2)] {
+        assert protected_value(x,"test") is .None
+    }
+    assert protected_value("0123456789abcdef","") is .None
+}

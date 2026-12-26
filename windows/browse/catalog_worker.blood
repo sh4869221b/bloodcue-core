@@ -1,0 +1,78 @@
+namespace player
+
+/// The public worker receives only a structured route. It cannot accept
+/// a caller-supplied URL, headers, browser session or authentication data.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct CatalogQuery { route: browse.Route, demo: bool = false, query:str="" }
+@derive(std.Json)
+priv enum CatalogReply { Found(browse.Page), Failed(browse.Failure) }
+
+priv fn browse_failure(e: HttpFailure) -> browse.Failure {
+    match e {
+        .Status(code) => browse.reason(code.to_u64())
+        .Cancelled => .Cancelled
+        .Deadline | .Native {..} => .Network
+        _ => .Invalid
+    }
+}
+
+priv fn read_page(session: HttpSession, route: browse.Route, request: browse.Request)
+    -> browse.Page needs {Win} fails {browse.Failure}
+{
+    if browse.credentials(request.service) {fail .Login}
+    let req=HttpsRequest {host:browse.hostname(request.service), path:request.path.clone()}
+    let bytes=try {request_bytes(session,req)?} catch {e => if e is .Status(401) {fail .Refused} else {fail browse_failure(e)}}
+    browse.decode(route,request.service,bytes)?
+}
+
+priv fn visit_public(q: CatalogQuery, cancel: u64) -> browse.Page needs {Win} fails {browse.Failure} {
+    let r=q.route
+    if !browse.valid(r) {fail .Invalid}
+    if q.query!="" {return collection_titles(q,cancel,.None)?}
+    if q.demo {
+        let .Some(req)=browse.request(r,true,0) else {fail .Invalid}
+        return browse.decode(r,req.service,browse.sample(r))?
+    }
+    if browse.private_page(r.section) {fail .Login}
+    let .Some(req)=browse.request(r,false,wall_ms()) else {fail .Invalid}
+    let session=try {open_http(.Comments,cancel,Win.ticks())?} catch {e=>fail browse_failure(e)}
+    defer {close_http(move session)}
+    // Fallback must never turn an authorization error, rate limit,
+    // cancellation or corrupt response into a different search.
+    try {read_page(session,r,req)?} catch {
+        browse.Failure.Network => {
+            let .Some(snapshot)=browse.snapshot(r) else {fail .Network}
+            read_page(session,r,snapshot)?
+        }
+        _ => ?
+    }
+}
+
+@c_fn("bc_catalog")
+pub fn catalog_worker(block:u64) -> u32 {
+    provide {std.Unsafe} {provide {Win} {
+        let cancel=std.ffi.Ptr.from_raw<u64>(block).read()
+        let q=std.json.decode_bytes<CatalogQuery>(input_copy(block)) ?? return 1u32
+        if cancelled(cancel) {return 1u32}
+        let reply=match try visit_public(q,cancel) {
+            .Ok(page) => CatalogReply.Found(move page)
+            .Err(reason) => CatalogReply.Failed(reason)
+        }
+        if !cancelled(cancel) {publish_result(block,std.json.encode(reply))}
+        0u32
+    }}
+}
+
+test "the catalog transport has no URL or credential slot" {
+    let q=CatalogQuery {route:browse.Route {section:.Search,key:"検索 語"}}
+    let raw=std.json.encode(q)
+    assert std.json.decode<CatalogQuery>(raw)?.route==q.route
+    assert (try std.json.decode<CatalogQuery>(raw.replace("\"demo\"", "\"cookie\""))) is .Err(_)
+    assert browse_failure(.Status(429))==.Busy && browse_failure(.Status(403))==.Refused
+    assert browse_failure(.Status(401))==.Login && browse_failure(.Cancelled)==.Cancelled
+    let raw_page=browse.decode(q.route,.Public,browse.sample(q.route))?
+    let s=std.json.encode(CatalogReply.Found(move raw_page))
+    let result=std.json.decode<CatalogReply>(s)?
+    assert result is .Found(page) && page.items.len()==1
+}

@@ -1,0 +1,163 @@
+namespace player
+
+priv const OVERVIEW_LOAD:u64=37330
+priv const OVERVIEW_COPY:u64=37331
+
+/// The information displayed in this window belongs to one committed
+/// source. No filename, path, login state or history is sent by its worker.
+priv struct Overview {
+    id:str=""
+    initialized:bool=false
+    page:browse.Page=browse.Page {}
+    job:Job=Job {}
+    previous:u64=0
+    revision:u64=0
+}
+
+priv fn overview_id(m:Model) -> str {
+    if m.media=="" {return ""}
+    if m.demo {return browse.DEMO_ID}
+    let id=media_key(m)
+    if browse.watch_id(id) && id!=browse.DEMO_ID {id} else {""}
+}
+priv fn matches_video(page:browse.Page,id:str) -> bool {
+    page.items.len()==1 && page.items[0].route.section==.Watch && page.items[0].route.key==id &&
+        (page.service is .GuestWatch | .SignedWatch)
+}
+priv fn current_overview(d:Dialog,m:Model) -> bool {
+    d.overview.initialized && d.media==m.media && d.overview.id==overview_id(m)
+}
+priv fn reset_link_capture(mut d:Dialog) needs {Win} {
+    if d.s.down!=0 && Win.get_capture()==d.s.hwnd {let _=Win.uncapture()}
+    d.s.down=0
+    d.s.hot=0
+    d.s.scroll=0
+    d.s.focus=CLOSE_DIALOG
+    d.s.dirty=true
+}
+priv fn load_overview(mut app:App,mut d:Dialog) needs {Win,Callbacks,std.Unsafe} {
+    if !current_overview(d,app.m) || d.overview.id=="" || d.overview.job.thread!=0 {return}
+    if app.m.config.offline && !app.m.demo {say(mut d,browse.problem(.Offline),true);return}
+    if app.old_overviews.len()>=3 {say(mut d,"前の読み込みを終了しています",false);return}
+    let req=CatalogQuery {route:browse.Route {section:.Watch,key:d.overview.id.clone()},demo:app.m.demo}
+    d.overview.job=submit(Callbacks.catalog_fn().raw(),std.json.encode(req))
+    if d.overview.job.thread==0 {say(mut d,browse.problem(.Network),true)}
+    else {say(mut d,"動画情報を取得しています…",false)}
+}
+priv fn overview_tick(mut app:App,mut d:Dialog) needs {Win,Callbacks,std.Unsafe} {
+    let signed=browse.credentials(d.overview.page.service) && !app.m.demo
+    let forget=signed && (d.overview.revision!=app.account.revision || app.account.current is .None ||
+        app.m.config.offline || clearing_account(app.account) || app.m.config.clear_login)
+    if !current_overview(d,app.m) || forget {
+        retire(mut app.old_overviews,mut d.overview.job)
+        d.media=app.m.media.clone()
+        d.overview=Overview {initialized:true,id:overview_id(app.m),previous:app.shelf.previous}
+        reset_link_capture(mut d)
+        say(mut d,"",false)
+        if app.m.media=="" {say(mut d,"動画を開くと情報が表示されます",false)}
+        else if d.overview.id=="" {say(mut d,"動画IDを指定すると公開情報を取得できます",false)}
+        else if !forget && source_overview(app.m,d.overview.id) is .Some(page) &&
+            (!browse.credentials(page.service) || (signed_in(app.account) && !app.m.config.offline)) {
+            d.overview.revision=app.account.revision
+            d.overview.page=page.clone()
+        } else if app.m.demo || (!ACCEPT_FILES && !forget && !app.m.config.offline) {
+            load_overview(mut app,mut d)
+        } else if app.m.config.offline {say(mut d,browse.problem(.Offline),false)}
+        else {say(mut d,"公開情報の取得時は動画IDだけを送信します",false)}
+    }
+    if d.overview.previous!=app.shelf.previous {
+        d.overview.previous=app.shelf.previous
+        d.s.dirty=true
+    }
+    if app.m.config.offline && !app.m.demo && d.overview.job.thread!=0 {
+        retire(mut app.old_overviews,mut d.overview.job)
+        say(mut d,browse.problem(.Offline),false)
+    }
+    if !ready_job(d.overview.job) {return}
+    let bytes=collect(mut d.overview.job,.Receive)
+    let result=std.json.decode_bytes<CatalogReply>(bytes) ?? CatalogReply.Failed(.Invalid)
+    match move result {
+        .Failed(e) => say(mut d,browse.problem(e),true)
+        .Found(page) => {
+            if !matches_video(page,d.overview.id) {say(mut d,browse.problem(.Invalid),true);return}
+            d.overview.page=move page
+            reset_link_capture(mut d)
+            say(mut d,if app.m.demo {"同期デモ・合成データ"} else {"公開情報を取得しました"},false)
+        }
+    }
+}
+priv fn overview_action(mut app:App,mut d:Dialog,id:u64) needs {Win,Callbacks,std.Unsafe} {
+    if !current_overview(d,app.m) {return}
+    if id==OVERVIEW_LOAD {load_overview(mut app,mut d);return}
+    if id==OVERVIEW_COPY && !app.m.demo && d.overview.id!="" {
+        let copied=copy_visible_info(d.s.hwnd,browse.share(d.overview.id,app.p.t.media/10000))
+        say(mut d,if copied {"再生位置付きURLをコピーしました"} else {"コピーできません"},!copied)
+        return
+    }
+    if !matches_video(d.overview.page,d.overview.id) {return}
+    if copy_target(d.overview.page.items[0],d.overview.page,id) is .Some(text) {
+        let ok=copy_visible_info(d.s.hwnd,text)
+        say(mut d,if ok {"外部URLをコピーしました"} else {"コピーできません"},!ok)
+        return
+    }
+    let .Some(r)=linked_route(d.overview.page.items[0],d.overview.page,id) else {return}
+    if app.m.demo && ACCEPT_FILES {say(mut d,"同期デモでは公式ページに接続しません",false);return}
+    if ACCEPT_FILES {
+        let copied=copy_visible_info(d.s.hwnd,browse.link(r))
+        say(mut d,if copied {"公式URLをコピーしました"} else {"コピーできません"},!copied)
+    } else if !app.m.demo && app.m.config.offline {say(mut d,browse.problem(.Offline),true)}
+    else {open_overview_link(mut app,r)}
+}
+priv fn draw_overview(mut d:Dialog,app:App,body:Rect) needs {Win,Com,std.Unsafe} {
+    let t=d.s.palette
+    let w=body.w-44.0
+    let page=d.overview.page
+    let ok=matches_video(page,d.overview.id)
+    let lines=if ok {detail_rows(page.items[0],page,w)} else {Vec.new<InfoLine>()}
+    let controls=d.overview.id!="" && !app.m.demo
+    let action_y=if d.overview.previous==0 {62.0f32} else {87.0f32}
+    let start=action_y+if controls {47.0f32} else {5.0f32}
+    let y=scroll_content(mut d,body,start+11.0+lines.len().to_f32()*29.0)
+    let title=if ok && !page.items[0].masked {page.items[0].title.clone()}
+        else if app.m.media!="" {media_title(app.m)} else {"再生中の動画はありません"}
+    let title_box=rect(20.0,y,w,29.0)
+    fit_label(mut d.s,title_box,title,16.0,t.text,true)
+    hit(mut d.s,990,title_box,title,false)
+    let id=if app.m.demo {"同期デモ"} else {d.overview.id.clone()}
+    let info="$id   ${bloodcue.time_text(app.p.t.length/10000)}"
+    fit_label(mut d.s,rect(20.0,y+33.0,w,22.0),info,13.0,t.muted,false)
+    let previous=previous_date(d.overview.previous)
+    if previous!="" {fit_label(mut d.s,rect(20.0,y+57.0,w,22.0),"前回視聴   $previous",13.0,t.muted,false)}
+    if controls {
+        let half=(w-10.0)*0.5
+        if d.overview.job.thread==0 {button(mut d.s,OVERVIEW_LOAD,rect(20.0,y+action_y,half,35.0),if ok {"公開情報を更新"} else {"公開情報を取得"},false)}
+        button(mut d.s,OVERVIEW_COPY,rect(30.0+half,y+action_y,half,35.0),"再生位置付きURL",false)
+    }
+    y+=start
+    for row in lines {
+        let a=rect(20.0,y,w,28.0)
+        if row.id==0 {fit_label(mut d.s,inset(a,3.0),row.text,13.0,t.text,false)}
+        else {
+            let hint=if ACCEPT_FILES {"${row.text}   ·   公式URLをコピー"} else {row.text.clone()}
+            let col=control(mut d.s,row.id,a,hint,false)
+            fit_label(mut d.s,rect(a.x+6.0,a.y,a.w-11.0,a.h),row.text,13.0,if t.contrast {col} else {t.accent},false)
+        }
+        y+=29.0
+    }
+}
+
+test "an overview is associated only with the committed video and never a pending request" {
+    let m=Model {media:"clip",watch_id:"sm9",pending:"next"}
+    let d=Dialog {media:"clip",overview:Overview {initialized:true,id:"sm9"}}
+    assert current_overview(d,m)
+    let route=browse.Route {section:.Watch,key:browse.DEMO_ID}
+    let page=browse.decode(route,.GuestWatch,browse.sample(route))?
+    assert matches_video(page,browse.DEMO_ID) && !matches_video(page,"sm9")
+    m.watch_id="sm10"
+    assert !current_overview(d,m)
+    m.watch_id="sm9"
+    m.media="next"
+    assert !current_overview(d,m)
+    m.demo=true
+    assert overview_id(m)==browse.DEMO_ID
+}

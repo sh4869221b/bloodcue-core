@@ -1,0 +1,197 @@
+namespace bloodcue
+
+pub const BAD_REMOTE:str="公開コメントの応答を確認できませんでした"
+
+// Raw identifiers exist only inside the decoder. No RawRow has a JSON
+// implementation. A worker must replace them with scoped tokens before use.
+pub struct RawRow {
+    row: Comment
+    user: str
+    anonymous: bool
+    comment_id: str
+    thread: str = ""
+    fork: str = ""
+    explicit_id: Option<str> = .None
+}
+
+pub struct Batch {
+    rows:Vec<RawRow>=[]
+    video:str=""
+    complete:bool=false
+    error:str=""
+}
+pub fn ascii_id(id: view str) -> bool {
+    if id=="" || id.len()>128 {return false}
+    for i in 0..id.len() {
+        let c=id.byte(i)
+        if !(alnum(c) || (c>=65 && c<=90) || c==95 || c==45) {return false}
+    }
+    true
+}
+pub fn poster_scope(video:str,id:str,anon:bool) -> str {
+    if id=="" {return ""}
+    let tagged=id.starts_with("nvc:")
+    if anon || tagged {
+        if !valid_id(video) {return ""}
+        let start = if tagged { 4u64 } else { 0u64 }
+        let value = id[start..id.len()]
+        if value.len()!=27 || !ascii_id(value) {return ""}
+        return "v$video"
+    }
+    if id.len()<=20 && id.byte(0)!=48 && digits(id) {return "u"}
+    ""
+}
+priv fn posted_time(raw:str) -> u64 {
+    if raw.len()<20 || raw.len()>48 {return 0}
+    let t=std.time.parse_rfc3339(raw) ?? std.time.Timestamp {ns:0}
+    if t.ns<=0 {return 0}
+    t.ns.to_u64()/1000000000
+}
+
+@derive(Copy)
+pub enum RowSource { Sidecar, Public }
+
+@derive(Copy)
+pub enum RowIssue { Fields, Commands, BodyOrTime }
+
+/// A malformed JSON value aborts the document. A well-formed row with
+/// invalid content is fatal locally and a partial result for a public page.
+pub fn parse_raw(item: std.json.Cursor, source: RowSource) -> RawRow fails { std.json.Bad, RowIssue } {
+    let fields = item
+    let seen: Set<str> = Set.new()
+    let style = Style {}
+    let ms: Option<u64> = .None
+    let body = ""
+    let user = ""
+    let comment_id = ""
+    let explicit_id: Option<str> = .None
+    let posted = 0u64
+    loop {
+        let .Some(field) = fields.next_field()? else { break }
+        let name = field.key_str()?
+        let alias = std.text.ascii_lower_str(name).replace("_", "").replace("-", "")
+        let key = if alias == "userid" || alias == "videoid" { alias.clone() } else { name.clone() }
+        if seen.len() >= 128 || !seen.insert(move key) { fail .Fields }
+        let value = field.value
+        if name == "body" { body = formatted(value.as_str()?, .List) }
+        else if name == "vposMs" {
+            let stamp = value.as_i64()?
+            if stamp >= 0 && stamp <= 86400000 { ms = .Some(stamp.to_u64()) }
+        } else if name == "commands" {
+            let cmds = value
+            let count = 0u64
+            loop {
+                let .Some(token) = cmds.next_elem()? else { break }
+                let cmd = token.as_str()?
+                if count >= 64 { fail .Commands }
+                count += 1
+                command(mut style, cmd)
+            }
+        } else if alias == "videoid" {
+            let id = std.text.ascii_lower_str(value.as_str()?.trim())
+            if id != "" && !valid_id(id) { fail .Fields }
+            if id != "" { explicit_id = .Some(move id) }
+        } else if name == "userId" && value.kind()? is .Str {
+            let id = value.as_str()?
+            if id.len() <= 31 { user = move id }
+        } else if source is .Public && name == "id" && value.kind()? is .Str {
+            let id = value.as_str()?
+            if ascii_id(id) { comment_id = move id }
+        } else if source is .Public && name == "postedAt" && value.kind()? is .Str {
+            posted = posted_time(value.as_str()?)
+        }
+    }
+    let .Some(stamp) = ms else { fail .BodyOrTime }
+    if body == "" { fail .BodyOrTime }
+    let row = styled(stamp, body, style)
+    row.posted = posted
+    RawRow { row, user, anonymous: style.anonymous, comment_id, explicit_id }
+}
+
+pub fn unique_fields(c:std.json.Cursor) -> bool fails {std.json.Bad} {
+    let fields=c
+    let seen:Set<str> = Set.new()
+    loop {
+        let field=match fields.next_field()? {.None=>break,.Some(x)=>x}
+        let name=field.key_str()?
+        if seen.len() >= 256 || !seen.insert(move name) { return false }
+    }
+    true
+}
+pub fn response_batch(bytes:[u8],video:str,mut targets:Vec<ThreadKey>) -> Batch fails {std.json.Bad} {
+    let invalid=Batch {error:BAD_REMOTE}
+    if bytes.len()>MAX_REPLY || !valid_id(video) || targets.len()==0 {return invalid}
+    let stream=std.json.Cursor.new(bytes)
+    let root=match stream.next_doc()? {.None=>return invalid,.Some(x)=>x}
+    if !unique_fields(root)? {return invalid}
+    let meta=root.field("meta")?
+    if !unique_fields(meta)? || meta.field("status")?.as_u64()?!=200 {return invalid}
+    let data=root.field("data")?
+    if !unique_fields(data)? {return invalid}
+    let list=data.field("threads")?
+    let batch=Batch {video:video.clone(),complete:true}
+    loop {
+        let thread=match list.next_elem()? {.None=>break,.Some(x)=>x}
+        if !unique_fields(thread)? {return invalid}
+        let id=thread.field("id")?.as_str()?
+        let fork=thread.field("fork")?.as_str()?
+        for target in mut targets {
+            if target.id == id && target.fork == fork && !target.seen {
+                target.seen = true
+                break
+            }
+        } else { return invalid }
+        let before=batch.rows.len()
+        let erased=false
+        if thread.opt_field("comments")? is .Some(items) {
+            let comments=items
+            loop {
+                let row=match comments.next_elem()? {.None=>break,.Some(x)=>x}
+                if batch.rows.len()>=MAX_ROWS {batch.complete=false;continue}
+                let obj = try { parse_raw(row, .Public)? } catch {
+                    RowIssue.Fields | RowIssue.Commands | RowIssue.BodyOrTime => {
+                        erased = true
+                        batch.complete = false
+                        continue
+                    }
+                    _ => ?
+                }
+                if obj.explicit_id is .Some(actual) && actual != video { return invalid }
+                if ascii_id(id) && ascii_id(fork) {
+                    obj.thread=id.clone()
+                    obj.fork=fork.clone()
+                }
+                batch.rows.push(move obj)
+            }
+            if before==batch.rows.len() && (erased || thread.i64_or("commentCount",0)?!=0) {batch.complete=false}
+        } else {batch.complete=false}
+    }
+    for t in targets {if !t.seen {batch.complete=false}}
+    if !stream.at_end() || (batch.rows.len()==0 && !batch.complete) {return invalid}
+    batch
+}
+
+test "scoped identification never confuses public and anonymous posters" {
+    let id="abcdefghijklmnopqrstuvwxy12"
+    assert poster_scope("","1234",false)=="u"
+    assert poster_scope("sm9","1234",true)=="" && poster_scope("","01",false)==""
+    assert poster_scope("sm9",id,true)=="vsm9" && poster_scope("so7","nvc:$id",false)=="vso7"
+    assert poster_scope("",id,true)=="" && poster_scope("sm9",id,false)==""
+    assert posted_time("1970-01-01T09:01:02+09:00")==62
+    assert posted_time("2020-01-01T00:00:00Z")==1577836800
+}
+test "only expected, complete forks can yield authoritative empty or cacheable results" {
+    let targets:Vec<ThreadKey>=[ThreadKey {id:"1",fork:"main"}]
+    let empty=r#"{"meta":{"status":200},"data":{"threads":[{"id":"1","fork":"main","comments":[]}]}}"#
+    assert unique_fields(std.json.Cursor.new(empty))? == true
+    let a=response_batch(empty,"sm9",mut targets)?
+    assert a.error==""
+    assert a.complete==true
+    assert a.rows.len()==0
+    assert response_batch(empty,"sm9",mut targets)?.error!=""
+    targets[0].seen=false
+    targets.push(ThreadKey {id:"2",fork:"easy"})
+    let one=r#"{"meta":{"status":200},"data":{"threads":[{"id":"1","fork":"main","comments":[{"vposMs":1,"body":"A","id":"a","postedAt":"2020-01-01T00:00:00Z"}]}]}}"#
+    let b=response_batch(one,"sm9",mut targets)?
+    assert !b.complete && b.rows.len()==1 && b.rows[0].row.posted==1577836800 && b.rows[0].fork=="main"
+}

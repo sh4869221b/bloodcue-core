@@ -1,0 +1,144 @@
+namespace player
+
+priv const FOLLOW_ROWS:u64=1051
+priv const READ_BODY:u64=1052
+
+/// Only an explicit toggle changes the next window's preference.
+/// Wheel, drag, click and list navigation stop tracking in this view.
+priv struct ReadingState {
+    follow:bool=true
+    expanded:bool=false
+    group:Option<u64>=.None
+    first:Option<bloodcue.ReadingMark>=.None
+    selection:Option<bloodcue.ReadingMark>=.None
+    popup:Popup=Popup {}
+}
+
+priv fn stop_tracking(mut d:Dialog) {
+    if d.section is .Comments(.Timeline) {
+        d.reading.follow=false
+        d.reading.group=.None
+        d.s.dirty=true
+    }
+}
+priv fn reading_due(d:Dialog,rows:[bloodcue.Comment],ms:u64) -> bool {
+    d.section is .Comments(.Timeline) && d.reading.follow && d.s.down==0 &&
+        d.reading.group!=bloodcue.reached(rows,ms)
+}
+priv fn update_tracking(mut d:Dialog,rows:[bloodcue.Comment],ms:u64,fresh:bool,changed:bool) {
+    if rows.len()==0 {
+        d.reading.group=.None
+        return
+    }
+    if d.reading.follow && d.s.down==0 {
+        let old_focus=d.s.focus
+        d.reading.group=bloodcue.reached(rows,ms)
+        center_row(mut d,d.reading.group.unwrap_or(0))
+        if !fresh {d.s.focus=old_focus}
+    } else if fresh {
+        center_row(mut d,nearby(rows,ms))
+    } else if changed {
+        d.top=std.num.min(bloodcue.restore_row(rows,d.reading.first,d.top),last_top(rows.len(),d.page))
+        d.selected=bloodcue.restore_row(rows,d.reading.selection,d.selected)
+    }
+    d.reading.first=bloodcue.remember_row(rows,d.top)
+    d.reading.selection=bloodcue.remember_row(rows,d.selected)
+}
+priv fn row_command_menu(mut d:Dialog,app:App,index:u64,x:f32,y:f32) {
+    if !(d.section is .Comments(.Timeline)) || index>=app.m.rows.len() ||
+        d.media!=app.m.media || d.change!=app.flow.revision+1 {return}
+    stop_tracking(mut d)
+    d.selected=index
+    d.s.focus=LIST_AREA
+    let row=app.m.rows[index]
+    let p=Popup {kind:.Tools,x,y}
+    item(mut p.items,SELECTED_ROW,"この時刻に移動",bloodcue.time_text(row.ms),false,true)
+    item(mut p.items,LIST_ACTION+index,"このユーザーをNG登録","N",false,token_valid(row.poster) && !app.rules.invalid_posters)
+    item(mut p.items,READ_BODY,"本文を読む","R",false,true)
+    d.reading.popup=move p
+    d.s.dirty=true
+}
+priv fn choose_reading_item(mut app:App,mut d:Dialog,index:u64) needs {Win,Callbacks,Com,std.Unsafe} {
+    let p=std.mem.replace(mut d.reading.popup,Popup {})
+    d.s.dirty=true
+    if index>=p.items.len() || p.items[index].disabled {return}
+    reading_action(mut app,mut d,p.items[index].id,.Timeline)
+}
+priv fn row_context_keyboard(mut app:App,mut d:Dialog,stroke:KeyStroke) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !(d.section is .Comments(.Timeline)) {return false}
+    let key=stroke.key
+    if d.reading.popup.kind!=.Closed {
+        if key==27 || key==9 || key==93 {d.reading.popup=Popup {}}
+        else if key==38 || key==40 || key==35 || key==36 {popup_move(mut d.reading.popup,key,popup_capacity(d.s))}
+        else if (key==13 || key==32) && !stroke.repeat {choose_reading_item(mut app,mut d,d.reading.popup.index)}
+        d.s.dirty=true
+        return true
+    }
+    if d.reading.expanded {
+        if key==27 || key==8 {
+            if !stroke.repeat {return_to_rows(mut d)}
+            return true
+        }
+        return false
+    }
+    if key==82 && !stroke.ctrl && !stroke.shift && d.s.focus==LIST_AREA {
+        if !stroke.repeat {reading_action(mut app,mut d,READ_BODY,.Timeline)}
+        return true
+    }
+    if (key==93 || (key==121 && stroke.shift)) && d.s.focus==LIST_AREA && !stroke.repeat {
+        let area=area_for(d.s,LIST_ID+d.selected)
+        row_command_menu(mut d,app,d.selected,area.x+8.0,bottom(area))
+        return true
+    }
+    false
+}
+priv fn row_context_pointer(mut app:App,mut d:Dialog,msg:u32,hot:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !(d.section is .Comments(.Timeline)) {return false}
+    if d.reading.popup.kind!=.Closed {
+        if msg==0x201 || msg==0x203 {
+            d.s.down=hot
+            let _=Win.capture(d.s.hwnd)
+        } else if msg==0x202 || msg==0x204 || msg==0x20a {
+            let same=hot==d.s.down
+            if Win.get_capture()==d.s.hwnd {let _=Win.uncapture()}
+            d.s.down=0
+            if msg==0x202 && same && hot>=MENU_ID {choose_reading_item(mut app,mut d,hot-MENU_ID)}
+            else {d.reading.popup=Popup {}}
+        }
+        d.s.dirty=true
+        return true
+    }
+    if msg==0x201 || msg==0x203 || msg==0x204 {
+        let row=hot>=LIST_ID && hot<LIST_ID+d.count
+        let action=hot>=LIST_ACTION && hot<LIST_ACTION+d.count
+        if row || action || hot==READ_BODY || hot==LIST_AREA || hot==LIST_BAR {stop_tracking(mut d)}
+        if msg==0x204 && (row || action) {
+            let i=if row {hot-LIST_ID} else {hot-LIST_ACTION}
+            row_command_menu(mut d,app,i,d.s.x,d.s.y)
+            return true
+        }
+    }
+    false
+}
+
+test "following stops for manual reading, restarts at the first equal timestamp and preserves focus" {
+    let rows=[bloodcue.Comment {ms:0,body:"start"},bloodcue.Comment {ms:500,body:"1"},bloodcue.Comment {ms:500,body:"2"},bloodcue.Comment {ms:950,body:"3"}]
+    let d=Dialog {section:.Comments(.Timeline),count:4,page:2}
+    assert reading_due(d,rows,0)
+    update_tracking(mut d,rows,501,true,false)
+    assert d.selected==1 && !reading_due(d,rows,502)
+    stop_tracking(mut d)
+    assert !reading_due(d,rows,960) && !d.reading.follow
+    d.selected=2
+    update_tracking(mut d,rows,960,false,false)
+    assert d.selected==2
+    d.reading.follow=true
+    d.s.focus=FOLLOW_ROWS
+    assert reading_due(d,rows,960)
+    update_tracking(mut d,rows,960,false,false)
+    assert d.selected==3 && d.top==2 && d.s.focus==FOLLOW_ROWS
+    assert reading_due(d,rows,10)
+    d.s.down=LIST_ACTION
+    assert !reading_due(d,rows,10)
+    assert LIST_ACTION>MENU_ID && LIST_ACTION>FOLLOW_ROWS
+}

@@ -1,0 +1,70 @@
+# BloodCue をビルドする
+
+再現対象は Windows x64 の Local と Stream です。Linux x86-64 ホストからクロスビルドします。Docker、Go、Visual Studio のインストールは不要です。製品にコンパイラー、SDK、WebView2 ランタイム、FFmpeg、検査専用 EXE は含めません。
+
+| 開発用ツール | 入手先と照合 |
+| --- | --- |
+| Blood 0.0.23 | [公式の Linux x86-64 版](https://github.com/anomalyco/blood/releases/tag/v0.0.23) の SHA-256 `22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a` |
+| Zig 0.14.1 | [公式の Linux x86-64 版](https://ziglang.org/download/) の SHA-256 `24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c` |
+| pkg/regex | [Blood と同じコミット](https://github.com/anomalyco/blood/tree/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/regex) の識別子と内容を `bloodcue-core/windows/package.lock` に固定 |
+| 開発・検査用 | Bash、GNU コマンド、Git、curl、tar、xz、Python 3.11 以降、Node.js 22 以降。HLS 検査用データの準備には FFmpeg、Windows 試験には PowerShell 7.2 以降と Python 3 が必要 |
+
+## ソースの取得
+
+アプリは Git の作業ツリーから作ります。GitHub のソース ZIP にはサブモジュールの内容と履歴が入っていません。次の例で、対象のリポジトリ名に `bloodcue-local` または `bloodcue-stream` を指定します。既存の検証用クローンを使う場合は `git submodule update --init` を行います。
+
+~~~bash
+name=bloodcue-local
+git clone --recurse-submodules "https://github.com/sh4869221b/$name.git"
+cd "$name"
+git rev-parse HEAD
+git ls-tree HEAD bloodcue-core
+python3 bloodcue-core/tools/pin.py
+~~~
+
+## アプリを Linux からビルドする
+
+アプリのルートで実行します。ビルド結果がない新しい作業ツリーを使ってください。`ci-toolchain.sh` がコンパイラーと Zig の公式アーカイブのハッシュ、およびライセンス表示を照合します。Blood の `v1/ws` と `v1/pkgs` は作業ツリー外のキャッシュを使用します。
+
+~~~bash
+set -euo pipefail
+export RUNNER_TEMP="$(mktemp -d)"
+export GITHUB_ENV="$RUNNER_TEMP/tool-paths"
+bloodcue-core/tools/ci-toolchain.sh
+while IFS= read -r entry; do export "$entry"; done < "$GITHUB_ENV"
+bloodcue-core/tools/ci-player.sh
+cat dist/SHA256SUMS.txt
+sha256sum dist/*Probe.exe
+~~~
+
+- `tools/ci-player.sh` は固定先を照合し、文書とログイン境界、Blood の check、lint、VM テストと 32 シードのプロパティテストを行います。製品ごとに `tools/stage.py` が一つの Windows 用ワークスペースを組み立て、製品と検査専用の EXE を別々に生成します。
+- アプリ側の `./build.sh` は開発中の通常コンパイル、`./build.sh --probe` は検査用、`./build.sh --check-arm64` はリンク確認専用です。配布候補は Windows x64 だけです。
+- `dist/BloodCue-Local-win-x64.zip` または `dist/BloodCue-Stream-win-x64.zip` に、アプリの `COMMIT.txt`、共有部の `CORE_COMMIT.txt` とファイル別照合表を格納します。検査版の混入、異なるアダプター、アイコンの欠落、コミットの不一致を検出します。
+- `dist/*Probe.exe` と Stream の `dist/mock-hls` は合成サービスを使う検査用です。通常の ZIP には混ぜません。プラグイン、コンパイラー、SDK、個人ファイルを収録しません。
+
+## Windows で検査する
+
+同じコミットとサブモジュールを用意した別の検証用クローンに `dist` を移します。Linux 側で得た ZIP とプローブの SHA-256 を別経路で照合し、PowerShell 7 で以下の `$zipHash` と `$probeHash` に小文字の値を渡します。個人データや実アカウントは不要です。
+
+~~~powershell
+$ErrorActionPreference = 'Stop'
+# Local
+./bloodcue-core/tests/windows-smoke.ps1 -Sha256 $zipHash
+./bloodcue-core/tests/family-probe.ps1 -Product Local -Sha256 $probeHash
+./tests/native-probe.ps1 -Sha256 $probeHash -ZipSha256 $zipHash -SaveFrames
+~~~
+
+~~~powershell
+$ErrorActionPreference = 'Stop'
+# Stream
+./bloodcue-core/tests/windows-smoke.ps1 -Sha256 $zipHash -Stream
+./bloodcue-core/tests/family-probe.ps1 -Product Stream -Sha256 $probeHash
+~~~
+
+`windows-smoke.ps1` は通常版の ZIP を展開し、版、アイコン、コミット、同梱ファイルと起動を確認します。`family-probe.ps1` は両製品で同じ契約を使い、Stream では合成検索・HLS も検査します。音声出力のない検証機では HLS の映像・PCM・シークに限る項目があります。実際に音声出力が必要な試験には `-RequireVoice` を指定します。Local の `native-probe.ps1` は一時ディレクトリの使い捨て素材で Windows シェル、再開と削除操作を検査します。
+
+## Core のみを検査する
+
+Core のリポジトリのルートで新しい `RUNNER_TEMP` と `GITHUB_ENV` を用意し、同じ要領で `tools/ci-toolchain.sh` の出力を読み込み、`tools/test-workspace.sh` と `python3 -m unittest discover -s tests -p 'core_test.py' -v` を実行します。Core の `cue` と `browse` に Windows SDK やネットワーク権限は必要ありません。
+
+各 CI の権限はソースの読み取りに限定します。Windows 検証のための成果物の保存期間は 1 日です。リリースを行う処理はありません。[実機の確認票](NUCBOX.md) と [検証範囲](VERIFICATION.md) を参照してください。

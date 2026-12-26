@@ -1,0 +1,22 @@
+namespace browse
+
+/// Offline catalog for the bundled, synthetic sync clip. It uses the same
+/// JSON and route boundaries as online requests. These IDs have no meaning
+/// outside demo mode. No request is issued for any demo selection.
+priv const SAMPLE_VIDEO: str = r#"{"id":"sm9000000000000000001","title":"同期デモ  ·  映像と弾幕のテスト","duration":16,"description":"秒数とバーの動き、音の合図、流れるコメントを見比べられる16秒のデモです。再生速度を変えたり、コメント一覧から別の場面に移動したりしてみてください。","registeredAt":"2026-01-01T00:00:00+09:00","count":{"view":123,"comment":12,"like":7},"owner":{"id":321,"name":"BloodCue Demo"},"tags":{"items":[{"name":"合成映像"},{"name":"同期テスト"}]}}"#
+pub const DEMO_ID: str = "sm9000000000000000001"
+
+pub fn sample(r: Route) -> str {
+    if !valid(r) || local_page(r.section) {return ""}
+    let data=match r.section {
+        .Watch => "{\"video\":$SAMPLE_VIDEO,\"owner\":{\"id\":321,\"nickname\":\"BloodCue Demo\"}}"
+        .MyLists | .Lists => r#"{"mylists":[{"id":123,"name":"デモのマイリスト","itemsCount":1}]}"#
+        .SeriesIndex => r#"{"items":[{"id":456,"title":"デモのシリーズ","isPublic":true}]}"#
+        .Series => "{\"items\":[{\"video\":$SAMPLE_VIDEO}]}"
+        .List | .Mine => "{\"mylist\":{\"name\":\"デモのマイリスト\",\"totalItemCount\":1,\"items\":[{\"video\":$SAMPLE_VIDEO}]}}"
+        .Videos => "{\"totalCount\":1,\"items\":[{\"essential\":$SAMPLE_VIDEO}]}"
+        .Search | .Tag => "{\"totalCount\":1,\"items\":[$SAMPLE_VIDEO]}"
+        _ => return ""
+    }
+    "{\"meta\":{\"status\":200},\"data\":$data}"
+}

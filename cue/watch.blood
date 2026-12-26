@@ -1,0 +1,99 @@
+namespace bloodcue
+
+pub const MAX_REPLY: u64 = 8388608
+
+@derive(std.Json)
+pub struct Comment {
+    ms: u64
+    body: str
+    mode: u64 = 0
+    size: u32 = 26
+    rgb: u32 = 0xffffff
+    invisible:bool=false
+    poster:str=""
+    origin:str=""
+    posted:u64=0
+    main:bool=false
+    order:u64=0
+}
+pub struct ThreadKey { id: str, fork: str, seen: bool = false }
+/// The watch response may choose one of the public hosts. It never
+/// supplies a URL, a port or a path to the transport.
+@derive(Copy, Eq)
+pub enum ThreadHost { Public, Standard, Hyphenated }
+
+pub fn host_name(host: ThreadHost) -> str {
+    match host {
+        .Public => "public.nvcomment.nicovideo.jp"
+        .Standard => "nvcomment.nicovideo.jp"
+        .Hyphenated => "nv-comment.nicovideo.jp"
+    }
+}
+
+pub fn public_server(url: str) -> Option<ThreadHost> {
+    for host in [ThreadHost.Public, ThreadHost.Standard, ThreadHost.Hyphenated] {
+        let origin = "https://${host_name(host)}"
+        if url == origin || url == "$origin/" { return .Some(host) }
+    }
+    .None
+}
+
+pub struct Plan { host: ThreadHost, body: str, targets: Vec<ThreadKey> }
+
+pub fn plan_for(src: [u8], id: str) -> Option<Plan> fails { std.json.Bad } {
+    thread_plan(src,id,.None)?
+}
+pub fn past_plan_for(src:[u8],id:str,before:u64) -> Option<Plan> fails {std.json.Bad} {
+    if before==0 || before>9223372037 {return .None}
+    thread_plan(src,id,.Some(before))?
+}
+priv fn thread_plan(src:[u8],id:str,before:Option<u64>) -> Option<Plan> fails {std.json.Bad} {
+    if !valid_id(id) || src.len()>MAX_REPLY {return .None}
+    let stream=std.json.Cursor.new(src)
+    let root=match stream.next_doc()? {.None=>return .None,.Some(x)=>x}
+    let meta=root.field("meta")?
+    if !unique_fields(root)? || !unique_fields(meta)? || meta.field("status")?.as_u64()? != 200 { return .None }
+    let data = root.field("data")?
+    let video=data.field("video")?
+    let comment=data.field("comment")?
+    if !unique_fields(data)? || !unique_fields(video)? || !unique_fields(comment)? || video.field("id")?.as_str()? != id { return .None }
+    let nv = comment.field("nvComment")?
+    if !unique_fields(nv)? {return .None}
+    let .Some(host) = public_server(nv.field("server")?.as_str()?) else { return .None }
+    let key = nv.field("threadKey")?.as_str()?
+    if key == "" { return .None }
+    let params = nv.field("params")?
+    if key.len()>16384 || !unique_fields(params)? {return .None}
+    let list = params.field("targets")?
+    let targets: Vec<ThreadKey> = []
+    loop {
+        let t = match list.next_elem()? { .None => break, .Some(x) => x }
+        let tid = t.field("id")?.as_str()?
+        let fork = t.field("fork")?.as_str()?
+        if !unique_fields(t)? || !ascii_id(tid) || !ascii_id(fork) || targets.len() >= 128 { return .None }
+        for old in targets {
+            if old.id == tid && old.fork == fork { return .None }
+        }
+        targets.push(ThreadKey { id: tid, fork })
+    }
+    if targets.len() == 0 { return .None }
+    let out = std.text.Builder.new()
+    out.push_str("{\"params\":{\"language\":\"ja-jp\"")
+    let fields = nv.field("params")?
+    loop {
+        let field = match fields.next_field()? { .None => break, .Some(x) => x }
+        if field.key_eq("language") { continue }
+        out.push_str(",")
+        out.push_str(std.json.encode(field.key_str()?))
+        out.push_str(":")
+        let value = std.bytes.to_str(field.value.raw()?) ?? return .None
+        out.push_str(value)
+    }
+    out.push_str("},\"threadKey\":")
+    out.push_str(std.json.encode(key))
+    out.push_str(",\"additionals\":{")
+    if before is .Some(cursor) {out.push_str("\"when\":$cursor")}
+    out.push_str("}}")
+    if !stream.at_end() {return .None}
+    .Some(Plan { host, body: out.to_str(), targets: move targets })
+}

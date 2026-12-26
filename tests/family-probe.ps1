@@ -1,0 +1,128 @@
+#requires -Version 7.2
+# Only synthetic media and signed API fixtures are used. Every process
+# must prove it completed the expected scenario, including on exit 0.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateSet('Local','Stream')][string]$Product,
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$Sha256,
+    [switch]$RequireVoice
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$dist = Join-Path $root 'dist'
+$trial = Join-Path ([IO.Path]::GetTempPath()) ('BloodCue-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($trial)
+Copy-Item -LiteralPath (Join-Path $root 'bloodcue-core/testdata/sync.mp4') -Destination $trial
+
+function Invoke-ContractTrial {
+    param([string]$Exe, [string]$Name, [string]$Step, [string]$Identity, [string[]]$Markers)
+    $profile = Join-Path $trial "BloodCue${Name}Probe-$Identity"
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $Exe
+    $start.WorkingDirectory = $trial
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    foreach ($argument in '--profile-dir',$profile,'--demo') { $start.ArgumentList.Add($argument) }
+    $start.Environment['BLOOD_TRACE'] = '1'
+    if ($Step -eq 'contract') {
+        $start.Environment['BLOODCUE_CONTRACT'] = '1'
+    } elseif ($Step -eq 'catalog') {
+        $start.Environment['BLOODCUE_CATALOG'] = '1'
+    } else {
+        $start.Environment['BLOODCUE_PROFILE_STEP'] = $Step
+    }
+    $p = [Diagnostics.Process]::Start($start)
+    $out = $p.StandardOutput.ReadToEndAsync()
+    $err = $p.StandardError.ReadToEndAsync()
+    try {
+        if (-not $p.WaitForExit(70000)) { throw "$Name $Step timed out" }
+        $trace = $out.GetAwaiter().GetResult()
+        $lines = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^(?:contract|probe)=[A-Za-z0-9_-]+$' })
+        foreach ($line in $lines) { Write-Host "$Name $line" }
+        if ($p.ExitCode -ne 0) { throw "$Name $Step failed, exit $($p.ExitCode)" }
+        foreach ($marker in $Markers) {
+            if ($lines -cnotcontains $marker) { throw "$Name $Step missing $marker" }
+        }
+        $state = if ($Name -eq 'Stream') { 'BloodCueStream' } else { 'NiconeonBlood' }
+        if ((Test-Path -LiteralPath (Join-Path $profile "$state/WebView2")) -or
+            (Test-Path -LiteralPath (Join-Path $profile "$state/BloodCueLogin"))) {
+            throw "$Name $Step created a browser profile"
+        }
+        if ($Step -eq 'contract') {
+            if ($lines -ccontains 'contract=voice-active') { return $true }
+            if ($RequireVoice -or $lines -cnotcontains 'contract=voice-unavailable') {
+                throw "$Name audio output unavailable"
+            }
+            Write-Warning "$Name has no active audio output. Live voice playback remains unverified here."
+            return $false
+        }
+    } finally {
+        if (-not $p.HasExited) { $p.Kill($true); $p.WaitForExit() }
+        $p.Dispose()
+    }
+}
+
+$contract = @(
+    'contract=live-region-notification-and-release', 'contract=transport-focus-rate-volume-fullscreen',
+    'contract=overview-fullscreen-restore-no-browser',
+    'contract=audio-rollback','contract=follow-manual-current-resume-seek',
+    'contract=read-long-body-return-no-seek','contract=scoped-ng-context-list-density-overlay',
+    'contract=pin-lookup-undo-history-privacy','contract=clipped-preferences-and-volume-edit','contract=passed'
+)
+function Test-Product([string]$label, [string]$sha) {
+    $binary = "BloodCue${label}Probe.exe"
+    $exe = Join-Path $trial $binary
+    Copy-Item -LiteralPath (Join-Path $dist $binary) -Destination $exe
+    if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $sha) { throw "$label probe hash mismatch" }
+    $voice = Invoke-ContractTrial $exe $label 'contract' 'Controls' $contract
+    foreach ($step in 'panels-save','panels-reopen','panels-clear') {
+        $required = @("probe=profile-$step-ok")
+        if ($step -eq 'panels-save') { $required += 'probe=parked-windows-saved' }
+        if ($step -eq 'panels-reopen') { $required += 'probe=passive-restore-preserved-player-focus' }
+        Invoke-ContractTrial $exe $label $step 'Reading' $required
+    }
+    Invoke-ContractTrial $exe $label 'expired-seed' 'Dormant' @('probe=sealed-dormant-session','probe=profile-expired-seed-ok')
+    Invoke-ContractTrial $exe $label 'expired-restart' 'Dormant' @('probe=stored-expiry-no-browser-or-check','probe=profile-expired-restart-ok')
+    foreach ($step in 'seed','verify','isolated','transient','logout','cleared','interactive','comments') {
+        $shared = if ($step -in 'isolated','transient','interactive','comments') { $step } else { 'Session' }
+        $required = @("probe=profile-$step-ok")
+        if ($step -eq 'comments') { $required += @('probe=signed-comments-no-cache','probe=thread-rejection-kept-login','probe=watch-unauthorized-cleared-signed-comments','probe=timeline-guest-fetch-without-overlay') }
+        if ($step -eq 'interactive') { $required += @('probe=visible-only-login-cancel-timeout-callback-offline','probe=unavailable-webview-native-playback-and-list') }
+        if ($step -eq 'seed') { $required += @('probe=window-layout-saved','probe=remembered-sound-saved') }
+        if ($step -eq 'verify') { $required += @('probe=account-retained-after-transient-errors','probe=rejected-switch-retained-verified-session','probe=window-layout-restored','probe=remembered-sound-and-fixed-default') }
+        if ($label -eq 'Stream' -and $step -eq 'verify') { $required += 'probe=signed-search-lists-watch-native-grant' }
+        Invoke-ContractTrial $exe $label $step $shared $required
+    }
+    if ($label -eq 'Stream') {
+        Invoke-ContractTrial $exe $label 'expiry' 'Expiry' @(
+            'probe=public-401-private-403-retained','probe=expiry-rejected-stale-list',
+            'probe=explicit-login-required-no-browser','probe=profile-expiry-ok'
+        )
+        Invoke-ContractTrial $exe $label 'catalog' 'Catalog' @(
+            'probe=catalog-search-tags-sort','probe=catalog-owner-filter-back-forward',
+            'probe=catalog-series-lists-detail-tag','probe=catalog-timed-playback-no-browser','probe=catalog-reselect-kept-time-from-zero-restarted'
+        )
+        $probe = @((Join-Path $root 'tests/hls_probe.py'),'--fixture',(Join-Path $dist 'mock-hls'),'--exe',$exe)
+        & python @probe
+        if ($LASTEXITCODE -ne 0) { throw 'Loopback delivery failed.' }
+        & python @probe --split
+        if ($LASTEXITCODE -ne 0) { throw 'Separate audio and video delivery failed.' }
+        if ($voice) {
+            & python @probe --engine
+            if ($LASTEXITCODE -ne 0) { throw 'Native HLS playback failed.' }
+            & python @probe --journey --split
+            if ($LASTEXITCODE -ne 0) { throw 'Signed search, playback and quality change failed.' }
+        } else {
+            Write-Warning 'No audio endpoint for HLS playback. Testing real video and PCM readers plus seek without a voice.'
+            & python @probe --decode
+            if ($LASTEXITCODE -ne 0) { throw 'Media Foundation did not decode and seek HLS.' }
+            & python @probe --decode --split
+            if ($LASTEXITCODE -ne 0) { throw 'Media Foundation did not decode and seek separate HLS streams.' }
+        }
+    }
+}
+
+Test-Product $Product $Sha256
