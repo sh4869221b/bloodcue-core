@@ -134,6 +134,9 @@ function Invoke-PlayerTrial {
     }
 }
 
+& python (Join-Path $PSScriptRoot 'packaged_dialogs.py') --exe $binary --product $label
+if ($LASTEXITCODE -ne 0) { throw 'Shipped window playback check failed.' }
+
 if ($Stream) {
     Invoke-PlayerTrial -Movie '' -Speed '1' -ExpectedCues 12 -Name 'demo-normal'
     Invoke-PlayerTrial -Movie '' -Speed '2' -ExpectedCues 12 -Name 'demo-fast'
@@ -148,6 +151,15 @@ $sidecar = [IO.Path]::ChangeExtension($movie, '.comments.json')
  {"body":"右から左","commands":["cyan","big"],"vposMs":2400}]
 '@ | Set-Content -LiteralPath $sidecar -Encoding utf8BOM
 Invoke-PlayerTrial -Movie $movie -Speed '1' -ExpectedCues 3 -Name 'silent'
+$ngRoot = Join-Path $trial "scored/$state"
+[void][IO.Directory]::CreateDirectory($ngRoot)
+'{"version":1,"offline":true,"shared_ng":2}' | Set-Content -LiteralPath (Join-Path $ngRoot 'settings.json') -Encoding utf8
+@'
+[{"body":"fixture-privacy-check","score":-4800,"vposMs":0},
+ {"body":"境界の上","score":-4799,"vposMs":100},
+ {"body":"評価なし","vposMs":600}]
+'@ | Set-Content -LiteralPath $sidecar -Encoding utf8
+Invoke-PlayerTrial -Movie $movie -Speed '1' -ExpectedCues 2 -Name 'scored'
 '{"body":' | Set-Content -LiteralPath $sidecar -Encoding utf8
 Invoke-PlayerTrial -Movie $movie -Speed '2' -ExpectedCues 0 -Name 'broken'
 Invoke-PlayerTrial -Movie (Join-Path $dest 'sync.mp4') -Speed '2' -ExpectedCues 0 -Name 'with-audio'

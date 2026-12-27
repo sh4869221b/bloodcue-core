@@ -1,0 +1,119 @@
+"""Check F1 pause/resume through the stock Windows executable on its demo.
+Only address windows owned by the child process. No injected desktop input.
+"""
+import argparse
+import ctypes as ct
+from ctypes import wintypes as wt
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
+import time
+
+
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+user = ct.WinDLL("user32", use_last_error=True)
+user.FindWindowExW.argtypes = [wt.HWND, wt.HWND, wt.LPCWSTR, wt.LPCWSTR]
+user.FindWindowExW.restype = wt.HWND
+user.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
+user.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ct.c_int]
+user.IsWindowVisible.argtypes = [wt.HWND]
+user.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+
+
+def owned(hwnd, proc):
+    pid = wt.DWORD()
+    return (proc.poll() is None and user.GetWindowThreadProcessId(hwnd, ct.byref(pid))
+            and pid.value == proc.pid)
+
+
+def child(proc, name, prefix):
+    until = time.monotonic() + 3
+    buf = ct.create_unicode_buffer(128)
+    while time.monotonic() < until and proc.poll() is None:
+        prev = None
+        while hwnd := user.FindWindowExW(None, prev, name, None):
+            if owned(hwnd, proc) and user.IsWindowVisible(hwnd):
+                user.GetWindowTextW(hwnd, buf, len(buf))
+                if buf.value.startswith(prefix):
+                    return hwnd
+            prev = hwnd
+        time.sleep(0.012)
+    raise RuntimeError("Missing synthetic player or key guide")
+
+
+def post(proc, hwnd, msg, code=0):
+    require(owned(hwnd, proc) and user.PostMessageW(hwnd, msg, code, 1), "Window ownership changed")
+
+
+def trial(exe, product, root, pause):
+    folder = root / ("NiconeonBlood" if product == "Local" else "BloodCueStream")
+    folder.mkdir()
+    settings = folder / "settings.json"
+    config = dict(version=1, offline=True, font=28)
+    if pause:
+        config.update(pause_dialogs=True, shared_ng=2, past_interval_seconds=197)
+    settings.write_text(json.dumps(config), encoding="utf-8")
+    env = dict(os.environ, BLOOD_TRACE="1", BLOOD_POC_SPEED="2", BLOOD_POC_SECONDS="5")
+    cls = f"BloodCue{product}Window"
+    with subprocess.Popen([exe, "--profile-dir", root, "--demo"], cwd=exe.parent, env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        timer = threading.Timer(30, proc.kill)
+        timer.start()
+        try:
+            start, gate, events = None, None, []
+            for line in proc.stdout:
+                if not line.startswith(b"event="):
+                    continue
+                row = dict(pair.split("=", 1) for pair in line.decode("utf-8").split() if "=" in pair)
+                events.append(row)
+                if row["event"] != "tick" or int(row["media_ms"]) < 500 or start is not None:
+                    continue
+                start = row
+                player = child(proc, cls, f"BloodCue {product}")
+                post(proc, player, 0x100, 112)  # F1
+                guide = child(proc, cls, "ショートカットキー")
+                if pause:
+                    require(child(proc, cls, f"BloodCue {product}  ·  停止") == player, "Player did not pause")
+                time.sleep(1.2)
+                post(proc, guide, 0x10)
+                gate = time.monotonic()
+            require(proc.wait() == 0 and start and gate and events[-1]["event"] == "close", "Demo incomplete")
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+    edges = [r for r in events if r["event"] == "pause"]
+    if pause:
+        require([r["paused"] for r in edges] == ["true", "false"], "Wrong pause ownership")
+        a, b = edges
+        require(int(b["elapsed_ms"])-int(a["elapsed_ms"]) >= 1000 and
+                a["media_ms"] == b["media_ms"] and a["video_ms"] == b["video_ms"] and
+                abs(int(b["comment_ms"])-int(a["comment_ms"])) <= 120 and
+                int(events[-1]["media_ms"]) > int(b["media_ms"])+500, "Clocks did not freeze and resume together")
+    else:
+        ticks = [r for r in events if r["event"] == "tick" and
+                 0 < int(r["elapsed_ms"])-int(start["elapsed_ms"]) <= 1200]
+        require(not edges and ticks and all(int(ticks[-1][key]) > int(start[key])
+                for key in ("uploaded", "presents", "media_ms", "video_ms", "comment_ms")), "Playback stalled under F1")
+    saved = json.loads(settings.read_bytes())
+    require(saved["font"] == 28 and saved["pause_dialogs"] is pause and
+            saved["past_interval_seconds"] == (197 if pause else 60) and
+            saved["shared_ng"] == (2 if pause else 0), "Lost old or new preferences")
+    print(f"{product} packaged F1 pause={pause} clocks, resume and preferences passed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--exe", type=Path, required=True)
+    parser.add_argument("--product", choices=("Local", "Stream"), required=True)
+    args = parser.parse_args()
+    for enabled in (False, True):
+        with tempfile.TemporaryDirectory(prefix="BloodCue-Demo-") as tmp:
+            trial(args.exe.resolve(), args.product, Path(tmp), enabled)
