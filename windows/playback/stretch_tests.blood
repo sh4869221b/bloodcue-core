@@ -29,7 +29,8 @@ test "unplayed PCM is retained across speed changes and discarded on seek" {
     a.eof = true
     assert consumed(a) == 12
     assert audio_time(a) == bloodcue.SECOND+2500
-    rebase_source(mut a)
+    let trial=rate_trial(a)
+    a=move trial
     assert a.raw.len() == 12 && a.raw[0] == 8 && a.raw[11] == 19
     assert a.decoded == 6 && a.rendered == 0 && a.submitted == 0 && a.played == 0
     assert a.stretch.tail.len() == 0 && a.eof

@@ -26,6 +26,7 @@ priv struct Audio {
     dsp_ns: u64 = 0
     blocks: u64 = 0
     buffers: [u64;32] = [0;32]
+    capacities: [u64;32] = [0;32]
     head: u64 = 0
     count: u64 = 0
     base: u64 = 0
@@ -41,6 +42,7 @@ priv fn drop_voice(mut a: Audio) needs { Win, Com, std.Unsafe } {
     if a.voice != 0 { Com.destroy_voice(slot(a.voice,18),a.voice) }
     for i in 0..32u64 {
         if a.buffers[i] != 0 { let _ = Win.free(a.buffers[i]); a.buffers[i] = 0 }
+        a.capacities[i] = 0
     }
     a.voice = 0
     a.head = 0
@@ -145,31 +147,20 @@ priv fn discard_before(mut a: Audio, frame: u64) {
     a.first = frame
 }
 
-// On rate change retain the original (not stretched) unplayed PCM including
-// the part already queued to the old voice. The reader stays at its existing
-// position, so changes do not seek, duplicate, or skip a queue of audio.
-priv fn rebase_source(mut a: Audio) {
-    let used = consumed(a)
-    discard_before(mut a,used)
-    a.decoded -= used
-    a.first = 0
-    a.rendered = 0
-    a.submitted = 0
-    a.played = 0
-    bloodcue.clear_stretch(mut a.stretch)
-}
 /// The trial borrows the decoder, format and engine. It never owns
 /// the active voice, queued memory or overlap state. Only drop_voice
 /// may release a rejected trial. Do not read from the shared decoder
 /// until the new voice has been accepted.
 priv fn rate_trial(a:Audio) -> Audio {
-    let trial=Audio {reader:a.reader,engine:a.engine,master:a.master,wave:a.wave,
+    // Copy the unheard original PCM once, including what is already queued
+    // on the old voice. Keep its decoder and source buffer intact on failure.
+    let used=consumed(a)
+    let at=(used-a.first)*a.align
+    Audio {reader:a.reader,engine:a.engine,master:a.master,wave:a.wave,
         rate:a.rate,align:a.align,fmt:a.fmt,volume:a.volume,muted:a.muted,
-        raw:a.raw.clone(),first:a.first,decoded:a.decoded,rendered:a.rendered,
-        speed:a.speed,played:a.played,eof:a.eof,epochs:a.epochs,
+        raw:a.raw[at..a.raw.len()].to_vec(),decoded:a.decoded-used,
+        speed:a.speed,eof:a.eof,epochs:a.epochs,
         dsp_ns:a.dsp_ns,blocks:a.blocks,underruns:a.underruns}
-    rebase_source(mut trial)
-    move trial
 }
 priv fn prime_retained(mut trial:Audio) -> bool needs {Win,Com,std.Unsafe} {
     while !enough_audio(trial) && !source_done(trial) {
@@ -255,21 +246,41 @@ priv fn render_pcm(mut a: Audio, take: u64) {
     a.submitted += a.stretch.out.len()/a.align
 }
 
+// XAudio2 retains each pointer until that slot has left BuffersQueued.
+// Reuse only the next free slot. The ring belongs to this voice alone.
+priv fn pcm_storage(mut a: Audio, bytes: u64) -> u64 needs { Win } {
+    if bytes==0 || a.count>=32 {return 0}
+    let i=(a.head+a.count)%32
+    if a.capacities[i]<bytes {
+        let data=Win.alloc(0,bytes)
+        if data==0 {return 0}
+        if a.buffers[i]!=0 {let _=Win.free(a.buffers[i])}
+        a.buffers[i]=data
+        a.capacities[i]=bytes
+    }
+    a.buffers[i]
+}
+
+priv fn retire_pcm(mut a:Audio, remaining:u64) {
+    if remaining>=a.count {return}
+    a.head=(a.head+a.count-remaining)%32
+    a.count=remaining
+}
+
 priv fn submit_hop(mut a: Audio, take: u64) -> bool needs { Win, Com, std.Unsafe } {
     let start = std.perf.now_ns()
     render_pcm(mut a,take)
     a.dsp_ns += std.perf.now_ns()-start
     a.blocks += 1
     let bytes = a.stretch.out.len()
-    let data = Win.alloc(0,bytes)
+    let data = pcm_storage(mut a,bytes)
     if data == 0 { return false }
     Win.copy_in(data,a.stretch.out,bytes)
     let desc: [u64;6] = [pair(0,bytes.to_u32()),data,0,0,0,0]
     if failed(Com.submit(slot(a.voice,21),a.voice,desc,0),"submit-PCM") {
-        let _ = Win.free(data)
+        // drop_voice releases both queued and idle storage after DestroyVoice.
         return false
     }
-    a.buffers[(a.head+a.count)%32] = data
     a.count += 1
     true
 }
@@ -285,12 +296,7 @@ priv fn refresh_audio(mut a: Audio) needs { Win, Com, std.Unsafe } {
         a.progress_ns = std.perf.now_ns()
     }
     if a.running && a.count > 0 && remaining == 0 && !source_done(a) { a.underruns += 1 }
-    while a.count > remaining {
-        let _ = Win.free(a.buffers[a.head])
-        a.buffers[a.head] = 0
-        a.head = (a.head+1)%32
-        a.count -= 1
-    }
+    retire_pcm(mut a,remaining)
     if a.count == 0 { a.played = a.submitted }
     let used = consumed(a)
     if used >= a.first + a.rate/4 + a.fmt.radius {
