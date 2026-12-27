@@ -54,7 +54,8 @@ priv fn moving_window(mut app:App,id:u64) -> bool needs {Win,Callbacks,Com,Frame
 
 priv fn contract_moving_windows(mut app:App) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
     if !child_shortcut(mut app,188,SETTINGS) || !moving_window(mut app,SETTINGS) ||
-        !moving_caption(mut app,false) || !moving_caption(mut app,true) || !close_child(mut app,SETTINGS) {return false}
+        !moving_caption(mut app,false) || !set_rate(mut app,200) || !moving_caption(mut app,true) ||
+        !set_rate(mut app,100) || !close_child(mut app,SETTINGS) {return false}
     if !child_shortcut(mut app,73,TITLE_HINT) || !moving_window(mut app,TITLE_HINT) {return false}
     if !set_rate(mut app,200) || !child_shortcut(mut app,76,COMMENT_LIST) ||
         !moving_window(mut app,COMMENT_LIST) || !close_child(mut app,TITLE_HINT) ||
@@ -182,7 +183,8 @@ priv fn moving_caption(mut app:App,resize:bool) -> bool needs {Win,Callbacks,Com
     log("probe=move-video-$frames-clock-$elapsed-cues-$comments-present-$actual-gap-$gap-lag-$lag")
     if voice && (app.p.t.source!=.Voice || app.p.a.played<=played || !app.p.a.running ||
         app.p.a.underruns!=underruns || app.p.t.media!=audio_time(app.p.a)) {return false}
-    n>=6 && gap<220 && lag<200 && elapsed>400 && frames+120>=elapsed && comments+120>=elapsed &&
+    if env("RUNNER_ENVIRONMENT")=="github-hosted" && (!r.mouse || !r.captured || !r.modal || !moved) {return false}
+    n>=6 && during>=6 && gap<220 && lag<200 && elapsed>400 && frames+120>=elapsed && comments+120>=elapsed &&
         pixels.len()!=0 && pixels!=movie_pixels(app.g) && (shown==0 || actual>=6)
 }
 

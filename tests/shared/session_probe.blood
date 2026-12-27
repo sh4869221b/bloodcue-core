@@ -96,8 +96,8 @@ priv fn wait_session(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     }
     false
 }
-priv fn check_past_transport(login:ProtectedLogin) -> bool needs {Win,Callbacks,std.Unsafe} {
-    let query=HistoryRead {video:"sm9",before:1640995201,ticket:login.clone()}
+priv fn check_past_transport(profile:str,login:ProtectedLogin) -> bool needs {Win,Callbacks,std.Unsafe} {
+    let query=HistoryRead {profile:profile.clone(),seconds:60,video:"sm9",before:1640995201,ticket:login.clone()}
     let job=submit(Callbacks.history_fn().raw(),std.json.encode(query))
     if job.thread==0 {return false}
     if Win.wait(job.thread,10000)!=0 {let _=collect(mut job,.Discard);return false}
@@ -150,7 +150,7 @@ priv fn session_step(mut app:App,stage:str) -> bool needs {Win,Callbacks,Com,std
         if !verify_windows(app) {log("probe=window-restore-failed");return false}
         if !child_click(mut app,SETTINGS,CHECK_LOGIN) || !wait_session(mut app) || !signed_in(app.account) {return false}
         let .Some(ticket)=app.account.current.clone() else {return false}
-        if !check_past_transport(ticket) {log("probe=past-transport-failed");return false}
+        if !check_past_transport(app.m.profile,ticket) {log("probe=past-transport-failed");return false}
         if !close_child(mut app,SETTINGS) || !session_source_probe(mut app) {return false}
         let rev=app.account.revision
         let saved=app.account.store.raw.clone()
@@ -206,6 +206,12 @@ priv fn session_probe(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
         return 0u8
     }
     if stage=="automatic" {
+        let id=env("BLOODCUE_PAST_TRIAL")
+        if id!="" {
+            if !past_motion_trial(mut app,q,id) {log("probe=motion-failed");return 28u8}
+            log("probe=motion-ok")
+            return 0u8
+        }
         if !automatic_probe(mut app,q) {log("probe=automatic-failed");return 27u8}
         log("probe=profile-automatic-ok")
         return 0u8

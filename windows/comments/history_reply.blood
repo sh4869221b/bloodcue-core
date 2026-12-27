@@ -3,6 +3,8 @@ namespace player
 priv const PAST_LOGIN:str="ログインを確認できません。設定で状態を確認してください"
 priv const PAST_LIMIT:str="通信制限（429）のため自動取得を停止しました"
 priv const PAST_REFUSED:str="サーバーが取得を拒否しました"
+priv const PAST_SERVICE:str="サーバーの一時的なエラーのため過去分の自動取得を停止しました"
+priv const PAST_STORAGE:str="取得間隔を保存できないため自動取得を停止しました"
 priv const PAST_TIME:str="過去コメントの取得がタイムアウトしました"
 priv const PAST_BAD:str="応答の内容・取得範囲を確認できないため、履歴を変更しませんでした"
 priv const PAST_NETWORK:str="過去コメントの取得中に通信エラーが発生しました"
@@ -16,6 +18,7 @@ priv const MAX_HISTORY_WIRE:u64=16908288
 priv fn page_error(raw:str) -> str {
     match raw {
         "\"login\""=>PAST_LOGIN,"\"limit\""=>PAST_LIMIT,"\"refused\""=>PAST_REFUSED,
+        "\"wait\""=>PAST_WAIT,"\"service\""=>PAST_SERVICE,"\"storage\""=>PAST_STORAGE,
         "\"timeout\""=>PAST_TIME,"\"network\""=>PAST_NETWORK,_=>PAST_BAD
     }
 }

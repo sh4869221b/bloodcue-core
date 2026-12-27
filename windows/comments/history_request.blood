@@ -2,7 +2,7 @@ namespace player
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields:true)
-priv struct HistoryRead {video:str,before:u64,ticket:ProtectedLogin}
+priv struct HistoryRead {profile:str,seconds:u64,video:str,before:u64,ticket:ProtectedLogin}
 @derive(std.Json)
 priv struct TargetRef {id:str,fork:str,score_disabled:bool=false}
 @derive(std.Json)
@@ -10,9 +10,9 @@ priv struct HistoryReply {targets:str,page:str}
 
 priv fn past_http(err:HttpFailure) -> str {
     match err {
-        .Status(401)=>"\"login\""
-        .Status(429)=>"\"limit\""
-        .Status(_)=>"\"refused\""
+        .Status(401) | .SessionUnavailable=>"\"login\""
+        .Status(429) | .Retry {code:429,..}=>"\"limit\""
+        .Status(code) | .Retry {code,..}=>if code>=500 && code<600 {"\"service\""} else {"\"refused\""}
         .Deadline=>"\"timeout\""
         .Native {..} | .Cancelled=>"\"network\""
         _=>"\"invalid\""
@@ -23,14 +23,41 @@ priv fn past_http(err:HttpFailure) -> str {
 priv fn thread_error(err:HttpFailure) -> str {
     if err is .Status(401) {"\"refused\""} else {past_http(err)}
 }
+// Also handle services returning a JSON status in a 200 response. Never
+// invalidate a session for a bare thread failure.
+priv fn response_status(raw:[u8]) -> u32 fails {std.json.Bad} {
+    let stream=std.json.Cursor.new(raw)
+    let .Some(root)=stream.next_doc()? else {return 0u32}
+    let meta=root.field("meta")?
+    if !stream.at_end() || !bloodcue.unique_fields(root)? || !bloodcue.unique_fields(meta)? {return 0u32}
+    let code=meta.field("status")?.as_u64()?
+    if code>=100 && code<600 {code.to_u32()} else {0u32}
+}
+priv fn history_page(q:HistoryRead,cancel:u64) -> str needs {Win} {
+    if !bloodcue.valid_id(q.video) || q.before==0 || q.before>9223372037 || q.ticket.binding!=login_binding(q.profile) {
+        return "\"invalid\""
+    }
+    let .Some(lease)=past_lease(q.profile,q.seconds,.Page,cancel) else {return "\"wait\""}
+    let result=leased_page(q,cancel,mut lease.times)
+    if !finish_past_lease(lease) {return "\"storage\""}
+    result
+}
 /// Keep the private watch document on its worker. The comment server
 /// gets only the returned thread plan and an explicit cursor.
-priv fn history_page(q:HistoryRead,cancel:u64) -> str needs {Win} {
-    if !bloodcue.valid_id(q.video) || q.before==0 || q.before>9223372037 {return "\"invalid\""}
+priv fn leased_page(q:HistoryRead,cancel:u64,mut times:PastTimes) -> str needs {Win} {
     let op=NativeEndpoint.Read {route:browse.Route {section:.Watch,key:q.video.clone()},stamp:wall_ms()}
-    let http=open_http(.Comments,cancel,Win.ticks()) ?? return "\"network\""
+    let http=try {open_http(.Comments,cancel,Win.ticks())?} catch {
+        err=>{past_penalty(mut times,err,wall_ms());return past_http(err)}
+    }
     defer close_http(move http)
-    let raw=try {authorized_get(http,op,q.ticket)?} catch {err=>return past_http(err)}
+    let raw=try {authorized_get(http,op,q.ticket)?} catch {
+        err=>{past_penalty(mut times,err,wall_ms());return past_http(err)}
+    }
+    let status=response_status(raw) ?? 0u32
+    if status!=0 && status!=200 {
+        past_penalty(mut times,.Status(status),wall_ms())
+        return past_http(.Status(status))
+    }
     if (browse.viewer_problem(raw,q.video) ?? .Some(.Invalid)) is .Some(issue) {
         return match issue {
             .Login=>"\"login\"", .Busy=>"\"limit\"", .Refused=>"\"refused\"",
@@ -39,7 +66,14 @@ priv fn history_page(q:HistoryRead,cancel:u64) -> str needs {Win} {
     }
     let .Some(plan)=(bloodcue.past_plan_for(raw,q.video,q.before) ?? .None) else {return "\"invalid\""}
     let req=HttpsRequest {host:bloodcue.host_name(plan.host),path:"/v1/threads",post:.Some(plan.body.clone())}
-    let data=try {request_bytes(http,req)?} catch {err=>return thread_error(err)}
+    let data=try {request_bytes(http,req)?} catch {
+        err=>{past_penalty(mut times,err,wall_ms());return thread_error(err)}
+    }
+    let code=response_status(data) ?? 0u32
+    if code!=0 && code!=200 {
+        past_penalty(mut times,.Status(code),wall_ms())
+        return thread_error(.Status(code))
+    }
     let page=std.bytes.to_str(data) ?? return "\"invalid\""
     let targets:Vec<TargetRef>=[]
     for t in plan.targets {targets.push(TargetRef {id:t.id.clone(),fork:t.fork.clone(),score_disabled:t.score_disabled})}

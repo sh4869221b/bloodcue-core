@@ -84,6 +84,7 @@ priv fn past_payload(mut app: App, action: PastAction) needs { Win, Callbacks, C
         return
     }
     app.flow.past.phase = .Working(action)
+    app.flow.past.until=Win.ticks()+PAST_JOB_MS
 }
 
 priv fn past_progress(p:PastFetch) -> str {
@@ -121,7 +122,6 @@ priv fn past_success(mut app:App) needs {Win,Callbacks,std.Unsafe} {
 }
 priv fn next_past(mut app: App, now: u64, action: PastAction) needs { Win, Callbacks, Com, std.Unsafe } {
     if action is .Base {
-        app.flow.past.until = now + PAST_DURATION
         if app.flow.past.cached == app.flow.past.goal { past_success(mut app); return }
     }
     let p = app.flow.past
@@ -142,8 +142,13 @@ priv fn next_past(mut app: App, now: u64, action: PastAction) needs { Win, Callb
             return
         }
     }
-    app.flow.past_summary = "${past_progress(p)}   ·   ${p.page+1} ページ目の通信待ち（間隔 1 分）"
     app.flow.past.phase = .Delay
+    update_past_wait(mut app,now)
+}
+priv fn update_past_wait(mut app:App,now:u64) {
+    let p=app.flow.past
+    app.flow.past_summary="${past_progress(p)}   ·   ${p.page+1} ページ目の通信待ち（間隔 ${app.m.config.past_interval_seconds} 秒）"
+    app.flow.past.until=wait_deadline(app.past_guard,now)
 }
 
 priv fn take_past(mut app: App, now: u64, action: PastAction) needs { Win, Callbacks, Com, std.Unsafe } {
@@ -184,12 +189,14 @@ priv fn request_past_page(mut app: App, now: u64) needs { Win, Callbacks, Com, s
     if !first && now < app.past_guard.next { return }
     let message = reserve_past(mut app.past_guard, app.flow.past.id, now, first)
     if message != "" { stop_past(mut app, message, false); return }
-    let request=HistoryRead {video:app.flow.past.id.clone(),before:app.flow.past.before,ticket:proof.clone()}
+    let request=HistoryRead {profile:app.m.profile.clone(),seconds:app.m.config.past_interval_seconds,
+        video:app.flow.past.id.clone(),before:app.flow.past.before,ticket:proof.clone()}
     let key=random_job_key()
     if key=="" {stop_past(mut app,PAST_NETWORK,true);return}
     app.flow.past.job=submit(Callbacks.history_fn().raw(),std.json.encode(request))
     if app.flow.past.job.thread==0 {stop_past(mut app,PAST_NETWORK,true);return}
     start_past_page(mut app.flow,key)
+    app.flow.past.until=now+PAST_JOB_MS
     refresh_dialogs(mut app)
 }
 
@@ -205,6 +212,10 @@ priv fn service_past(mut app: App) needs { Win, Callbacks, Com, std.Unsafe } {
         return
     }
     let now = Win.ticks()
+    if pace_past(mut app.past_guard,app.m.config.past_interval_seconds) && app.flow.past.phase is .Delay {
+        update_past_wait(mut app,now)
+        refresh_dialogs(mut app)
+    }
     if app.flow.past.until != 0 && now >= app.flow.past.until && !publishing_past(app.flow) {
         stop_past(mut app, PAST_TIME, true)
         return
@@ -218,10 +229,12 @@ priv fn service_past(mut app: App) needs { Win, Callbacks, Com, std.Unsafe } {
             if app.flow.source==.Loaded(.Session) {
                 // Opting into past pages is the only reason to issue a
                 // separate guest watch after a successful ordinary login read.
-                let q=CommentQuery {op:.Load(.Public),profile:app.m.profile.clone(),video:app.flow.past.id.clone()}
+                let q=CommentQuery {op:.Load(.Public),profile:app.m.profile.clone(),video:app.flow.past.id.clone(),
+                    seed_interval:app.m.config.past_interval_seconds}
                 app.flow.past.job=send_query(q)
                 if app.flow.past.job.thread==0 {stop_past(mut app,PAST_BAD,false);return}
                 app.flow.past.phase=.PublicSeed
+                app.flow.past.until=now+PAST_JOB_MS
                 app.flow.past_summary="過去分の起点になる公開コメントを確認中…"
                 refresh_dialogs(mut app)
                 return
@@ -232,6 +245,10 @@ priv fn service_past(mut app: App) needs { Win, Callbacks, Com, std.Unsafe } {
         .PublicSeed => {
             if !ready_job(app.flow.past.job) {return}
             let seed=receive_comments(mut app.flow.past.job)
+            if !seed.ok && seed.error!="" && seed.error!=PAST_BAD {
+                stop_past(mut app,seed.error,seed.error!=PAST_WAIT)
+                return
+            }
             if !seed.ok || !seed.complete || !seed.matched || !history_valid(seed.rows) || past_boundary(seed.rows)==0 {
                 stop_past(mut app,"公開コメントの取得範囲を確認できないため、過去分を見送りました",false)
                 return
@@ -253,7 +270,7 @@ priv fn service_past(mut app: App) needs { Win, Callbacks, Com, std.Unsafe } {
         .Received(raw) => {
             if !raw.starts_with("{") {
                 let reason = page_error(raw)
-                stop_past(mut app, reason, true)
+                stop_past(mut app, reason, reason!=PAST_WAIT)
                 return
             }
             past_payload(mut app, .Page)
@@ -291,4 +308,17 @@ test "past status marks staged pages as unsaved until publication completes" {
     assert past_progress(p).contains("45 / 100") && past_progress(p).contains("未保存 35")
     p.phase = .Working(.Publish)
     assert past_progress(p).contains("今回保存 35") && !past_progress(p).contains("未保存")
+}
+
+// Optional diagnostics count only time spent on the player's thread.
+// No IDs, response contents, cursor values or account details are logged.
+priv fn measure_past(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
+    let stage=match app.flow.past.phase {
+        .Idle=>0u64,.Pending=>1,.PublicSeed=>2,.Working(.Base)=>3,.Delay=>4,
+        .Awaiting(_)=>5,.Received(_)=>6,.Working(.Page)=>7,.Working(.Publish)=>8
+    }
+    let begin=std.perf.now_ns()
+    service_past(mut app)
+    let us=(std.perf.now_ns()-begin)/1000
+    if us>=20 {log("event=past stage=$stage ui_us=$us")}
 }

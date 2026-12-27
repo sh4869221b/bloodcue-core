@@ -2,7 +2,7 @@ namespace player
 
 priv const PAST_STOPPED:str="この起動中の自動取得は停止中です"
 priv const PAST_REPEAT:str="この動画では今回の起動中に一度取得を試みました"
-priv const PAST_WAIT:str="直前の取得から 1 分以内のため見送りました"
+priv const PAST_WAIT:str="取得間隔またはサーバーの待機時間内のため見送りました"
 priv const PAST_EMPTY:str="空の応答または重複のみのため終了しました"
 priv const PAST_SECOND:str="同じ秒に投稿が集中し、取りこぼしの可能性があるため停止しました"
 priv const PAST_CURSOR:str="投稿時刻を安全にさかのぼれないため停止しました"
@@ -19,9 +19,13 @@ priv enum PastPhase { Idle, Pending, PublicSeed, Delay, Awaiting(str), Received(
 priv const PAGE_SIZE:u64=500
 priv const PAGE_LIMIT:u64=3
 priv const PAGE_INTERVAL:u64=60000
-priv const PAST_DURATION:u64=180000
+// Deliberate waits are outside the transport budget. Each worker still
+// has a finite deadline, independent of a user's 30–300 second interval.
+priv const PAST_JOB_MS:u64=45000
 
 priv struct PastGuard {
+    interval:u64=PAGE_INTERVAL
+    last:Option<u64>=.None
     next:u64=0
     tried:Set<str> = Set.new()
     stopped:bool=false
@@ -68,6 +72,15 @@ priv struct PastResponse {
     error:str=""
     block:bool=false
 }
+priv fn pace_past(mut guard:PastGuard,seconds:u64) -> bool {
+    if seconds<30 || seconds>300 || seconds*1000==guard.interval {return false}
+    guard.interval=seconds*1000
+    if guard.last is .Some(start) {guard.next=start+guard.interval}
+    true
+}
+priv fn wait_deadline(guard:PastGuard,now:u64) -> u64 {
+    std.num.max(guard.next,now)+PAST_JOB_MS
+}
 priv fn reserve_past(mut guard:PastGuard,id:str,now:u64,first:bool) -> str {
     if guard.stopped {return PAST_STOPPED}
     if !bloodcue.valid_id(id) {return PAST_BAD}
@@ -75,7 +88,8 @@ priv fn reserve_past(mut guard:PastGuard,id:str,now:u64,first:bool) -> str {
     if now<guard.next {return PAST_WAIT}
     if !first && !guard.tried.contains(id) {return PAST_BAD}
     let _ = guard.tried.insert_str_view(id)
-    guard.next=now+PAGE_INTERVAL
+    guard.last=.Some(now)
+    guard.next=now+guard.interval
     ""
 }
 priv fn past_boundary(rows:[bloodcue.Comment]) -> u64 {
@@ -258,4 +272,27 @@ test "history keeps the first identity, stable ties, the no-op order and the exa
     let invalid=c.clone()
     invalid.origin=""
     assert past_increment(move old,[invalid],401,1).block
+}
+
+test "three requests remain possible at five minutes and interval edits use the last page start" {
+    let g=PastGuard {}
+    assert !pace_past(mut g,29) && !pace_past(mut g,301) && g.interval==60000
+    assert pace_past(mut g,300)
+    let first=1234u64
+    for i in 0..PAGE_LIMIT {
+        let now=first+i*300000
+        if i!=0 {
+            assert wait_deadline(g,now-290000)==now+PAST_JOB_MS
+            assert reserve_past(mut g,"sm11",now-1,false)==PAST_WAIT
+        }
+        assert reserve_past(mut g,"sm11",now,i==0)==""
+        assert g.next==now+300000
+    }
+    assert g.last==.Some(first+600000)
+    assert pace_past(mut g,30) && g.next==first+630000
+    assert reserve_past(mut g,"sm12",first+629999,true)==PAST_WAIT
+    assert pace_past(mut g,215) && g.next==first+815000
+    assert reserve_past(mut g,"sm12",first+815000,true)==""
+    assert pace_past(mut g,60) && wait_deadline(g,first+900000)==first+900000+PAST_JOB_MS
+    assert reserve_past(mut g,"sm11",first+900000,true)==PAST_REPEAT
 }

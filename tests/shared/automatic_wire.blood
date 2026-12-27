@@ -39,7 +39,8 @@ priv fn automatic_wire(session:HttpSession,request:HttpsRequest,line:str) -> Vec
         return std.bytes.of_str(r#"{"meta":{"status":200},"data":{"id":"123"}}"#)
     }
     if request.host!="www.nicovideo.jp" {fail .Cancelled}
-    for id in ["sm9","sm10","sm11","sm12","sm13","sm14","sm15","sm16","sm17","sm18","sm19","sm20"] {
+    for id in ["sm9","sm10","sm11","sm12","sm13","sm14","sm15","sm16","sm17","sm18","sm19","sm20",
+        "sm21","sm22","sm23","sm24","sm25","sm26","sm27","sm28","sm29","sm30","sm31"] {
         if request.path.starts_with("/api/watch/v3_guest/$id?actionTrackId=") && line=="" {
             log("probe=guest-$id")
             return std.bytes.of_str(probe_guest_watch().replace("sm9",id).replace("guest","guest-$id").replace("105","205"))
