@@ -4,10 +4,12 @@
 
 | 開発用ツール | 入手先と照合 |
 | --- | --- |
-| Blood 0.0.23 | [公式の Linux x86-64 版](https://github.com/anomalyco/blood/releases/tag/v0.0.23) の SHA-256 `22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a` |
+| Blood 0.0.24 | [公式の Linux x86-64 版](https://github.com/anomalyco/blood/releases/tag/v0.0.24) の SHA-256 `e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94` |
 | Zig 0.14.1 | [公式の Linux x86-64 版](https://ziglang.org/download/) の SHA-256 `24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c` |
-| pkg/regex | [Blood と同じコミット](https://github.com/anomalyco/blood/tree/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/regex) の識別子と内容を `bloodcue-core/windows/package.lock` に固定 |
+| pkg/regex | [Blood と同じコミット](https://github.com/anomalyco/blood/tree/41b020de0f8213cccfbd1d538d937ca0eb4b9c1a/pkg/regex) の識別子と内容を `bloodcue-core/windows/package.lock` に固定 |
 | 開発・検査用 | Bash、GNU コマンド、Git、curl、tar、xz、Python 3.11 以降、Node.js 22 以降。HLS 検査用データの準備には FFmpeg、Windows 試験には PowerShell 7.2 以降と Python 3 が必要 |
+
+Core と各アプリのルートには外部依存がありません。Windows 用の `pkg/regex` は、[公式の移行手順](https://github.com/anomalyco/blood/releases/tag/v0.0.24) に従って `tools/stage.py` で組み立てた Local と Stream の両方で `blood pkg update` を実行し、一致した `package.lock` を `windows/package.lock` に反映しています。通常のビルドでは `blood pkg fetch` 後にこのファイルとの完全一致を確認します。
 
 ## ソースの取得
 

@@ -1,6 +1,6 @@
 # BloodCue Core とアプリの責務
 
-実装言語は [Blood 0.0.23](https://github.com/anomalyco/blood/tree/f3fc22cb0beab5bef698feaf274a7d472deb61af) です。Windows の API と COM は Blood から直接呼びます。自作の補助プロセス、C、C++、Go、pkg/ui、ページ内スクリプトは使用しません。ビルド・試験に使う Python、PowerShell、Bash、Node.js はアプリの実行に不要です。
+実装言語は [Blood 0.0.24](https://github.com/anomalyco/blood/tree/41b020de0f8213cccfbd1d538d937ca0eb4b9c1a) です。Windows の API と COM は Blood から直接呼びます。自作の補助プロセス、C、C++、Go、pkg/ui、ページ内スクリプトは使用しません。ビルド・試験に使う Python、PowerShell、Bash、Node.js はアプリの実行に不要です。
 
 ## どこを直すか
 
