@@ -265,9 +265,18 @@ priv layer GuestApi.Windows(session: HttpSession): GuestApi needs { Win } {
 priv fn fetch_guest(id: str) -> bloodcue.Batch needs { GuestApi } fails { GuestFailure } {
     if !bloodcue.valid_id(id) { fail .InvalidWatch }
     let watch = GuestApi.watch(id)?
-    let .Some(plan) = (bloodcue.guest_plan_for(watch, id) ?? .None) else { fail .InvalidWatch }
+    let .Some(plan) = (bloodcue.guest_plan_for(watch, id) ?? .None) else {
+        let code=response_status(watch) ?? 0u32
+        if code>=400 {fail .Transport(.Status(code))}
+        fail .InvalidWatch
+    }
     let reply = GuestApi.threads(plan.host, plan.body)?
-    bloodcue.response_batch(reply, id, mut plan.targets) ?? fail .InvalidThreads
+    let batch=bloodcue.response_batch(reply, id, mut plan.targets) ?? fail .InvalidThreads
+    if batch.error!="" {
+        let code=response_status(reply) ?? 0u32
+        if code>=400 {fail .Transport(.Status(code))}
+    }
+    move batch
 }
 
 priv fn guest_response(session: HttpSession, id: str) -> Result<bloodcue.Batch, GuestFailure> needs { Win } {

@@ -7,7 +7,8 @@ priv fn past_motion_trial(mut app:App,q:Launch,id:str) -> bool needs {Win,Callba
         !wait_ordinary(mut app) || app.p.t.state!=.Paused || !signed_in(app.account) {log("probe=motion-source-failed");return false}
     let before=app.account.revision
     let proof=issued_login(app.account)
-    if !attempt_seek(mut app,0) || !set_rate(mut app,200) {return false}
+    let rate:bloodcue.SpeedPercent=if id=="sm36" {100} else {200}
+    if !attempt_seek(mut app,0) || !set_rate(mut app,rate) {return false}
     app.m.config.goal=if id=="sm31" {1000u64} else {500u64}
     app.m.video_id=id.clone()
     app.m.config.past_interval_seconds=30
@@ -43,6 +44,22 @@ priv fn past_motion_trial(mut app:App,q:Launch,id:str) -> bool needs {Win,Callba
     if !test_click(mut app,MUTE) || app.m.config.muted==mute || !test_click(mut app,MUTE) ||
         app.m.config.muted!=mute || app.p.t.media<=media || app.p.v.pts<=video ||
         app.p.overlay.clock<=cues || app.p.v.uploaded<=frames || !(app.flow.past.phase is .Awaiting(_)) {log("probe=motion-control-failed");return false}
+    if id=="sm22" {
+        // A second product may start while the first request still owns
+        // its lease and has not even seen the response headers.
+        let profile=join_path(parent_dir(app.m.profile),if ACCEPT_FILES {"BloodCueStream"} else {"NiconeonBlood"})
+        if !normal_dir(profile,true) {return false}
+        let query=CommentQuery {op:.Load(.Public),video:"sm10",profile,seed_interval:30}
+        let other=send_query(query)
+        if other.thread==0 {return false}
+        defer {if other.thread!=0 {let _=collect(mut other,.Discard)}}
+        while !ready_job(other) {
+            if Win.ticks()-start>5500 || !advance_test(mut app,5) {return false}
+        }
+        let answer=std.bytes.to_str(collect(mut other,.Receive)) ?? return false
+        if answer!=PAST_WAIT || !(app.flow.past.phase is .Awaiting(_)) {return false}
+        log("probe=motion-sibling-held-before-response")
+    }
     if id!="sm27" && id!="sm28" {
         while app.flow.past.phase is .Awaiting(_) {
             if Win.ticks()-start>5500 || !advance_test(mut app,1) {return false}
@@ -67,7 +84,7 @@ priv fn past_motion_trial(mut app:App,q:Launch,id:str) -> bool needs {Win,Callba
             app.past_guard.next!=stamp+30000 || !close_child(mut app,SETTINGS) {return false}
         cancel_past(mut app,true)
     }
-    if !wait_ordinary(mut app) || app.p.t.state!=.Playing || app.p.t.speed!=200 || !no_browser(app) {return false}
+    if !wait_ordinary(mut app) || app.p.t.state!=.Playing || app.p.t.speed!=rate || !no_browser(app) {return false}
     if id!="sm32" && (app.account.revision!=before || !signed_in(app.account)) {log("probe=motion-session-failed");return false}
     let n=app.p.v.uploaded-frames
     let draws=app.p.stats.presents-shown
