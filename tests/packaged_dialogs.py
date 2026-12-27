@@ -24,6 +24,7 @@ user.FindWindowExW.restype = wt.HWND
 user.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
 user.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ct.c_int]
 user.IsWindowVisible.argtypes = [wt.HWND]
+user.InvalidateRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT), wt.BOOL]
 user.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 
 
@@ -81,7 +82,15 @@ def trial(exe, product, root, pause):
                 guide = child(proc, cls, "ショートカットキー")
                 if pause:
                     require(child(proc, cls, f"BloodCue {product}  ·  停止") == player, "Player did not pause")
-                time.sleep(1.2)
+                    # A paused player does not continuously repaint. Request
+                    # two real repaints, well past the 500 ms trace interval.
+                    for _ in range(2):
+                        time.sleep(0.60)
+                        require(owned(player, proc) and user.InvalidateRect(player, None, False),
+                                "Unable to refresh paused movie")
+                    time.sleep(0.15)
+                else:
+                    time.sleep(1.2)
                 post(proc, guide, 0x10)
                 gate = time.monotonic()
             require(proc.wait() == 0 and start and gate and events[-1]["event"] == "close", "Demo incomplete")
@@ -93,9 +102,19 @@ def trial(exe, product, root, pause):
     if pause:
         require([r["paused"] for r in edges] == ["true", "false"], "Wrong pause ownership")
         a, b = edges
-        require(int(b["elapsed_ms"])-int(a["elapsed_ms"]) >= 1000 and
-                a["media_ms"] == b["media_ms"] and a["video_ms"] == b["video_ms"] and
-                abs(int(b["comment_ms"])-int(a["comment_ms"])) <= 120 and
+        # The first pause notification precedes painting the paused movie.
+        # Its comment_ms still describes the previous presentation.
+        frozen = [r for r in events if r["event"] == "tick" and r["paused"] == "true"]
+        keys = ("media_ms", "video_ms", "audio_ms", "played", "uploaded")
+        stamp = ("elapsed_ms", *keys, "comment_ms")
+        print(f"{product} pause, repaints, resume and exit {stamp}",
+              [tuple(row[k] for k in stamp) for row in [a, *frozen, b, events[-1]]], flush=True)
+        require(int(b["elapsed_ms"])-int(a["elapsed_ms"]) >= 1000 and frozen,
+                "Insufficient pause or no paused presentation")
+        require(all(r[k] == a[k] for r in [*frozen, b] for k in keys) and
+                all(r["comment_ms"] == b["comment_ms"] for r in frozen) and
+                abs(int(b["comment_ms"])-int(b["media_ms"])) <= 120 and
+                abs(int(b["video_ms"])-int(b["media_ms"])) <= 150 and
                 int(events[-1]["media_ms"]) > int(b["media_ms"])+500, "Clocks did not freeze and resume together")
     else:
         ticks = [r for r in events if r["event"] == "tick" and

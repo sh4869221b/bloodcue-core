@@ -33,6 +33,9 @@ priv fn pause_change(mut group:DialogPause,opened:bool,generation:u64,state:bloo
 priv fn service_dialog_pause(mut app:App) needs {Win,Com,std.Unsafe} {
     if !app.m.config.pause_dialogs && app.dialog_pause==.Idle {return}
     let opened=app.m.config.pause_dialogs && pause_window(app.windows)
+    sync_dialog_pause(mut app,opened)
+}
+priv fn sync_dialog_pause(mut app:App,opened:bool) needs {Win,Com,std.Unsafe} {
     let eligible=app.m.media!="" && !app.start_pending && app.m.pending=="" &&
         !app.m.done && !app.close_after_clear && !app.p.seek_to_end
     let change=pause_change(mut app.dialog_pause,opened,app.m.generation,app.p.t.state,eligible)
