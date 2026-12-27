@@ -62,7 +62,7 @@ priv fn cache_read(profile:str,video:str,history:bool,s:Signing) -> CacheRead ne
     if !valid_cache(snap,video,history) || !authenticated(s,cache_domain(video,history),std.json.encode(snap.rows),snap.tag) {
         return result
     }
-    result.data=CommentData {rows:snap.rows.clone(),ok:true,complete:true,matched:true,saved:true}
+    result.data=CommentData {rows:move snap.rows,ok:true,complete:true,matched:true,saved:true}
     result
 }
 priv fn cancelled(stop:u64) -> bool needs {Win} {stop!=0 && Win.wait(stop,0)!=258}

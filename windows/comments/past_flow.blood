@@ -65,7 +65,7 @@ priv fn past_payload(mut app: App, action: PastAction) needs { Win, Callbacks, C
     let need=if action is .Base {p.goal} else {std.num.min(p.goal - p.cached - p.staged,bloodcue.MAX_ROWS-p.rows.len())}
     let query = PastPayload {
         action, profile: app.m.profile.clone(), video: p.id.clone(), before: p.before,
-        need, rows:p.rows.clone(), tag:p.tag.clone(),
+        need, tag:p.tag.clone(),
         archive:if action is .Page {.None} else {app.account.current.clone()}
     }
     if action is .Page {
@@ -73,7 +73,12 @@ priv fn past_payload(mut app: App, action: PastAction) needs { Win, Callbacks, C
         let .Received(page) = move phase else { stop_past(mut app, PAST_BAD, true); return }
         query.page = move page
     }
-    app.flow.past.job = submit(Callbacks.past_fn().raw(), std.json.encode(query))
+    // Encoding finishes synchronously. Keep the original rows for the
+    // publication acknowledgement, without cloning every string on the UI.
+    query.rows = std.mem.take(mut app.flow.past.rows)
+    let payload = std.json.encode(query)
+    app.flow.past.rows = move query.rows
+    app.flow.past.job = submit(Callbacks.past_fn().raw(), payload)
     if app.flow.past.job.thread == 0 {
         stop_past(mut app, "過去分を処理できません。履歴は変更していません", false)
         return
@@ -174,12 +179,12 @@ priv fn start_past_page(mut flow: CommentFlow, key: str) {
 }
 
 priv fn request_past_page(mut app: App, now: u64) needs { Win, Callbacks, Com, std.Unsafe } {
-    let .Some(proof)=app.account.current.clone() else {stop_past(mut app,PAST_LOGIN,false);return}
+    let .Some(proof)=app.account.current else {stop_past(mut app,PAST_LOGIN,false);return}
     let first = app.flow.past.page == 0
     if !first && now < app.past_guard.next { return }
     let message = reserve_past(mut app.past_guard, app.flow.past.id, now, first)
     if message != "" { stop_past(mut app, message, false); return }
-    let request=HistoryRead {video:app.flow.past.id.clone(),before:app.flow.past.before,ticket:move proof}
+    let request=HistoryRead {video:app.flow.past.id.clone(),before:app.flow.past.before,ticket:proof.clone()}
     let key=random_job_key()
     if key=="" {stop_past(mut app,PAST_NETWORK,true);return}
     app.flow.past.job=submit(Callbacks.history_fn().raw(),std.json.encode(request))

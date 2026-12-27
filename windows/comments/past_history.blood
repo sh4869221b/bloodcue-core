@@ -97,16 +97,22 @@ priv fn past_union(old:[bloodcue.Comment],seed:[bloodcue.Comment],goal:u64) -> P
         }
     }
     if count<goal && merged.rows.len()==bloodcue.MAX_ROWS {return PastResponse {error:PAST_CAPACITY}}
-    PastResponse {rows:merged.rows.clone(),next,count}
+    PastResponse {rows:move merged.rows,next,count}
 }
 priv fn past_increment(old:[bloodcue.Comment],page:[bloodcue.Comment],before:u64,need:u64) -> PastResponse {
     if need==0 || need>1200 || before==0 || !history_valid(old) ||
         (page.len()!=0 && !history_valid(page)) {return PastResponse {error:PAST_BAD,block:true}}
     let next=past_boundary(page)
     let same=page.len()>=PAGE_SIZE && next!=0
-    let seen:Set<str> = Set.new()
-    for r in old { let _ = seen.insert_str_view(r.origin) }
-    let extra:Vec<bloodcue.Comment>=[]
+    // Validate both inputs before using any identity. The same set that
+    // removes the overlap also identifies which old rows to retain.
+    let seen=Set.with_capacity<str>(old.len()+page.len())
+    let limit=std.num.min(bloodcue.MAX_ROWS,old.len()+std.num.min(need,PAGE_SIZE))
+    let rows=Vec.with_capacity<bloodcue.Comment>(limit)
+    for r in old {
+        if seen.insert_str_view(r.origin) {rows.push(r.clone())}
+    }
+    let extra=Vec.with_capacity<bloodcue.Comment>(page.len())
     for r in page {
         same=same && r.posted+1==next
         if r.posted >= before || !seen.insert_str_view(r.origin) { continue }
@@ -120,18 +126,23 @@ priv fn past_increment(old:[bloodcue.Comment],page:[bloodcue.Comment],before:u64
         else if extra.len()>PAGE_SIZE {PAST_PAGE_SIZE} else if next==before {PAST_SECOND}
         else if next==0 || next>before {PAST_CURSOR} else {""}
     if count==0 {
-        let prior = [r.clone() for r in old]
-        return PastResponse {rows:move prior,reason:reason.clone()}
+        // A no-op page must leave the original sequence untouched.
+        if rows.len()!=old.len() {rows=[r.clone() for r in old]}
+        return PastResponse {rows:move rows,reason:reason.clone()}
     }
+    if rows.len()+count>bloodcue.MAX_ROWS {return PastResponse {error:HISTORY_FULL}}
     extra.truncate(count)
-    let combined=merge_history(old,extra)
-    if !combined.ok {return PastResponse {error:combined.error.clone()}}
+    rows.append_move(move extra)
+    bloodcue.sort_rows(mut rows)
     let cursor = if reason != "" || count == need { 0u64 } else { next }
-    PastResponse { rows: move combined.rows, count, reason, next: cursor }
+    PastResponse { rows:move rows, count, reason, next:cursor }
 }
-priv fn fits_history(video:str,rows:Vec<bloodcue.Comment>) -> bool {
-    let sample=Snapshot {version:1,history:true,video:video.clone(),rows:rows.clone(),tag:std.text.repeat("0",64)}
-    std.json.encode(sample).len()<=MAX_SIDECAR
+priv fn fits_history(video:str,mut rows:Vec<bloodcue.Comment>) -> bool {
+    // Use the real snapshot encoder, retaining the original row buffer.
+    let sample=Snapshot {version:1,history:true,video:video.clone(),rows:std.mem.take(mut rows),tag:std.text.repeat("0",64)}
+    let fits=std.json.encode(sample).len()<=MAX_SIDECAR
+    rows=move sample.rows
+    fits
 }
 priv fn past_guarded(input:PastPayload,stop:u64,gate:u64) -> PastResponse needs {Win} {
     if !bloodcue.valid_id(input.video) || cancelled(stop) {return PastResponse {error:OP_CANCELLED}}
@@ -144,7 +155,7 @@ priv fn past_guarded(input:PastPayload,stop:u64,gate:u64) -> PastResponse needs 
         let data=bind_batch(mut batch,s,false)
         if !data.ok || !data.complete {return PastResponse {error:PAST_BAD,block:true}}
         let result=past_increment(input.rows,data.rows,input.before,input.need)
-        if result.error=="" && !fits_history(input.video,result.rows) {return PastResponse {error:HISTORY_FAILED}}
+        if result.error=="" && !fits_history(input.video,mut result.rows) {return PastResponse {error:HISTORY_FAILED}}
         return result
     }
     let .Some(proof)=input.archive else {return PastResponse {error:HISTORY_BAD}}
@@ -162,7 +173,7 @@ priv fn past_guarded(input:PastPayload,stop:u64,gate:u64) -> PastResponse needs 
         if !old.ok && !old.missing {return PastResponse {error:HISTORY_BAD}}
         let merged=past_union(old.rows,input.rows,input.need)
         if merged.error!="" {return merged}
-        if !fits_history(input.video,merged.rows) {return PastResponse {error:HISTORY_FAILED}}
+        if !fits_history(input.video,mut merged.rows) {return PastResponse {error:HISTORY_FAILED}}
         merged.tag=version
         return merged
     }
@@ -222,4 +233,25 @@ test "only three past actions can cross the worker boundary" {
     }
     let invalid = r#"{"action":6,"profile":"profile","video":"sm9"}"#
     assert (try std.json.decode<PastPayload>(invalid)) is .Err(_)
+}
+
+test "history keeps the first identity, stable ties, the no-op order and the exact snapshot contents" {
+    let a=bloodcue.Comment {body:"元のコメント",ms:10,posted:400,main:true,origin:std.text.repeat("a",64)}
+    let b=bloodcue.Comment {body:"同時刻の追記 1",ms:10,posted:300,main:true,origin:std.text.repeat("b",64)}
+    let c=bloodcue.Comment {body:"同時刻の追記 2",ms:10,posted:300,main:true,origin:std.text.repeat("c",64)}
+    let dup=a.clone()
+    dup.body="異なる本文"
+    let old:Vec<bloodcue.Comment>=[a.clone(),dup]
+    let page:Vec<bloodcue.Comment>=[a.clone(),b.clone(),c.clone(),b.clone()]
+    let unchanged=past_increment(old,page,200,2)
+    assert unchanged.count==0 && std.json.encode(unchanged.rows)==std.json.encode(old)
+    let added=past_increment(old,page,401,3)
+    let expected=merge_history(old,[b.clone(),c.clone()])
+    assert added.error=="" && added.count==2 && added.next==301 && expected.ok
+    assert std.json.encode(added.rows)==std.json.encode(expected.rows)
+    assert fits_history("sm9",mut added.rows)
+    assert std.json.encode(added.rows)==std.json.encode(expected.rows)
+    let invalid=c.clone()
+    invalid.origin=""
+    assert past_increment(old,[invalid],401,1).block
 }

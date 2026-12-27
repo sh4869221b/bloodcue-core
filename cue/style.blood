@@ -29,9 +29,28 @@ pub fn blank_text(text:str) -> bool {
     }
     true
 }
+// A byte bound also bounds the number of scalars. Only ASCII controls
+// and the two-byte C1 range can change or split a short single line.
+priv fn plain_caption(body: str, cap: u64) -> bool {
+    if body.len()>cap {return false}
+    for i in 0..body.len() {
+        let b=body.byte(i)
+        if b<32 || b==127 || b==0xc2 {return false}
+    }
+    true
+}
+priv const OVERLAY_LIMIT:u64=240
+
+/// Filtering only needs visibility. Avoid making and discarding a second
+/// copy for ordinary comments, but use the full formatter for line limits.
+pub fn overlay_visible(body: str) -> bool {
+    if plain_caption(body,OVERLAY_LIMIT) {return !blank_text(body)}
+    formatted(body,.Overlay)!=""
+}
 pub fn formatted(body: str, surface: CommentSurface) -> str {
     let overlay = surface is .Overlay
-    let cap=if overlay {240u64} else {4096u64}
+    let cap=if overlay {OVERLAY_LIMIT} else {4096u64}
+    if plain_caption(body,cap) {return if blank_text(body) {""} else {body.clone()}}
     let max_lines=if overlay {12u64} else {64u64}
     let text=std.text.Builder.new()
     let n=0u64
@@ -162,4 +181,19 @@ test "first explicit defaults remain authoritative and black is a valid color" {
     assert row.mode == 0 && row.size == 26 && row.rgb == 0
     assert color_value("unknown") is .None && caption_mode(3) is .None
     for value in 0..3u64 { assert mode_code(caption_mode(value).get()?) == value }
+}
+
+test "visibility agrees with formatted overlay text at controls, blanks and both limits" {
+    for body in ["","普通のコメント","　 \t","　\r\nあ","\0\r\n","\t\r\n   x","🚲 旅",
+                 "\u{007f}\u{0080}\u{009f}","\u{00a0}","\u{0084}x"] {
+        assert overlay_visible(body)==(formatted(body,.Overlay)!="")
+    }
+    for n in [239u64,240,241] {
+        let s="${std.text.repeat(" ",n)}a"
+        assert overlay_visible(s)==(n<240)
+    }
+    for n in [11u64,12,13] {
+        let s="${std.text.repeat("\r\n",n)}あ"
+        assert overlay_visible(s)==(n<12)
+    }
 }

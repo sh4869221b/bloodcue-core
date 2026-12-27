@@ -18,8 +18,8 @@ pub struct Track {
     cuts:Vec<u64>=[]
 }
 pub fn make_track(rows:[Comment]) -> Track {
-    let t=Track {}
-    let ends:Vec<u64>=[]
+    let t=Track {cues:Vec.with_capacity<Entrance>(rows.len())}
+    let ends=Vec.with_capacity<u64>(rows.len())
     for i in 0..rows.len() {
         let row=rows[i]
         let mode = caption_mode(row.mode) ?? .Scroll
