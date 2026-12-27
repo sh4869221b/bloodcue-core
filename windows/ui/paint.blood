@@ -35,9 +35,11 @@ priv struct Screen {
     active:bool=true
     dirty:bool=true
     after_placement:Option<u64>=.None
+    // A warm label hit only borrows this key. Stored keys own their text.
+    label_key:std.text.Builder=std.text.Builder.new()
     labels:Map<str,Glyph>=Map.new()
     // Non-owning references. labels owns every layout until clear_labels.
-    fitted:Map<str,Glyph>=Map.new()
+    fitted:Map<(u64,u32),Glyph>=Map.new()
     hits:Vec<Hit>=[]
     hot:u64=0
     key_hint:u64=0
@@ -59,9 +61,8 @@ priv struct Screen {
 
 priv fn paint_target(g:Graphics) -> Paint { Paint {rt:g.rt,ink:g.ink,font:g.font,dw:g.dw} }
 priv fn clear_labels(mut s:Screen) needs { Com,std.Unsafe } {
-    for key in s.labels.keys_view() {
-        if s.labels.get_view(key) is .Some(g) { release(g.layout) }
-    }
+    for g in s.labels.values_view() {release(g.layout)}
+    s.label_key=std.text.Builder.new()
     s.labels=Map.new()
     s.fitted=Map.new()
 }
@@ -129,11 +130,17 @@ priv fn glyph(p:Paint,text:str,size:f32,bold:bool) -> Glyph needs { Com,std.Unsa
     if Com.metrics(slot(layout,60),layout,mut metrics)<0 { release(layout); return Glyph {} }
     Glyph {layout,w:metrics[3],h:metrics[4]}
 }
+priv fn build_label_key(mut key:std.text.Builder,text:str,size:f32,bold:bool) {
+    key.clear()
+    key.push_u64(size.to_bits().to_u64())
+    key.push_str(if bold {"/1/"} else {"/0/"})
+    key.push_str(text)
+}
 priv fn text_glyph(mut s:Screen,text:str,size:f32,bold:bool) -> Glyph needs { Com,std.Unsafe } {
-    let key="${size.to_bits()}/$bold/$text"
-    if s.labels.get_view(key) is .Some(found) { return found.to_owned() }
+    build_label_key(mut s.label_key,text,size,bold)
+    if s.labels.lookup_bytes(s.label_key.view_of()) is .Some(found) {return found}
     let g=glyph(s.paint,text,size,bold)
-    s.labels.insert(key,g)
+    s.labels.insert(s.label_key.to_str(),g)
     g
 }
 priv fn draw_text(mut s:Screen,r:Rect,text:str,size:f32,color:u32,align:u64,bold:bool) needs { Com,std.Unsafe } {
@@ -161,7 +168,7 @@ priv fn fit_label(mut s:Screen,r:Rect,text:str,size:f32,color:u32,bold:bool) nee
         draw_glyph(s,r,original,color,0)
         return
     }
-    let key="${original.layout}/${r.w.to_bits()}"
+    let key=(original.layout,r.w.to_bits())
     if s.fitted.get_view(key) is .Some(value) {
         draw_glyph(s,r,value.to_owned(),color,0)
         return
@@ -207,7 +214,11 @@ priv fn finish_screen(mut s:Screen,g:Graphics) -> bool needs { Win,Com,std.Unsaf
 }
 
 priv fn hit(mut s:Screen,id:u64,r:Rect,hint:str,tab:bool) {
-    if r.w>0.0 && r.h>0.0 { s.hits.push(Hit { id,area:r,bounds:r,hint:hint.clone(),tab }) }
+    if r.w<=0.0 || r.h<=0.0 {return}
+    // Pointer and keyboard changes invalidate the screen before tooltip()
+    // can run. Keep every hit box, but copy only a hint it can display.
+    let saved=if id==s.hot || (tab && id==s.key_hint) {hint.clone()} else {""}
+    s.hits.push(Hit {id,area:r,bounds:r,hint:saved,tab})
 }
 priv fn area_for(s:Screen,id:u64) -> Rect {
     for h in s.hits { if h.id==id { return h.area } }
@@ -343,4 +354,41 @@ priv fn paragraph(p:Paint,text:str,w:f32,size:f32) -> Glyph needs {Com,std.Unsaf
     let metrics:[f32;9]=[0.0;9]
     if Com.metrics(slot(block,60),block,mut metrics)<0 {release(block);return Glyph {}}
     Glyph {layout:block,w:metrics[3],h:metrics[4]}
+}
+
+test "layout cache distinguishes font settings, arbitrary text and exact widths without owning a second layout" {
+    let s=Screen {}
+    let text="エピソード /1/ 注意書きは更新されました"
+    build_label_key(mut s.label_key,text,13.0,false)
+    s.labels.insert(s.label_key.to_str(),Glyph {layout:73})
+    build_label_key(mut s.label_key,text,13.0,true)
+    assert s.labels.lookup_bytes(s.label_key.view_of()) is .None
+    build_label_key(mut s.label_key,text,13.5,false)
+    assert s.labels.lookup_bytes(s.label_key.view_of()) is .None
+    build_label_key(mut s.label_key,"別の題名",13.0,false)
+    assert s.labels.lookup_bytes(s.label_key.view_of()) is .None
+    build_label_key(mut s.label_key,text,13.0,false)
+    let label=s.labels.lookup_bytes(s.label_key.view_of()).unwrap_or(Glyph {})
+    assert label.layout==73
+    let width=125.5f32
+    s.fitted.insert((label.layout,width.to_bits()),Glyph {layout:91})
+    assert s.fitted.contains((73u64,width.to_bits()))
+    assert !s.fitted.contains((73u64,(width+0.5).to_bits()))
+}
+
+test "redraw retains every hit rectangle and just the current mouse and keyboard hints" {
+    let s=Screen {hot:11,focus:12,key_hint:12}
+    let a=rect(10.0,10.0,20.0,20.0)
+    let b=rect(40.0,40.0,20.0,20.0)
+    let c=rect(70.0,70.0,20.0,20.0)
+    hit(mut s,11,a,"題名",false)
+    hit(mut s,12,b,"音量",true)
+    hit(mut s,13,c,"別のファイル",false)
+    assert s.hits.len()==3 && s.hits[0].hint=="題名" && s.hits[1].hint=="音量" && s.hits[2].hint==""
+    s.hot=locate(s,75.0,75.0)
+    s.key_hint=0
+    s.hits.clear()
+    hit(mut s,12,b,"音量",true)
+    hit(mut s,13,c,"別のファイル",false)
+    assert s.hot==13 && s.hits[1].hint=="別のファイル" && s.hits[0].hint==""
 }

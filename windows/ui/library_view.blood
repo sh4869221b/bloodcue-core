@@ -91,8 +91,9 @@ priv fn draw_columns(mut s:Screen,prefs:PanelPrefs,r:Rect) needs { Com,std.Unsaf
 // minimum panel width. The row tooltip always has seconds and exact bytes.
 priv fn entry_details(mut s:Screen,r:Rect,time:str,bytes:u64,folder:bool,color:u32) needs {Com,std.Unsafe} {
     let size=if folder {""} else {size_label(bytes)}
-    let reserved=if folder {0.0f32} else {text_glyph(mut s,size,10.5,false).w+8.0}
-    if !folder {draw_text(mut s,r,size,10.5,color,2,false)}
+    let g=if folder {Glyph {}} else {text_glyph(mut s,size,10.5,false)}
+    let reserved=if folder {0.0f32} else {g.w+8.0}
+    if !folder && r.w>=1.0 && r.h>=1.0 {draw_glyph(s,r,g,color,2)}
     let room=r.w-reserved
     if room<8.0 {return}
     let stamp=time.clone()
@@ -117,8 +118,12 @@ priv fn draw_entry(mut s:Screen,lib:Library,pos:u64,r:Rect,images:Images,playing
     if pos==lib.cursor && active {pill(s.paint,rect(5.0,r.y+6.0,3.0,r.h-12.0),1.5,if t.contrast {foreground} else {t.focus})}
     if same_id(row.id,playing) || current {circle(s.paint,r.w-12.0,cy(r),3.0,marker)}
     let modified=if row.subtitle=="" {date_modified(row.modified)} else {""}
-    let hint=if row.subtitle!="" {"${row.name}   ·   ${row.subtitle}"} else if row.dir {"${row.name}   ·   $modified"} else {"${row.name}   ·   $modified   ·   ${row.bytes} バイト"}
-    if previous!="" {hint.push("   ·   前回視聴 $previous")}
+    // Row hints cannot be reached by Tab. Format only the hovered row.
+    let hint=""
+    if s.hot==ROW_ID+pos {
+        hint=if row.subtitle!="" {"${row.name}   ·   ${row.subtitle}"} else if row.dir {"${row.name}   ·   $modified"} else {"${row.name}   ·   $modified   ·   ${row.bytes} バイト"}
+        if previous!="" {hint.push("   ·   前回視聴 $previous")}
+    }
     hit(mut s,ROW_ID+pos,r,hint,false)
     let prefs=lib.prefs
     let x=14.0f32
