@@ -112,13 +112,13 @@ priv fn decode_image(data:[u8]) -> Vec<u8> needs {Win,Com,std.Unsafe} {
     let source=if resized==0 {frame} else {resized}
     if Com.wic_convert(slot(converter,8),converter,source,WIC_PBGRA,0,0,0.0,0)<0 {return []}
     let n=w*h*4
-    let pixels=Vec.filled<u8>(n.to_u64(),0)
-    if Com.wic_pixels(slot(converter,7),converter,0,4*w,n,mut pixels)<0 {return []}
-    let result = std.bytes.Bytes.with_capacity(4 + pixels.len())
-    result.push_u16_le(w.to_u16())
-    result.push_u16_le(h.to_u16())
-    result.push_bytes(pixels)
-    std.bytes.Bytes.into_vec(move result)
+    // WIC can fill the pixel portion of the worker reply directly.
+    let end = 4 + n.to_u64()
+    let result = Vec.filled<u8>(end,0)
+    std.bytes.store_u16_le_slice(mut result,0,w.to_u16())
+    std.bytes.store_u16_le_slice(mut result,2,h.to_u16())
+    if Com.wic_pixels(slot(converter,7),converter,0,4*w,n,mut result[4..end])<0 {return []}
+    move result
 }
 
 priv fn thumbnail_size(data: [u8]) -> Option<(u64, u64)> {

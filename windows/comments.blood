@@ -5,7 +5,10 @@ namespace player
 priv enum IdHint { Missing, Found(str), Conflict }
 
 priv fn resolved_id(name: str, columns: Option<VideoFields>) -> str {
-    match filename_id(name) {
+    resolve_hint(filename_id(name), columns)
+}
+priv fn resolve_hint(hint: IdHint, columns: Option<VideoFields>) -> str {
+    match hint {
         .Conflict => ""
         .Missing => if columns is .Some(row) { row.video.clone() } else { "" }
         .Found(id) => {
@@ -27,7 +30,9 @@ test "template IDs safely match Unicode and legacy separators but refuse conflic
     assert video_id("20261201｜sm90｜星｜雲｜その2｜0-3-50.mp4")=="sm90"
 }
 priv fn filename_id(path: str) -> IdHint {
-    let lower = std.text.ascii_lower_str(basename(path).to_owned())
+    lower_id(std.text.ascii_lower_str(basename(path).to_owned()))
+}
+priv fn lower_id(lower: view str) -> IdHint {
     let b: [u8] = lower
     let found: IdHint = .Missing
     let i = 0u64

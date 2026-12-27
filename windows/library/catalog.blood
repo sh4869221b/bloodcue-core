@@ -3,7 +3,7 @@ namespace player
 priv fn video_name(s: str) -> bool {
     movie_extension(std.text.ascii_lower_str(s))
 }
-priv fn movie_extension(name:str) -> bool {
+priv fn movie_extension(name:view str) -> bool {
     for ext in [".mp4",".m4v",".mov",".mkv",".wmv",".avi",".webm"] {
         if name.ends_with(ext) { return true }
     }
@@ -75,6 +75,9 @@ priv fn column_text(fields: VideoFields, index: u64) -> view str from { fields }
 /// legacy separator inside the title must fall back to the real name.
 priv fn split_video(name: str) -> Option<VideoFields> {
     if !video_name(name) { return .None }
+    video_columns(name)
+}
+priv fn video_columns(name: str) -> Option<VideoFields> {
     let base = stem(name)
     if base.len() <= 8 || !base.is_char_boundary(8) || !valid_date(base[0..8]) { return .None }
     let tail = trim_field(base[8..base.len()])

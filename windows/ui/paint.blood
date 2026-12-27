@@ -36,7 +36,8 @@ priv struct Screen {
     dirty:bool=true
     after_placement:Option<u64>=.None
     labels:Map<str,Glyph>=Map.new()
-    fitted:Map<str,str>=Map.new()
+    // Non-owning references. labels owns every layout until clear_labels.
+    fitted:Map<str,Glyph>=Map.new()
     hits:Vec<Hit>=[]
     hot:u64=0
     key_hint:u64=0
@@ -138,6 +139,9 @@ priv fn text_glyph(mut s:Screen,text:str,size:f32,bold:bool) -> Glyph needs { Co
 priv fn draw_text(mut s:Screen,r:Rect,text:str,size:f32,color:u32,align:u64,bold:bool) needs { Com,std.Unsafe } {
     if r.w<1.0 || r.h<1.0 || text=="" { return }
     let g=text_glyph(mut s,text,size,bold)
+    draw_glyph(s,r,g,color,align)
+}
+priv fn draw_glyph(s:Screen,r:Rect,g:Glyph,color:u32,align:u64) needs { Com,std.Unsafe } {
     if g.layout==0 { return }
     let x=if align==1 {cx(r)-g.w/2.0} else if align==2 {right(r)-g.w} else {r.x}
     let y=cy(r)-g.h/2.0
@@ -151,16 +155,15 @@ priv fn label(mut s:Screen,r:Rect,text:str,size:f32,color:u32) needs { Com,std.U
     draw_text(mut s,r,text,size,color,0,false)
 }
 priv fn fit_label(mut s:Screen,r:Rect,text:str,size:f32,color:u32,bold:bool) needs { Com,std.Unsafe } {
-    if r.w<=0.0 { return }
+    if r.w<1.0 || r.h<1.0 || text=="" { return }
     let original=text_glyph(mut s,text,size,bold)
     if original.w<=r.w {
-        draw_text(mut s,r,text,size,color,0,bold)
+        draw_glyph(s,r,original,color,0)
         return
     }
     let key="${original.layout}/${r.w.to_bits()}"
     if s.fitted.get_view(key) is .Some(value) {
-        let cached=value.to_owned()
-        draw_text(mut s,r,cached,size,color,0,bold)
+        draw_glyph(s,r,value.to_owned(),color,0)
         return
     }
     let tail=episode_tail(text)
@@ -179,8 +182,9 @@ priv fn fit_label(mut s:Screen,r:Rect,text:str,size:f32,color:u32,bold:bool) nee
         if text_glyph(mut s,minimum,size,bold).w<=r.w {value=minimum}
     }
     if s.fitted.len()>=1024 {s.fitted=Map.new()}
-    s.fitted.insert(key,value.clone())
-    draw_text(mut s,r,value,size,color,0,bold)
+    let fit=text_glyph(mut s,value,size,bold)
+    s.fitted.insert(key,fit)
+    draw_glyph(s,r,fit,color,0)
 }
 
 priv fn begin_screen(mut s:Screen,g:Graphics) needs { Com,std.Unsafe } {

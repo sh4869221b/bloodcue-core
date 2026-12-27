@@ -6,6 +6,7 @@ priv enum RowTitle { Unread, Plain, Columns(VideoFields) }
 
 priv struct Entry {
     name: str
+    // Local rows keep a separate sort key only if ASCII case changed.
     folded: str = ""
     subtitle: str = ""
     title: RowTitle = .Unread
@@ -77,15 +78,21 @@ priv fn sort_order(prefs: PanelPrefs) -> SortOrder {
     SortOrder { column: sort_column(prefs.sort).unwrap_or(.Name), descending: prefs.descending }
 }
 
+priv fn sort_key(row: Entry) -> view str from { row } {
+    if row.folded == "" { row.name } else { row.folded }
+}
+
 priv fn compare_entry(a: Entry, b: Entry, order: SortOrder) -> Ordering {
     // Descending applies within each group. Directories always come first.
     if a.dir != b.dir { return if a.dir { .Less } else { .Greater } }
-    let primary = match order.column {
-        .Name => a.folded.cmp(b.folded)
+    let result = match order.column {
+        .Name => sort_key(a).cmp(sort_key(b))
         .Modified => a.modified.cmp(b.modified)
         .Size => a.bytes.cmp(b.bytes)
     }
-    let result = primary.then(a.folded.cmp(b.folded)).then(a.name.cmp(b.name))
+    // Most pairs already differ. Only ties require the filename comparison.
+    if result is .Equal && order.column != .Name { result = sort_key(a).cmp(sort_key(b)) }
+    if result is .Equal { result = a.name.cmp(b.name) }
     if order.descending { result.reverse() } else { result }
 }
 
@@ -125,8 +132,9 @@ priv fn rebuild_library(mut lib: Library, focus: str, first: str) {
     for i in 0..lib.rows.len() {
         // Do not keep invisible files in a multi-selection. The same
         // visible set drives Ctrl+A, deletion and position restoration.
-        if (lib.prefs.videos_only && !lib.rows[i].dir && !movie_extension(lib.rows[i].folded)) ||
-           (filter!="" && !lib.rows[i].folded.contains(filter)) {
+        let key = sort_key(lib.rows[i])
+        if (lib.prefs.videos_only && !lib.rows[i].dir && !movie_extension(key)) ||
+           (filter!="" && !key.contains(filter)) {
             lib.rows[i].selected=false
             continue
         }
@@ -175,11 +183,11 @@ priv fn materialize_view(mut lib:Library) {
     for pos in lib.top..end {
         let i=lib.visible[pos]
         if lib.rows[i].dir || !(lib.rows[i].title is .Unread) { continue }
-        let fields = split_video(lib.rows[i].name)
-        if video_name(lib.rows[i].name) {
-            let id = resolved_id(lib.rows[i].name, fields)
-            lib.rows[i].video = move id
-        }
+        let key = sort_key(lib.rows[i])
+        if !movie_extension(key) { lib.rows[i].title = .Plain; continue }
+        let fields = video_columns(lib.rows[i].name)
+        let id = resolve_hint(lower_id(key), fields)
+        lib.rows[i].video = move id
         lib.rows[i].title = match move fields {
             .Some(columns) => RowTitle.Columns(move columns)
             .None => RowTitle.Plain
