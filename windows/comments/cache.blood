@@ -80,7 +80,7 @@ priv fn cache_write(mut base:CacheRead,video:str,history:bool,rows:Vec<bloodcue.
 }
 priv fn append_history(mut base:CacheRead,video:str,rows:[bloodcue.Comment],s:Signing,guard:CommitGuard) -> CommentData needs {Win} {
     if !base.data.ok && !base.data.missing {return CommentData {error:HISTORY_BAD}}
-    let result=merge_history(base.data.rows,rows)
+    let result=merge_fresh_history(base.data.rows,rows)
     if !result.ok {return result}
     if !cache_write(mut base,video,true,result.rows,s,guard) {return CommentData {error:HISTORY_FAILED}}
     result.saved=true

@@ -1,0 +1,72 @@
+namespace player
+
+// One group of open BloodCue windows owns at most one pause. Only the
+// same playing media can give it back. Focus and activation are unrelated.
+@derive(Copy,Eq)
+priv enum DialogPause { Idle, Owned(u64), Held, Manual(u64) }
+
+@derive(Copy,Eq)
+priv enum PauseChange { None, Pause, Resume }
+
+priv fn pause_window(windows:[Dialog]) -> bool {
+    for d in windows {
+        if !d.close && !(d.visibility is .Parked(_)) {return true}
+    }
+    false
+}
+priv fn pause_change(mut group:DialogPause,opened:bool,generation:u64,state:bloodcue.PlayState,
+    eligible:bool) -> PauseChange
+{
+    if !opened {
+        let resume=eligible && group==.Owned(generation) && state==.Paused
+        group=.Idle
+        return if resume {.Resume} else {.None}
+    }
+    if group==.Manual(generation) && eligible {return .None}
+    if group==.Idle && eligible && state==.Playing {
+        group=.Owned(generation)
+    } else if !eligible || state==.Ended || group!=.Owned(generation) {
+        group=.Held
+    }
+    if state==.Playing {.Pause} else {.None}
+}
+priv fn service_dialog_pause(mut app:App) needs {Win,Com,std.Unsafe} {
+    if !app.m.config.pause_dialogs && app.dialog_pause==.Idle {return}
+    let opened=app.m.config.pause_dialogs && pause_window(app.windows)
+    sync_dialog_pause(mut app,opened)
+}
+priv fn sync_dialog_pause(mut app:App,opened:bool) needs {Win,Com,std.Unsafe} {
+    let eligible=app.m.media!="" && !app.start_pending && app.m.pending=="" &&
+        !app.m.done && !app.close_after_clear && !app.p.seek_to_end
+    let change=pause_change(mut app.dialog_pause,opened,app.m.generation,app.p.t.state,eligible)
+    if change==.None || app.m.media=="" {return}
+    // An unstarted clock has no anchor to advance and no voice to stop.
+    if app.start_pending {
+        app.p.t.state=.Paused
+        app.p.dirty=true
+    } else {pause(mut app.p,change==.Pause)}
+    app.s.dirty=true
+}
+
+test "only a playing movie paused by the first child can resume on the last close" {
+    let group=DialogPause.Idle
+    assert pause_change(mut group,true,4,.Playing,true)==.Pause
+    assert pause_change(mut group,true,4,.Paused,true)==.None && group==.Owned(4)
+    assert pause_change(mut group,false,4,.Paused,true)==.Resume && group==.Idle
+    assert pause_change(mut group,true,4,.Paused,true)==.None
+    assert pause_change(mut group,false,4,.Paused,true)==.None
+    assert pause_change(mut group,true,4,.Playing,true)==.Pause
+    assert pause_change(mut group,true,5,.Playing,false)==.Pause && group==.Held
+    assert pause_change(mut group,false,5,.Paused,true)==.None
+    group=.Manual(6)
+    assert pause_change(mut group,true,6,.Playing,true)==.None
+    assert pause_change(mut group,false,6,.Paused,true)==.None
+    group=.Owned(6)
+    assert pause_change(mut group,false,7,.Paused,true)==.None
+    group=.Owned(7)
+    assert pause_change(mut group,false,7,.Ended,true)==.None
+    group=.Owned(7)
+    assert pause_change(mut group,false,7,.Paused,false)==.None
+    assert !pause_window([Dialog {visibility:.Parked(false)},Dialog {close:true}])
+    assert pause_window([Dialog {visibility:.Reopened(false)}])
+}

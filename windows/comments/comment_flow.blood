@@ -60,6 +60,15 @@ priv fn apply_filters(mut app:App) {
     app.m.rows.clear()
     app.rules.hidden_posters=0
     app.rules.hidden_text=0
+    app.rules.hidden_shared=0
+    // isDisabled applies to the whole video, including older merged rows
+    // saved before the watch policy was recorded.
+    let level=app.m.config.shared_ng
+    if level!=0 {
+        for row in app.m.all {
+            if row.score_disabled is .Some(true) {level=0;break}
+        }
+    }
     for r in app.m.all {
         if !app.m.demo {
             match exclusion(app.rules, r) {
@@ -67,6 +76,7 @@ priv fn apply_filters(mut app:App) {
                 .HiddenPoster => { app.rules.hidden_posters += 1; continue }
                 .Shown => {}
             }
+            if bloodcue.shared_ng_hidden(r,level) {app.rules.hidden_shared+=1;continue}
         }
         if r.invisible || !bloodcue.overlay_visible(r.body) {continue}
         app.m.rows.push(r.clone())
@@ -114,6 +124,7 @@ priv fn refresh_badge(mut app:App) {
         let count=app.m.all.len()
         let amount=if n==count {"$n 件"} else {"$n / $count 件"}
         tag="$tag  $amount"
+        if app.rules.hidden_shared!=0 {counts="$counts   ·   共有NG ${app.rules.hidden_shared} 件"}
         if app.rules.hidden_text!=0 {counts="$counts   ·   本文で非表示 ${app.rules.hidden_text} 件"}
         if app.rules.hidden_posters!=0 {counts="$counts   ·   NG非表示 ${app.rules.hidden_posters} 件"}
     }
@@ -345,7 +356,8 @@ priv fn service_comments(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
         // A completed old reply, including a 401, has no authority over
         // the account currently being verified.
         if checking && (app.flow.request_login is .Some(_) || app.flow.following is .Some(_)) {return}
-        let result = receive_comments(mut app.flow.job)
+        let data=collect(mut app.flow.job,.Receive)
+        let result=std.json.decode_bytes<CommentData>(data) ?? CommentData {error:"コメントを処理できませんでした"}
         if app.flow.op.take() is .Some(op) {
             if op==.Session && app.flow.request_login is .Some(_) && result.expired {
                 expired_login(mut app)
@@ -354,6 +366,11 @@ priv fn service_comments(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
             }
             let redisplay=op==.RefreshHistory && result.ok && app.flow.display_login is .Some(_)
             resolved_lookup(mut app, op, move result)
+            // Retain only an accepted signed result for its final, private
+            // view. An obsolete request has no authority to seed a merge.
+            if op==.Session && app.flow.past.phase is .Pending && app.flow.source==.Loaded(.Session) {
+                app.flow.past.signed=std.bytes.to_str(data) ?? ""
+            }
             if redisplay {app.flow.op=.Some(.ShowHistory)}
         }
         app.flow.request_login=.None
@@ -494,4 +511,26 @@ test "unread comments are distinct from a valid empty source and the video filte
     assert source_heading("",f,true)=="コメント"
     f.source = .Loaded(.Cache)
     assert source_heading("保存分",f,true)=="保存分"
+}
+
+test "shared NG is independent from personal rules and never changes the source rows" {
+    let app=App {}
+    app.m.all=[bloodcue.Comment {ms:100,body:"unrated"},
+        bloodcue.Comment {ms:200,body:"show",score:.Some(-1000)},
+        bloodcue.Comment {ms:300,body:"hidden text",score:.Some(-8000)},
+        bloodcue.Comment {ms:400,body:"blocked",poster:"person",score:.Some(-10000)}]
+    app.rules.compiled.push(compile_rule("hidden")?)
+    let _=app.rules.blocked.insert("person")
+    let raw=std.json.encode(app.m.all)
+    for level in [0u64,1,2,3,0] {
+        app.m.config.shared_ng=level
+        apply_filters(mut app)
+        let shared=if level==3 {1u64} else {0u64}
+        assert app.rules.hidden_shared==shared && app.rules.hidden_posters==1 && app.rules.hidden_text==1
+        assert app.m.rows.len()==2-shared && app.m.rows[0].body=="unrated" && std.json.encode(app.m.all)==raw
+    }
+    app.m.config.shared_ng=3
+    app.m.all[0].score_disabled=.Some(true)
+    apply_filters(mut app)
+    assert app.m.rows.len()==2 && app.rules.hidden_shared==0 && app.rules.hidden_posters==1 && app.rules.hidden_text==1
 }

@@ -31,6 +31,7 @@ priv enum HttpFailure {
     Deadline
     Native { step: HttpStep, code: u32 }
     Status(u32)
+    Retry {code:u32,delay:u64}
     Partial
     TooLarge
     Truncated
@@ -67,7 +68,7 @@ priv fn report_http(error: HttpFailure) needs { Win } {
             }
             log("http=$label code=$code")
         }
-        .Status(code) => log("http=status code=$code")
+        .Status(code) | .Retry {code,..} => log("http=status code=$code")
         .Partial => log("http=partial")
         .Cancelled | .Deadline | .TooLarge | .Truncated | .Empty | .InvalidUtf8 | .SessionUnavailable => {}
     }
@@ -131,7 +132,9 @@ priv fn response_length(req: u64, limit: u64) -> Option<u64> needs { Win } fails
     let field: [u32;1] = [0]
     let size: [u32;1] = [4]
     if Win.headers(req, 0x20000013, 0, mut field, mut size, 0) == 0 { fail native_http_failure(.Headers) }
-    check_status(field[0])?
+    let code=field[0]
+    if code==429 || (code>=500 && code<600) {fail retry_failure(req,code)}
+    check_status(code)?
     size[0] = 4
     if Win.headers(req, 53, 0, mut field, mut size, 0) != 0 { fail .Partial }
     absent_header(.ContentRange, Win.last_error())?
@@ -262,9 +265,18 @@ priv layer GuestApi.Windows(session: HttpSession): GuestApi needs { Win } {
 priv fn fetch_guest(id: str) -> bloodcue.Batch needs { GuestApi } fails { GuestFailure } {
     if !bloodcue.valid_id(id) { fail .InvalidWatch }
     let watch = GuestApi.watch(id)?
-    let .Some(plan) = (bloodcue.guest_plan_for(watch, id) ?? .None) else { fail .InvalidWatch }
+    let .Some(plan) = (bloodcue.guest_plan_for(watch, id) ?? .None) else {
+        let code=response_status(watch) ?? 0u32
+        if code>=400 {fail .Transport(.Status(code))}
+        fail .InvalidWatch
+    }
     let reply = GuestApi.threads(plan.host, plan.body)?
-    bloodcue.response_batch(reply, id, mut plan.targets) ?? fail .InvalidThreads
+    let batch=bloodcue.response_batch(reply, id, mut plan.targets) ?? fail .InvalidThreads
+    if batch.error!="" {
+        let code=response_status(reply) ?? 0u32
+        if code>=400 {fail .Transport(.Status(code))}
+    }
+    move batch
 }
 
 priv fn guest_response(session: HttpSession, id: str) -> Result<bloodcue.Batch, GuestFailure> needs { Win } {

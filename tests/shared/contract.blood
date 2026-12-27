@@ -96,7 +96,7 @@ priv fn contract_comments(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsa
     for number in 1..48u64 {long.push("\n$number 行目のテスト・スクロールと文字の折り返しを確認します。")}
     long.push("\n本文の末尾")
     app.m.all=[bloodcue.Comment {ms:1250,body:move long,poster:one.clone()},
-        bloodcue.Comment {ms:3500,body:"B",poster:two.clone()},bloodcue.Comment {ms:4000,body:"C",invisible:true}]
+        bloodcue.Comment {ms:3500,body:"B",poster:two.clone(),score:.Some(-4800)},bloodcue.Comment {ms:4000,body:"C",invisible:true}]
     apply_filters(mut app)
     if !attempt_seek(mut app,40000000) || !advance_test(mut app,150) {return false}
     if app.m.rows.len()!=2 || app.p.overlay.track.cues.len()!=2 || app.m.heat.counts[1]!=1 || app.m.heat.counts[3]!=1 {return false}
@@ -105,6 +105,16 @@ priv fn contract_comments(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsa
     if i>=app.windows.len() || app.windows[i].count!=2 || !in_window(app.windows[i].s,LIST_ID) {return false}
     let h=app.windows[i].s.hwnd
     let at=app.p.t.media
+    if !child_shortcut(mut app,188,SETTINGS) || !child_click(mut app,SETTINGS,TAB_ID+2) {return false}
+    for level in [1u64,2,3,0] {
+        if !child_click(mut app,SETTINGS,SHARED_NG+level) || app.m.config.shared_ng!=level {return false}
+        let shown=if level>=2 {1u64} else {2u64}
+        if app.m.all.len()!=3 || app.m.rows.len()!=shown || app.windows[i].count!=shown ||
+            app.p.overlay.track.cues.len()!=shown || app.m.heat.counts[1]!=1 || app.m.heat.counts[3]!=shown-1 ||
+            app.rules.hidden_shared!=2-shown || app.p.t.media!=at || lookup_busy(app.flow) {return false}
+    }
+    if !close_child(mut app,SETTINGS) {return false}
+    log("contract=shared-ng-list-density-overlay")
     if !test_key(mut app,h,36) || !test_key(mut app,h,82) || !app.windows[i].reading.expanded ||
         app.windows[i].scroll_max==0 || !test_key(mut app,h,35) ||
         app.windows[i].s.scroll!=app.windows[i].scroll_max || !test_showpoint(mut app,"comment-end") {return false}
@@ -131,7 +141,7 @@ priv fn contract_comments(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsa
     log("contract=scoped-ng-context-list-density-overlay")
     true
 }
-priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
+priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
     if !q.demo || !q.explicit || basename(q.media)!="sync.mp4" {return 31u8}
     if !probe_pcm_storage() {return 45u8}
     let defaults=Settings {offline:true}
@@ -144,6 +154,10 @@ priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     if !contract_live(mut app) {return 42u8}
     if app.p.audio_ok && app.p.t.source==.Voice && app.p.a.voice!=0 {log("contract=voice-active")}
     else {log("contract=voice-unavailable")}
+    if !probe_audio_clock(mut app,q.media) {log("probe=pcm-attach-failed");return 49u8}
+    if !contract_moving_windows(mut app) {return 46u8}
+    if !contract_dialog_pause(mut app) {return 47u8}
+    if !contract_dialog_switch(mut app,q) {return 48u8}
     if !contract_transport(mut app) {return 35u8}
     if !contract_windows(mut app) {return 40u8}
     if !contract_audio_failure(mut app) {return 36u8}

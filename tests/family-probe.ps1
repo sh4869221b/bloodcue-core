@@ -16,6 +16,7 @@ $dist = Join-Path $root 'dist'
 $trial = Join-Path ([IO.Path]::GetTempPath()) ('BloodCue-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($trial)
 Copy-Item -LiteralPath (Join-Path $root 'bloodcue-core/testdata/sync.mp4') -Destination $trial
+Copy-Item -LiteralPath (Join-Path $trial 'sync.mp4') -Destination (Join-Path $trial 'replacement.mp4')
 
 function Invoke-ContractTrial {
     param([string]$Exe, [string]$Name, [string]$Step, [string]$Identity, [string[]]$Markers)
@@ -43,6 +44,23 @@ function Invoke-ContractTrial {
         $trace = $out.GetAwaiter().GetResult()
         $lines = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^(?:contract|probe)=[A-Za-z0-9_-]+$' })
         foreach ($line in $lines) { Write-Host "$Name $line" }
+        if ($Step -ceq 'contract') {
+            $drags = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^event=dialog_drag ' })
+            foreach ($line in $drags) { Write-Host "$Name $line" }
+            if ($env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $p.ExitCode -eq 0) {
+                if ($drags.Count -ne 4) { throw "$Name did not enter all four system move/size loops" }
+                foreach ($line in $drags) {
+                    if ($line -cnotmatch '^event=dialog_drag frames=(\d+) presents=(\d+) from_ms=(\d+) to_ms=(\d+) from_pts=(\d+) to_pts=(\d+) from_cue=(\d+) to_cue=(\d+)$' -or
+                        [int]$Matches[1] -lt 6 -or [int]$Matches[2] -lt 6 -or
+                        [int]$Matches[4] - [int]$Matches[3] -lt 300 -or [int]$Matches[6] - [int]$Matches[5] -lt 300 -or
+                        [int]$Matches[8] - [int]$Matches[7] -lt 300 -or
+                        [Math]::Abs([int]$Matches[4] - [int]$Matches[6]) -gt 150 -or
+                        [Math]::Abs([int]$Matches[4] - [int]$Matches[8]) -gt 120) {
+                        throw "$Name lost frames, cue sync or presentation during a drag"
+                    }
+                }
+            }
+        }
         if ($p.ExitCode -ne 0) { throw "$Name $Step failed, exit $($p.ExitCode)" }
         foreach ($marker in $Markers) {
             if ($lines -cnotcontains $marker) { throw "$Name $Step missing $marker" }
@@ -67,6 +85,9 @@ $contract = @(
     'probe=pcm-ring-reuse-ok',
     'contract=live-region-notification-and-release', 'contract=transport-focus-rate-volume-fullscreen',
     'contract=overview-fullscreen-restore-no-browser',
+    'contract=windows-video-pixels-clock-overlay','contract=last-window-resumes-video-audio-cues',
+    'contract=manual-pause-and-external-focus','contract=shared-ng-list-density-overlay',
+    'contract=dialog-switch-and-stop-no-resume',
     'contract=audio-rollback','contract=follow-manual-current-resume-seek',
     'contract=read-long-body-return-no-seek','contract=scoped-ng-context-list-density-overlay',
     'contract=pin-lookup-undo-history-privacy','contract=clipped-preferences-and-volume-edit','contract=passed'
@@ -91,7 +112,7 @@ function Test-Product([string]$label, [string]$sha) {
         if ($step -eq 'comments') { $required += @('probe=signed-comments-no-cache','probe=thread-rejection-kept-login','probe=watch-unauthorized-cleared-signed-comments','probe=timeline-guest-fetch-without-overlay') }
         if ($step -eq 'interactive') { $required += @('probe=visible-only-login-cancel-timeout-callback-offline','probe=unavailable-webview-native-playback-and-list') }
         if ($step -eq 'seed') { $required += @('probe=window-layout-saved','probe=remembered-sound-saved') }
-        if ($step -eq 'verify') { $required += @('probe=account-retained-after-transient-errors','probe=rejected-switch-retained-verified-session','probe=window-layout-restored','probe=remembered-sound-and-fixed-default') }
+        if ($step -eq 'verify') { $required += @('probe=account-retained-after-transient-errors','probe=rejected-switch-retained-verified-session','probe=window-layout-restored','probe=remembered-sound-and-fixed-default','probe=interval-shared-ng-dialog-pause-restored') }
         if ($label -eq 'Stream' -and $step -eq 'verify') { $required += 'probe=signed-search-lists-watch-native-grant' }
         Invoke-ContractTrial $exe $label $step $shared $required
     }

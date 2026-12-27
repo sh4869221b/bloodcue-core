@@ -20,6 +20,7 @@ priv fn attempt_seek(mut app:App,requested:u64) -> bool needs {Win,Com,std.Unsaf
     }
     let ready=prime_seek(mut app.p,mut app.g,target)
     if !ready {
+        if app.dialog_pause!=.Idle {app.dialog_pause=.Held}
         app.p.t.state = .Paused
         app.p.t.source = .Wall
         after_play(mut app,false)
@@ -96,6 +97,9 @@ priv fn control_playback(mut app: App, command: PlaybackCommand) needs { Win, Co
     match command {
         .Toggle => {
             if app.m.media == "" { return }
+            // An explicit Play/Pause takes precedence for this group of
+            // windows. Closing it must not undo the user's last choice.
+            if app.dialog_pause!=.Idle {app.dialog_pause=.Manual(app.m.generation)}
             match app.p.t.state {
                 .Ended => user_seek(mut app, 0)
                 .Paused => pause(mut app.p, false)

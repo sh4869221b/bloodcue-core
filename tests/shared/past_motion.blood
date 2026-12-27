@@ -1,0 +1,147 @@
+namespace player
+
+// One fresh profile per wire outcome. Each starts the real player,
+// verifies a synthetic session and uses its normal native comment route.
+priv fn past_motion_trial(mut app:App,q:Launch,id:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !session_step(mut app,"seed") || !automatic_source_probe(mut app,q) ||
+        !wait_ordinary(mut app) || app.p.t.state!=.Paused || !signed_in(app.account) {log("probe=motion-source-failed");return false}
+    let before=app.account.revision
+    let proof=issued_login(app.account)
+    let rate:bloodcue.SpeedPercent=if id=="sm36" {100} else {200}
+    if !probe_audio_clock(mut app,q.media) {log("probe=motion-attach-failed");return false}
+    if !attempt_seek(mut app,0) || !set_rate(mut app,rate) {return false}
+    app.m.config.goal=if id=="sm31" {1000u64} else {500u64}
+    app.m.video_id=id.clone()
+    app.m.config.past_interval_seconds=30
+    pause(mut app.p,false)
+    let voice=app.p.t.source==.Voice
+    let epochs=app.p.a.epochs
+    let underruns=app.p.a.underruns
+    app.p.stats.peak_us=0
+    app.p.stats.peak_lag=0
+    let start=Win.ticks()
+    if id=="sm32" {app.m.watch_id=id.clone()}
+    begin_comments(mut app)
+    if id=="sm32" {
+        // A just-issued plan supplies the ordinary view. The later,
+        // authenticated past watch alone will receive 401.
+        let raw=PROBE_WATCH.replace("sm9",id).replace("mock","signed-$id")
+        app.flow.playback=playback_comments(raw,id,proof,Win.ticks())
+    }
+    while !(app.flow.past.phase is .Awaiting(_)) {
+        if Win.ticks()-start>=5500 || !advance_test(mut app,5) {log("probe=motion-await-timeout");return false}
+    }
+    let setup=app.p.stats.peak_us
+    app.p.stats.peak_us=0
+    let live=if id=="sm21" || id=="sm31" || id=="sm36" {1000u64} else {1u64}
+    let frames=app.p.v.uploaded
+    let shown=app.p.stats.presents
+    let video=app.p.v.pts
+    let media=app.p.t.media
+    let played=app.p.a.played
+    let cues=app.p.overlay.clock
+    if app.m.all.len()!=live || app.flow.display_login!=proof {log("probe=motion-live-failed");return false}
+    let mute=app.m.config.muted
+    if !test_click(mut app,MUTE) || app.m.config.muted==mute || !test_click(mut app,MUTE) ||
+        app.m.config.muted!=mute || app.p.t.media<=media || app.p.v.pts<=video ||
+        app.p.overlay.clock<=cues || app.p.v.uploaded<=frames || !(app.flow.past.phase is .Awaiting(_)) {log("probe=motion-control-failed");return false}
+    if id=="sm22" {
+        // A second product may start while the first request still owns
+        // its lease and has not even seen the response headers.
+        let profile=join_path(parent_dir(app.m.profile),if ACCEPT_FILES {"BloodCueStream"} else {"NiconeonBlood"})
+        if !normal_dir(profile,true) {return false}
+        let query=CommentQuery {op:.Load(.Public),video:"sm10",profile,seed_interval:30}
+        let other=send_query(query)
+        if other.thread==0 {return false}
+        defer {if other.thread!=0 {let _=collect(mut other,.Discard)}}
+        while !ready_job(other) {
+            if Win.ticks()-start>5500 || !advance_test(mut app,5) {return false}
+        }
+        let answer=std.bytes.to_str(collect(mut other,.Receive)) ?? return false
+        if answer!=PAST_WAIT || !(app.flow.past.phase is .Awaiting(_)) {return false}
+        log("probe=motion-sibling-held-before-response")
+    }
+    if id!="sm27" && id!="sm28" {
+        while app.flow.past.phase is .Awaiting(_) {
+            if Win.ticks()-start>5500 || !advance_test(mut app,1) {return false}
+        }
+    }
+    let pending=app.p.stats.peak_us
+    app.p.stats.peak_us=0
+    if id=="sm27" {
+        if !child_shortcut(mut app,76,COMMENT_LIST) || !child_click(mut app,COMMENT_LIST,CANCEL_PAST) ||
+            past_busy(app.flow) || !close_child(mut app,COMMENT_LIST) {return false}
+    } else if id=="sm28" {
+        load_by_id(mut app,"sm10")
+    } else if id=="sm31" {
+        while !(app.flow.past.phase is .Delay) {
+            if !past_busy(app.flow) || Win.ticks()-start>5500 || !advance_test(mut app,10) {return false}
+        }
+        let .Some(stamp)=app.past_guard.last else {return false}
+        if app.flow.past.staged!=500 || !child_shortcut(mut app,188,SETTINGS) ||
+            !child_click(mut app,SETTINGS,TAB_ID+3) || !child_click(mut app,SETTINGS,INTERVAL_ID+3) ||
+            app.past_guard.next!=stamp+300000 || app.flow.past.until<=app.past_guard.next ||
+            !app.flow.past_summary.contains("300 秒") || !child_click(mut app,SETTINGS,INTERVAL_ID) ||
+            app.past_guard.next!=stamp+30000 || !close_child(mut app,SETTINGS) {return false}
+        cancel_past(mut app,true)
+    }
+    if !wait_ordinary(mut app) || app.p.t.state!=.Playing || app.p.t.speed!=rate || !no_browser(app) {return false}
+    if id!="sm32" && (app.account.revision!=before || !signed_in(app.account)) {log("probe=motion-session-failed");return false}
+    let n=app.p.v.uploaded-frames
+    let draws=app.p.stats.presents-shown
+    let delta=(app.p.t.media-media)/10000
+    let v=(app.p.v.pts-video)/10000
+    let c=app.p.overlay.clock-cues
+    let finish=app.p.stats.peak_us
+    let gap=std.num.max(setup,std.num.max(pending,finish))
+    log("probe=motion-$id-setup-us-$setup-pending-us-$pending-finish-us-$finish")
+    let lag=app.p.stats.peak_lag
+    log("probe=motion-$id-frames-$n-present-$draws-clock-$delta-video-$v-cues-$c-gap-us-$gap-lag-ms-$lag")
+    if !probe_pcm_progress(app.p) {log("probe=motion-audio-failed");return false}
+    if n<4 || draws<4 || delta<300 || v+150<delta || c+120<delta || lag>200 {return false}
+    if voice && (app.p.t.source!=.Voice || !app.p.a.running || app.p.a.played<=played ||
+        app.p.a.epochs!=epochs || app.p.a.underruns!=underruns || app.p.t.media!=audio_time(app.p.a)) {return false}
+    if id=="sm21" || id=="sm36" {
+        if app.m.all.len()!=1500 || app.m.rows.len()!=1500 || app.p.overlay.track.cues.len()!=1500 ||
+            app.flow.source!=.Loaded(.Session) || app.flow.display_login!=proof || app.flow.seed {return false}
+        return scored_history(mut app,id=="sm36")
+    }
+    if id=="sm32" {
+        return !signed_in(app.account) && app.account.revision!=before && app.m.login_status==WEB_EXPIRED &&
+            app.past_guard.stopped && app.flow.display_login is .None && ordinary_row(app,.Public,"guest-sm32")
+    }
+    if id=="sm28" {return ordinary_row(app,.Session,"signed-sm10") && comments_limited(app.m.profile)}
+    if app.m.all.len()!=live || app.flow.source!=.Loaded(.Session) || app.flow.display_login!=proof {return false}
+    if id=="sm27" || id=="sm31" {return app.flow.past_summary.contains("中止") && !app.past_guard.stopped}
+    let expected=match id {
+        "sm22" | "sm23" | "sm29" | "sm34" | "sm35"=>PAST_LIMIT,"sm24" | "sm33"=>PAST_SERVICE,
+        "sm25" | "sm26"=>PAST_REFUSED,_=>PAST_NETWORK
+    }
+    if !app.past_guard.stopped || app.flow.past_summary!=expected {log("probe=motion-reason-failed");return false}
+    let sibling=join_path(parent_dir(app.m.profile),if ACCEPT_FILES {"BloodCueStream"} else {"NiconeonBlood"})
+    if !normal_dir(sibling,true) || past_time_path(sibling)!=past_time_path(app.m.profile) {return false}
+    if expected==PAST_LIMIT || id=="sm24" {
+        if !comments_limited(sibling) {return false}
+        let check=CommentQuery {op:.Load(.Public),video:"sm10",profile:sibling}
+        let job=send_query(check)
+        if job.thread==0 || Win.wait(job.thread,5000)!=0 || receive_comments(mut job).error!=PAST_WAIT {return false}
+    }
+    true
+}
+
+priv fn scored_history(mut app:App,disabled:bool) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let expected=if disabled {1500u64} else {1440u64}
+    if !child_shortcut(mut app,188,SETTINGS) || !child_click(mut app,SETTINGS,TAB_ID+2) ||
+        !child_click(mut app,SETTINGS,SHARED_NG+2) || app.m.rows.len()!=expected ||
+        app.p.overlay.track.cues.len()!=expected || !close_child(mut app,SETTINGS) {return false}
+    if !probe_select_source(mut app,HISTORY_SHOW) || !wait_ordinary(mut app) ||
+        !history_view(app.flow) || app.flow.display_login!=issued_login(app.account) ||
+        app.m.all.len()!=1500 || app.m.rows.len()!=expected || app.p.overlay.track.cues.len()!=expected {return false}
+    let scored=0u64
+    for r in app.m.all {
+        if r.score is .Some(-4800) {scored+=1}
+        if r.score is .None || (r.score_disabled is .Some(true))!=disabled {return false}
+    }
+    log("probe=motion-scored-$scored")
+    scored==60 && !lookup_busy(app.flow)
+}

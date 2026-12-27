@@ -23,6 +23,7 @@ priv struct CommentQuery {
     ticket:Option<ProtectedLogin>=.None
     playback:Option<PlaybackComments>=.None
     from_archive:bool=false
+    seed_interval:u64=0
     rows: Vec<bloodcue.Comment> = []
 }
 
@@ -68,6 +69,13 @@ priv fn query_comments_guarded(q: CommentQuery, stop: u64, gate: u64) -> Comment
     defer { close_signer(mut s) }
     if !(q.op is .Load(.Sidecar) | .Load(.Manual)) && !bloodcue.valid_id(q.video) {
         return CommentData { error: "動画IDを指定してください" }
+    }
+    if q.seed_interval!=0 {
+        if !(q.op is .Load(.Public)) || q.playback is .Some(_) {return CommentData {error:PAST_BAD}}
+        return past_seed(q,s,stop)
+    }
+    if q.op is .Load(.Session) | .Load(.Public) | .Load(.RefreshHistory) {
+        if comments_limited(q.profile) {return CommentData {error:PAST_WAIT}}
     }
     if q.playback is .Some(p) {
         if p.video!=q.video || !(q.op is .Load(.Session) | .Load(.Public)) ||
@@ -120,7 +128,11 @@ pub fn worker(p:u64) -> u32 {
         let q = std.json.decode_bytes<CommentQuery>(input_copy(p)) ?? return 1u32
         if cancelled(stop) { return 1u32 }
         let result=query_comments_guarded(q,stop,p+COMMIT_LOCK)
-        if !cancelled(stop) {publish_result(p,std.json.encode(result))}
+        if !cancelled(stop) {
+            if q.seed_interval!=0 && q.op==.Load(.Public) {
+                publish_result(p,seed_payload(q,move result))
+            } else {publish_result(p,std.json.encode(result))}
+        }
         0u32
     }}
 }

@@ -1,0 +1,111 @@
+namespace player
+
+priv const RATE_FALLBACK_MS:u64=900000
+priv const SERVICE_FALLBACK_MS:u64=300000
+
+// WinHTTP returns the raw field as UTF-16 and a byte count excluding NUL.
+// Reject non-ASCII, truncation and embedded controls. Never log headers.
+priv fn retry_header(req:u64,field:u32) -> str needs {Win} {
+    let buf:[u32;64]=[0;64]
+    let size:[u32;1]=[256]
+    if Win.headers(req,field,0,mut buf,mut size,0)==0 || size[0]%2!=0 || size[0]>=256 {return ""}
+    let text:Vec<u8>=[]
+    for i in 0..size[0].to_u64()/2 {
+        let v=(buf[i/2]>>((i%2)*16).to_u32())&65535
+        if (v<32 && v!=9) || v>126 {return ""}
+        text.push(v.to_u8())
+    }
+    std.bytes.to_str(text) ?? ""
+}
+
+priv fn date_number(text:str,length:u64) -> Option<u64> {
+    if text.len()!=length || !bloodcue.digits(text) {return .None}
+    .Some(std.text.parse_u64(text) ?? return .None)
+}
+
+// HTTP-date accepts IMF-fixdate, the obsolete RFC 850 spelling and
+// asctime. Date validation and the Gregorian calendar belong to std.time.
+priv fn http_date(raw:str,now_ms:u64) -> Option<u64> {
+    if raw.len()<24 || raw.len()>33 {return .None}
+    let parts=raw.split(" ")
+    let weekday=""
+    let month=""
+    let year=0u64
+    let day=0u64
+    let clock=""
+    let long_name=false
+    if parts.len()==6 && parts[5]=="GMT" {
+        if !parts[0].ends_with(",") {return .None}
+        weekday=parts[0][0..parts[0].len()-1].clone()
+        day=date_number(parts[1],2)?
+        month=parts[2].clone()
+        year=date_number(parts[3],4)?
+        clock=parts[4].clone()
+    } else if parts.len()==4 && parts[3]=="GMT" && parts[0].ends_with(",") {
+        weekday=parts[0][0..parts[0].len()-1].clone()
+        long_name=true
+        let fields=parts[1].split("-")
+        if fields.len()!=3 || now_ms>253402300799999 {return .None}
+        day=date_number(fields[0],2)?
+        month=fields[1].clone()
+        let today=std.time.civil_from_days((now_ms/86400000).to_i64()).year.to_u64()
+        year=today/100*100+date_number(fields[2],2)?
+        if year>today+50 {year-=100} else if year+50<=today {year+=100}
+        clock=parts[2].clone()
+    } else if parts.len()==5 || (parts.len()==6 && parts[2]=="") {
+        weekday=parts[0].clone()
+        month=parts[1].clone()
+        day=date_number(parts[parts.len()-3],if parts.len()==5 {2u64} else {1u64})?
+        clock=parts[parts.len()-2].clone()
+        year=date_number(parts[parts.len()-1],4)?
+    } else {return .None}
+    if year<1970 {return .None}
+    let months=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
+    let n=0u8
+    for i in 0..months.len() {if month==months[i] {n=(i+1).to_u8();break}}
+    let date=std.time.date(year.to_i32(),std.time.Month.check(n)?,std.time.Day.check(day.to_u8())?) ?? return .None
+    let days=std.time.days_from_civil(date).to_u64()
+    let names=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"]
+    let full=["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"]
+    let i=(days+4)%7
+    if (long_name && weekday!=full[i]) || (!long_name && weekday!=names[i]) {return .None}
+    let time=clock.split(":")
+    if time.len()!=3 {return .None}
+    let h=date_number(time[0],2)?
+    let m=date_number(time[1],2)?
+    let s=date_number(time[2],2)?
+    if h>23 || m>59 || s>60 {return .None}
+    .Some((days*86400+h*3600+m*60+s)*1000)
+}
+priv fn retry_delay(value:str,server_date:str,now:u64) -> Option<u64> {
+    let text=value.trim()
+    if bloodcue.digits(text) {
+        let seconds=std.text.parse_u64(text) ?? return .None
+        if seconds>std.u64.MAX/1000 {return .None}
+        return .Some(seconds*1000)
+    }
+    let until=http_date(text,now)?
+    // Do not shorten the server's requested wait on a fast client clock.
+    let base=std.num.min(now,http_date(server_date.trim(),now).unwrap_or(now))
+    .Some(if until>base {until-base} else {0u64})
+}
+priv fn retry_failure(req:u64,code:u32) -> HttpFailure needs {Win} {
+    let delay=retry_delay(retry_header(req,36),retry_header(req,9),wall_ms())
+    .Retry {code,delay:delay.unwrap_or(if code==429 {RATE_FALLBACK_MS} else {SERVICE_FALLBACK_MS})}
+}
+test "Retry-After accepts seconds, all HTTP dates, skew and bad-header fallback" {
+    let now=784111777000u64
+    let date="Sun, 06 Nov 1994 08:49:37 GMT"
+    assert retry_delay("  3600 ","",now)==.Some(3600000)
+    assert retry_delay("0","",now)==.Some(0)
+    for text in ["Sun, 06 Nov 1994 08:49:57 GMT","Sunday, 06-Nov-94 08:49:57 GMT","Sun Nov  6 08:49:57 1994"] {
+        assert retry_delay(text,"",now)==.Some(20000)
+        assert retry_delay(text,date,now+50000)==.Some(20000)
+        assert retry_delay(text,"",now+50000)==.Some(0)
+    }
+    for bad in ["","-1","1.5","1,2","soon","18446744073709551616","18446744073709552",
+        "Sun, 30 Feb 2025 08:49:37 GMT","Sun, 06 Nov 1994 24:00:00 GMT","Sun, 06 Nov 1994 09:99:00 GMT",
+        "Mon, 06 Nov 1994 08:49:37 GMT","Sun, 06 Nov 1994 08:49:37 JST"] {
+        assert retry_delay(bad,date,now) is .None
+    }
+}

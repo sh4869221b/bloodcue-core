@@ -154,3 +154,43 @@ test "history deduplicates by scoped identity keeping the first, never by text o
     assert !merge_history(result.rows,[bloodcue.Comment {body:"bad",ms:0}]).ok
     assert token_valid("u${a.origin}") && !token_valid("z${a.origin}")
 }
+
+// A fresh guest response can rate a previously unrated ID or report a
+// changed policy for the whole video. Preserve first-seen text and order.
+// This is not used to combine archives or to replace a signed display.
+priv fn merge_fresh_history(old:[bloodcue.Comment],fresh:[bloodcue.Comment]) -> CommentData {
+    let data=merge_history(old,fresh)
+    if !data.ok || old.len()==0 || fresh.len()==0 {return data}
+    let updates:Map<str,i64>=Map.new()
+    if data.added<fresh.len() {
+        for row in fresh {
+            if row.score is .Some(n) {updates.insert(row.origin.clone(),n)}
+        }
+    }
+    // The watch plan supplies one policy for all validated thread targets.
+    let policy=fresh[0].score_disabled
+    for row in mut data.rows {
+        row.score_disabled=policy
+        if updates.get_view(row.origin) is .Some(n) {row.score=.Some(n.to_owned())}
+    }
+    data
+}
+
+test "fresh history updates scores by scoped ID while retaining text and genuinely unrated rows" {
+    let old=bloodcue.Comment {ms:200,body:"old",main:true,posted:31,origin:std.text.repeat("a",64)}
+    let untouched=bloodcue.Comment {ms:500,body:"old",main:true,posted:40,origin:std.text.repeat("b",64)}
+    let rows=[old.clone(),untouched]
+    let latest=old.clone()
+    latest.score=.Some(-4800)
+    latest.body="reply"
+    latest.score_disabled=.Some(true)
+    let result=merge_fresh_history(rows,[latest.clone()])
+    assert result.ok && result.added==0 && result.rows.len()==2 && result.rows[0].body=="old"
+    assert result.rows[0].score==.Some(-4800) && result.rows[1].score is .None
+    assert result.rows[1].score_disabled==.Some(true)
+    latest.score_disabled=.None
+    latest.score=.Some(0)
+    let changed=merge_fresh_history(result.rows,[latest])
+    assert changed.rows[0].score==.Some(0) && changed.rows[1].score_disabled is .None
+    assert merge_fresh_history(changed.rows,[old]).rows[0].score==.Some(0)
+}

@@ -1,0 +1,100 @@
+namespace player
+
+// The request has a small JSON header, an opaque row document, and an
+// optional extra document. All are produced by the compact JSON encoder
+// (including HistoryReply.page), so LF in user content is always escaped.
+// No worker references memory owned by the player or another worker.
+@derive(std.Json)
+@std.Json(deny_unknown_fields:true)
+priv struct PastWorkspace {
+    video:str
+    baseline:Vec<str>=[]
+    boundary:u64=0
+    rows:Vec<bloodcue.Comment>=[]
+}
+
+priv const PAST_UNVERIFIED:str="公開コメントの取得範囲を確認できないため、過去分を見送りました"
+priv fn seed_payload(q:CommentQuery,move seed:CommentData) -> str {
+    if !seed.ok && seed.error!="" && seed.error!=PAST_BAD {return move seed.error}
+    if !seed.ok || !seed.complete || !seed.matched || !history_valid(seed.rows) || past_boundary(seed.rows)==0 {
+        return PAST_UNVERIFIED
+    }
+    std.json.encode(CommentQuery {op:.Store,profile:q.profile.clone(),video:q.video.clone(),rows:move seed.rows})
+}
+
+priv fn past_workspace(q:PastPayload,doc:str) -> Option<PastWorkspace> {
+    if q.action!=.Base {
+        let w=std.json.decode<PastWorkspace>(doc) ?? return .None
+        if w.video!=q.video || w.boundary==0 || w.baseline.len()>bloodcue.MAX_ROWS ||
+            w.rows.len()>bloodcue.MAX_ROWS {return .None}
+        return .Some(move w)
+    }
+    // Only a guest snapshot is a valid seed. A signed display is not a
+    // snapshot, and never crosses this boundary even when no disk write
+    // could be queued.
+    let seed=std.json.decode<CommentQuery>(doc) ?? return .None
+    if seed.op!=.Store || seed.profile!=q.profile || seed.video!=q.video || seed.ticket is .Some(_) ||
+        seed.playback is .Some(_) || !history_valid(seed.rows) {return .None}
+    let boundary=past_boundary(seed.rows)
+    let baseline=[r.origin.clone() for r in seed.rows]
+    .Some(PastWorkspace {video:q.video.clone(),boundary,baseline,rows:move seed.rows})
+}
+
+// This path has no Win capability. The independently retrieved guest
+// rows and the current signed rows must never be mixed on disk.
+priv fn past_view(move workspace:PastWorkspace,reply:str) -> PastResponse {
+    let signed=std.json.decode<CommentData>(reply) ?? return PastResponse {error:PAST_BAD}
+    if !signed.ok || !signed.complete || !history_valid(signed.rows) {return PastResponse {error:PAST_BAD}}
+    let seen=Set.with_capacity<str>(workspace.baseline.len())
+    for origin in workspace.baseline {let _=seen.insert_str_view(origin)}
+    let older:Vec<bloodcue.Comment>=[]
+    let boundary=workspace.boundary
+    for r in move workspace.rows {
+        if r.posted<boundary && !seen.contains(r.origin) {older.push(move r)}
+    }
+    if older.len()==0 {return PastResponse {}}
+    let merged=merge_history(signed.rows,older)
+    if !merged.ok {return PastResponse {error:PAST_CAPACITY}}
+    PastResponse {rows:move merged.rows}
+}
+
+priv fn past_task(raw:str,stop:u64,gate:u64) -> Option<str> needs {Win} {
+    let fields=std.text.split_views(raw,"\n")
+    if fields.len()!=3 {return .None}
+    let q=std.json.decode<PastPayload>(fields[0]) ?? return .None
+    if q.rows.len()!=0 || q.page!="" || !bloodcue.valid_id(q.video) {return .None}
+    let .Some(w)=past_workspace(q,fields[1]) else {return .None}
+    if q.action==.View {
+        if q.profile!="" || q.archive is .Some(_) {return .None}
+        return .Some(std.json.encode(past_view(move w,fields[2])))
+    }
+    if q.action==.Page {q.page=fields[2].to_owned()}
+    else if fields[2]!="" {return .None}
+    q.rows=std.mem.take(mut w.rows)
+    let base=past_guarded(move q,stop,gate)
+    if cancelled(stop) {return .None}
+    base.total=base.rows.len()
+    w.rows=std.mem.take(mut base.rows)
+    let header=std.json.encode(base)
+    if base.error!="" || base.total==0 {return .Some("$header\n")}
+    .Some("$header\n${std.json.encode(w)}")
+}
+
+test "guest workspaces and signed display replies are distinct even with escaped line breaks" {
+    let a=bloodcue.Comment {body:"A\nB",ms:100,posted:101,main:true,origin:std.text.repeat("a",64)}
+    let b=bloodcue.Comment {body:"past",ms:40,posted:50,main:true,origin:std.text.repeat("b",64),score:.Some(-4800)}
+    let current=bloodcue.Comment {body:"session",ms:110,posted:102,main:true,origin:std.text.repeat("c",64)}
+    let q=PastPayload {action:.Base,profile:"test",video:"sm9"}
+    let public=CommentQuery {op:.Load(.Public),profile:"test",video:"sm9",seed_interval:60}
+    let seed=seed_payload(public,CommentData {ok:true,matched:true,complete:true,rows:[a]})
+    assert std.text.split_views("{}\n$seed\n","\n").len()==3
+    assert !seed.contains("\n") && !seed.contains("session")
+    let w=past_workspace(q,seed).get()?
+    assert w.boundary==102 && w.rows[0].body=="A\nB"
+    w.rows.push(b)
+    let raw=std.json.encode(CommentData {ok:true,matched:true,complete:true,rows:[current]})
+    assert past_workspace(q,raw) is .None
+    let current_view=past_view(move w,raw)
+    assert current_view.rows.len()==2 && current_view.rows[0].score is .Some(-4800)
+    assert current_view.rows[1].body=="session" && !std.json.encode(current_view).contains("A\\nB")
+}

@@ -68,6 +68,7 @@ priv fn reading_header(mut d: Dialog, app: App, b: Rect, tab: ReadingTab) needs 
         return
     }
     let hidden=if app.m.all.len()==0 {""} else {"本文で非表示  ${app.rules.hidden_text} 件     NG非表示  ${app.rules.hidden_posters} 件"}
+    if app.rules.hidden_shared!=0 {hidden="$hidden     共有NG  ${app.rules.hidden_shared} 件"}
     let limit=if d.detail!="" {"    ${d.detail}"} else {""}
     let identity=playback_identity(app.m,app.account)
     let status=source_status(app.m,identity!="")
@@ -82,7 +83,7 @@ priv fn reading_header(mut d: Dialog, app: App, b: Rect, tab: ReadingTab) needs 
     }
     let y=b.y+if app.flow.past_summary!="" {110.0f32} else {85.0f32}
     if publishing_past(app.flow) {
-        option_hint(mut d.s,y,"保存が終わると一覧と密度を更新します")
+        option_hint(mut d.s,y,"処理が終わると一覧と密度を更新します")
     } else if past_busy(app.flow) {button(mut d.s,CANCEL_PAST,rect(20.0,y,164.0,30.0),"更新をキャンセル",true)}
     else if lookup_busy(app.flow) || app.flow.waiting_login {
         button(mut d.s,CANCEL_FETCH,rect(20.0,y,115.0,30.0),"取得を中止",false)

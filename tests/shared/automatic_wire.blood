@@ -21,9 +21,11 @@ priv fn fixture_threads(session:HttpSession,request:HttpsRequest,body:str) -> Ve
     let bytes=std.bytes.of_str(body)
     let n=bytes.len().to_u32()
     bytes.push(0)
-    if Win.option(req,63,[7],4)==0 ||
-        Win.send(req,wide("Content-Type: text/plain;charset=UTF-8\r\n"),0xffffffff,bytes,n,n,0)==0 ||
-        Win.receive(req,0)==0 {fail .Partial}
+    if Win.option(req,63,[7],4)==0 {fail native_http_failure(.Option)}
+    if Win.send(req,wide("Content-Type: text/plain;charset=UTF-8\r\n"),0xffffffff,bytes,n,n,0)==0 {
+        fail native_http_failure(.Send)
+    }
+    if Win.receive(req,0)==0 {fail native_http_failure(.Receive)}
     let length=response_length(req,request.limit)?
     read_content(session,req,request,length)?
 }
@@ -39,21 +41,25 @@ priv fn automatic_wire(session:HttpSession,request:HttpsRequest,line:str) -> Vec
         return std.bytes.of_str(r#"{"meta":{"status":200},"data":{"id":"123"}}"#)
     }
     if request.host!="www.nicovideo.jp" {fail .Cancelled}
-    for id in ["sm9","sm10","sm11","sm12","sm13","sm14","sm15","sm16","sm17","sm18","sm19","sm20"] {
+    for id in ["sm9","sm10","sm11","sm12","sm13","sm14","sm15","sm16","sm17","sm18","sm19","sm20",
+        "sm21","sm22","sm23","sm24","sm25","sm26","sm27","sm28","sm29","sm30","sm31","sm32","sm33","sm34","sm35","sm36"] {
+        let watch=if id=="sm36" {PROBE_WATCH.replace("\"nvComment\":","\"ng\":{\"ngScore\":{\"isDisabled\":true}},\"nvComment\":")}
+            else {PROBE_WATCH}
         if request.path.starts_with("/api/watch/v3_guest/$id?actionTrackId=") && line=="" {
             log("probe=guest-$id")
-            return std.bytes.of_str(probe_guest_watch().replace("sm9",id).replace("guest","guest-$id").replace("105","205"))
+            return std.bytes.of_str(watch.replace("{\"id\":\"123\"}","null").replace("sm9",id).replace("mock","guest-$id").replace("105","205"))
         }
         if request.path.starts_with("/api/watch/v3/$id?actionTrackId=") && (first || second) {
             let kind=if second {"second"} else {"signed"}
             log("probe=$kind-$id")
             if id=="sm12" && first {fail .Status(401)}
+            if id=="sm32" {Win.sleep(820);fail .Status(401)}
             if id=="sm13" {fail .Status(403)}
             if id=="sm14" {fail .Status(429)}
             if id=="sm15" {fail .Deadline}
             if id=="sm17" {return std.bytes.of_str(probe_guest_watch().replace("sm9",id))}
             if id=="sm18" {return std.bytes.of_str("{}")}
-            return std.bytes.of_str(PROBE_WATCH.replace("sm9",id).replace("mock","$kind-$id"))
+            return std.bytes.of_str(watch.replace("sm9",id).replace("mock","$kind-$id"))
         }
     }
     fail .Cancelled

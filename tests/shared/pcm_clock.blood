@@ -1,0 +1,176 @@
+namespace player
+
+// Test binary only. The hosted desktop has no audio endpoint. Supply
+// just the source-voice calls used by the player, on the player's thread.
+// Media Foundation, seek, WSOLA, queue storage, clock, underrun detection
+// and pause/resume all stay on their normal paths. No hardware is claimed.
+
+// An engine owns its table. Each source owns its own counters and up to
+// 32 buffer ends. DestroyVoice precedes engine release, including on seek.
+priv fn pcm_engine() -> u64 needs {Win,Callbacks,std.Unsafe} {
+    let p=Win.alloc(64,27*8)
+    if p==0 {return 0}
+    let table=std.ffi.MutPtr.from_raw<u64>(p+8)
+    std.ffi.MutPtr.from_raw<u64>(p).write(p+8)
+    table.write_at(2,Callbacks.pcm_release_fn().raw())
+    table.write_at(5,Callbacks.pcm_open_fn().raw())
+    table.write_at(12,Callbacks.pcm_volume_fn().raw())
+    table.write_at(18,Callbacks.pcm_destroy_fn().raw())
+    table.write_at(19,Callbacks.pcm_start_fn().raw())
+    table.write_at(20,Callbacks.pcm_stop_fn().raw())
+    table.write_at(21,Callbacks.pcm_submit_fn().raw())
+    table.write_at(25,Callbacks.pcm_state_fn().raw())
+    p
+}
+@c_fn("bc_pcm_release")
+pub fn pcm_release(p:u64) -> u32 {
+    provide {Win} {let _=Win.free(p)}
+    0u32
+}
+@c_fn("bc_pcm_open")
+pub fn pcm_open(engine:u64,out:u64,_wave:u64,_flags:u32,ratio:f32,_cb:u64,_send:u64,_fx:u64) -> i32 {
+    provide {Win} {provide {std.Unsafe} {
+        if ratio!=1.0 || out==0 {return -1}
+        let v=Win.alloc(64,41*8)
+        if v==0 {return -1}
+        std.ffi.MutPtr.from_raw<u64>(v).write(engine+8)
+        std.ffi.MutPtr.from_raw<u64>(out).write(v)
+        0i32
+    }}
+}
+@c_fn("bc_pcm_volume")
+pub fn pcm_gain(_p:u64,gain:f32,_op:u32) -> i32 {if gain>=0.0 && gain<=1.0 {0i32} else {-1i32}}
+@c_fn("bc_pcm_destroy")
+pub fn pcm_destroy(p:u64) {provide {Win} {let _=Win.free(p)}}
+
+// The counter advances at 48 kHz from the start edge independently of
+// video PTS, playback rate, queue refill timing and player_step calls.
+priv fn pcm_position(p:u64) -> u64 needs {std.Unsafe} {
+    let v=std.ffi.Ptr.from_raw<u64>(p)
+    let start=v.read_at(1)
+    let base=v.read_at(2)
+    if start==0 {return base}
+    std.num.min(v.read_at(3),base+(std.perf.now_ns()-start)*48000/1000000000)
+}
+@c_fn("bc_pcm_start")
+pub fn pcm_start(p:u64,_flags:u32,_op:u32) -> i32 {
+    provide {std.Unsafe} {std.ffi.MutPtr.from_raw<u64>(p).write_at(1,std.perf.now_ns())}
+    0i32
+}
+@c_fn("bc_pcm_stop")
+pub fn pcm_stop(p:u64,_flags:u32,_op:u32) -> i32 {
+    provide {std.Unsafe} {
+        let v=std.ffi.MutPtr.from_raw<u64>(p)
+        v.write_at(2,pcm_position(p))
+        v.write_at(1,0)
+    }
+    0i32
+}
+
+// Estimate the synthetic sync tone on the strongest submitted hop,
+// using rising crossings with a noise gate. Never retain a PCM pointer.
+priv fn pcm_tone(voice:u64,data:u64,n:u64) needs {std.Unsafe} {
+    let samples=std.ffi.Ptr.from_raw<i16>(data)
+    let v=std.ffi.MutPtr.from_raw<u64>(voice)
+    let energy=0u64
+    let first=0u64
+    let last=0u64
+    let crossings=0u64
+    let armed=false
+    for i in 0..n {
+        let sample=samples.read_at(i).to_i64()
+        energy+=(sample*sample).to_u64()
+        if sample < -400 {armed=true}
+        if armed && sample>=0 {
+            armed=false
+            if crossings==0 {first=i}
+            last=i
+            crossings+=1
+        }
+    }
+    if crossings>=7 && last>first && energy>v.read_at(6) {
+        v.write_at(6,energy)
+        v.write_at(7,48000*(crossings-1)/(last-first))
+        v.write_at(40,v.read_at(3)+n/2)
+    }
+}
+@c_fn("bc_pcm_submit")
+pub fn pcm_submit(p:u64,desc:u64,_extra:u64) -> i32 {
+    provide {std.Unsafe} {
+        let buf=std.ffi.Ptr.from_raw<u64>(desc)
+        let bytes=buf.read()>>32
+        let data=buf.read_at(1)
+        let v=std.ffi.MutPtr.from_raw<u64>(p)
+        let count=v.read_at(5)
+        if count>=32 || bytes==0 || bytes>1920 || bytes%2!=0 || data==0 {return -1}
+        pcm_tone(p,data,bytes/2)
+        let end=v.read_at(3)+bytes/2
+        v.write_at(3,end)
+        v.write_at(8+(v.read_at(4)+count)%32,end)
+        v.write_at(5,count+1)
+        0i32
+    }
+}
+@c_fn("bc_pcm_state")
+pub fn pcm_state(p:u64,out:u64,_flags:u32) {
+    provide {std.Unsafe} {
+        let v=std.ffi.MutPtr.from_raw<u64>(p)
+        let played=pcm_position(p)
+        let head=v.read_at(4)
+        let count=v.read_at(5)
+        while count!=0 && v.read_at(8+head)<=played {
+            head=(head+1)%32
+            count-=1
+        }
+        v.write_at(4,head)
+        v.write_at(5,count)
+        let state=std.ffi.MutPtr.from_raw<u32>(out)
+        state.write_at(2,count.to_u32())
+        state.write_at(3,(played&0xffffffff).to_u32())
+        state.write_at(4,(played>>32).to_u32())
+    }
+}
+
+priv fn probe_audio_clock(mut app:App,path:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if app.p.audio_ok {return app.p.t.source==.Voice && app.p.a.voice!=0}
+    // Only the in-tree 48 kHz mono sync clip is supported by the sink.
+    if basename(path)!="sync.mp4" || app.p.a.reader!=0 || app.p.a.engine!=0 {return false}
+    let reader=reader_for(path,0,.Audio) ?? return false
+    app.p.a.reader=reader
+    let t:[u64;1]=[0]
+    if Com.out_index(slot(reader,6),reader,AUDIO,mut t)<0 || t[0]==0 {return false}
+    defer {release(t[0])}
+    let wave:[u64;1]=[0]
+    let size:[u32;1]=[0]
+    if Win.wave(t[0],mut wave,mut size,0)<0 {return false}
+    app.p.a.wave=wave[0]
+    let layout=wave_layout(wave[0],size[0]).get() ?? return false
+    if layout.rate!=48000 || layout.stride!=2 || layout.width!=2 {
+        log("probe=pcm-format-${layout.rate}-${layout.stride}-${8*layout.width}")
+        return false
+    }
+    app.p.a.rate=layout.rate
+    app.p.a.align=layout.stride
+    app.p.a.fmt=bloodcue.shape(layout.rate,layout.stride,layout.width)
+    app.p.a.engine=pcm_engine()
+    if app.p.a.engine==0 {return false}
+    app.p.audio_ok=true
+    attempt_seek(mut app,0) && app.p.t.source==.Voice && app.p.a.voice!=0
+}
+
+priv fn probe_pcm_progress(p:Playback) -> bool needs {Win,std.Unsafe} {
+    let a=p.a
+    if p.t.source!=.Voice || a.voice==0 || !a.running || a.underruns!=0 ||
+        a.count==0 || a.played==0 || a.played>=a.submitted || p.t.media!=audio_time(a) {return false}
+    if a.master!=0 {return true}
+    let sink=std.ffi.Ptr.from_raw<u64>(a.voice)
+    let hz=sink.read_at(7)
+    // The first pulse and every fourth one thereafter are accented at
+    // 880 Hz. Select the expected pitch from the hop's source position.
+    let time=a.base+ticks_at(sink.read_at(40)*a.speed/100,a.rate)
+    let second=(time+bloodcue.SECOND/2)/bloodcue.SECOND
+    let expected=if second%4==0 {880u64} else {660u64}
+    let rate:u64=p.t.speed
+    log("probe=pcm-clock-rate-$rate-played-${a.played}-queued-${a.count}-underruns-${a.underruns}-hz-$hz-expected-$expected")
+    hz+10>=expected && hz<=expected+10
+}

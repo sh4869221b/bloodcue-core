@@ -1,0 +1,97 @@
+namespace player
+
+// DefWindowProc drives the Win32 move/size loop on the window's thread.
+// It must keep ownership of hit testing, Snap, DPI and capture. Give that
+// synchronous dispatch a second stack on the SAME thread so its timer can
+// return to the original player stack. Never expose App or a Blood borrow
+// to window callbacks or another thread.
+priv const MOVE_TIMER:u64=0xbcc1
+
+priv fn moving_message(id:u32,key:u64) -> bool {
+    if id==0xa1 {return key==2 || (key>=10 && key<=17)}
+    id==0x112 && ((key&0xfff0)==0xf010 || (key&0xfff0)==0xf000)
+}
+
+@c_fn("bc_modal")
+pub fn dispatch_modal(block:u64) {
+    provide {std.Unsafe} {provide {Win} {
+        let data=std.ffi.MutPtr.from_raw<u64>(block)
+        let home=data.read()
+        let slot=data.read_at(1).to_u32()
+        let msg:[u64;6]=[0;6]
+        for i in 0..6u64 {msg[i]=data.read_at(3+i)}
+        let h=msg[0]
+        let _=Win.fls_set(slot,home)
+        let _=Win.user_set(h,32,slot.to_u64()+1)
+        let timer=Win.timer(h,MOVE_TIMER,10,0)
+        let _=Win.dispatch(msg)
+        if timer!=0 {let _=Win.kill_timer(h,MOVE_TIMER)}
+        let _=Win.user_set(h,32,0)
+        let _=Win.fls_set(slot,0)
+        data.write_at(2,1)
+        Win.switch_fiber(home)
+    }}
+}
+
+priv fn dispatch_child_drag(mut app:App,msg:[u64]) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if app.m.media=="" || app.start_pending || app.p.t.state!=.Playing {return false}
+    let child=for d in app.windows {
+        if d.s.hwnd==msg[0] && !d.close {break true}
+    } else {false}
+    if !child {return false}
+    // Three scalar words and a private copy of the win64 MSG. Fall back
+    // to ordinary system dispatch if the platform cannot create a fiber.
+    let block=Win.alloc(64,72)
+    if block==0 {return false}
+    defer {let _=Win.free(block)}
+    let slot=Win.fls_alloc(0)
+    if slot==0xffffffff {return false}
+    defer {let _=Win.fls_free(slot)}
+    let home=Win.fiber_thread(0,1)
+    if home==0 {return false}
+    defer {let _=Win.end_fiber_thread()}
+    let data=std.ffi.MutPtr.from_raw<u64>(block)
+    data.write(home)
+    data.write_at(1,slot.to_u64())
+    for i in 0..6u64 {data.write_at(3+i,msg[i])}
+    let modal=Win.create_fiber(0,0,1,Callbacks.modal_fn().raw(),block)
+    if modal==0 {return false}
+    defer {Win.delete_fiber(modal)}
+    let first=app.p.v.uploaded
+    let posted=app.p.stats.presents
+    let start=app.p.t.media/10000
+    let pts=app.p.v.pts/10000
+    let cues=app.p.overlay.clock
+    let next=0u64
+    loop {
+        Win.switch_fiber(modal)
+        if data.read_at(2)!=0 {break}
+        if app.p.t.state!=.Playing {continue}
+        let now=std.perf.now_ns()
+        if now<next {continue}
+        // A timer and a motion event can arrive back to back. Avoid
+        // redrawing twice for the same instant while dragging.
+        next=now+4000000
+        advance_player(mut app)
+        if Win.minimized(app.s.hwnd)==0 && !draw_main(mut app,Win.ticks()) {
+            let _=Win.post(msg[0],0x1f,0,0)
+            app.s.dirty=true
+        }
+    }
+    if app.p.stats.trace {
+        let updates=app.p.v.uploaded-first
+        let presents=app.p.stats.presents-posted
+        let video=app.p.v.pts/10000
+        let clock=app.p.t.media/10000
+        let comments=app.p.overlay.clock
+        log("event=dialog_drag frames=$updates presents=$presents from_ms=$start to_ms=$clock from_pts=$pts to_pts=$video from_cue=$cues to_cue=$comments")
+    }
+    true
+}
+
+test "only a system move, caption or resize edge can enter the move pump" {
+    assert moving_message(0xa1,2) && moving_message(0xa1,10) && moving_message(0xa1,17)
+    assert !moving_message(0xa1,1) && !moving_message(0xa1,8) && !moving_message(0xa1,20)
+    assert moving_message(0x112,0xf010) && moving_message(0x112,0xf008)
+    assert !moving_message(0x112,0xf060) && !moving_message(0x201,2)
+}

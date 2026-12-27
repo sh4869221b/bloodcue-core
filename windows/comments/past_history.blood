@@ -2,7 +2,7 @@ namespace player
 
 priv const PAST_STOPPED:str="この起動中の自動取得は停止中です"
 priv const PAST_REPEAT:str="この動画では今回の起動中に一度取得を試みました"
-priv const PAST_WAIT:str="直前の取得から 1 分以内のため見送りました"
+priv const PAST_WAIT:str="取得間隔またはサーバーの待機時間内のため見送りました"
 priv const PAST_EMPTY:str="空の応答または重複のみのため終了しました"
 priv const PAST_SECOND:str="同じ秒に投稿が集中し、取りこぼしの可能性があるため停止しました"
 priv const PAST_CURSOR:str="投稿時刻を安全にさかのぼれないため停止しました"
@@ -10,7 +10,7 @@ priv const PAST_BUDGET:str="3 ページの上限に達しました"
 priv const PAST_PAGE_SIZE:str="1 ページの追加上限（500 件）に達しました"
 priv const PAST_CAPACITY:str="履歴の上限（15,000 件）に達しました"
 @derive(Copy, Eq, std.Json)
-priv enum PastAction { Base, Page, Publish }
+priv enum PastAction { Base, Page, Publish, View }
 
 /// The private page key and the result never coexist. A reply consumes
 /// its key and the worker consumes the reply before another request starts.
@@ -19,9 +19,13 @@ priv enum PastPhase { Idle, Pending, PublicSeed, Delay, Awaiting(str), Received(
 priv const PAGE_SIZE:u64=500
 priv const PAGE_LIMIT:u64=3
 priv const PAGE_INTERVAL:u64=60000
-priv const PAST_DURATION:u64=180000
+// Deliberate waits are outside the transport budget. Each worker still
+// has a finite deadline, independent of a user's 30–300 second interval.
+priv const PAST_JOB_MS:u64=45000
 
 priv struct PastGuard {
+    interval:u64=PAGE_INTERVAL
+    last:Option<u64>=.None
     next:u64=0
     tried:Set<str> = Set.new()
     stopped:bool=false
@@ -29,10 +33,11 @@ priv struct PastGuard {
 priv struct PastFetch {
     phase: PastPhase = .Idle
     login:Option<u64>=.None
-    // In a signed view this set marks the independent public baseline.
-    // The ordinary signed rows stay in Model and never enter the writer.
-    baseline:Set<str> = Set.new()
-    boundary:u64=0
+    // Worker-owned row documents remain opaque between pages. Only the
+    // read-only display operation can access the signed ordinary reply.
+    workspace:str=""
+    signed:str=""
+    total:u64=0
     id:str=""
     goal:u64=0
     page:u64=0
@@ -41,7 +46,6 @@ priv struct PastFetch {
     staged:u64=0
     tag:str=""
     reason:str=""
-    rows:Vec<bloodcue.Comment>=[]
     until:u64=0
     job:Job=Job {}
 }
@@ -61,12 +65,22 @@ priv struct PastPayload {
 @derive(std.Json)
 priv struct PastResponse {
     rows:Vec<bloodcue.Comment>=[]
+    total:u64=0
     tag:str=""
     count:u64=0
     next:u64=0
     reason:str=""
     error:str=""
     block:bool=false
+}
+priv fn pace_past(mut guard:PastGuard,seconds:u64) -> bool {
+    if seconds<30 || seconds>300 || seconds*1000==guard.interval {return false}
+    guard.interval=seconds*1000
+    if guard.last is .Some(start) {guard.next=start+guard.interval}
+    true
+}
+priv fn wait_deadline(guard:PastGuard,now:u64) -> u64 {
+    std.num.max(guard.next,now)+PAST_JOB_MS
 }
 priv fn reserve_past(mut guard:PastGuard,id:str,now:u64,first:bool) -> str {
     if guard.stopped {return PAST_STOPPED}
@@ -75,7 +89,8 @@ priv fn reserve_past(mut guard:PastGuard,id:str,now:u64,first:bool) -> str {
     if now<guard.next {return PAST_WAIT}
     if !first && !guard.tried.contains(id) {return PAST_BAD}
     let _ = guard.tried.insert_str_view(id)
-    guard.next=now+PAGE_INTERVAL
+    guard.last=.Some(now)
+    guard.next=now+guard.interval
     ""
 }
 priv fn past_boundary(rows:[bloodcue.Comment]) -> u64 {
@@ -86,7 +101,7 @@ priv fn past_boundary(rows:[bloodcue.Comment]) -> u64 {
 priv fn past_union(old:[bloodcue.Comment],seed:[bloodcue.Comment],goal:u64) -> PastResponse {
     let next=past_boundary(seed)
     if goal==0 || goal>1200 || next==0 {return PastResponse {error:PAST_BAD}}
-    let merged=merge_history(old,seed)
+    let merged=merge_fresh_history(old,seed)
     if !merged.ok {return PastResponse {error:merged.error.clone()}}
     let seen:Set<str> = Set.new()
     for r in seed { let _ = seen.insert_str_view(r.origin) }
@@ -149,7 +164,7 @@ priv fn fits_history(video:str,mut rows:Vec<bloodcue.Comment>) -> bool {
     fits
 }
 priv fn past_guarded(move input:PastPayload,stop:u64,gate:u64) -> PastResponse needs {Win} {
-    if !bloodcue.valid_id(input.video) || cancelled(stop) {return PastResponse {error:OP_CANCELLED}}
+    if input.action==.View || !bloodcue.valid_id(input.video) || cancelled(stop) {return PastResponse {error:OP_CANCELLED}}
     let s=signer(input.profile)
     defer {close_signer(mut s)}
     if s.provider==0 {return PastResponse {error:HISTORY_BAD}}
@@ -189,10 +204,10 @@ priv fn past_guarded(move input:PastPayload,stop:u64,gate:u64) -> PastResponse n
 pub fn past_worker(p:u64) -> u32 {
     provide {std.Unsafe} {provide {Win} {
         let stop=std.ffi.Ptr.from_raw<u64>(p).read()
-        let input = std.json.decode_bytes<PastPayload>(input_copy(p)) ?? return 1u32
+        let raw=std.bytes.to_str(input_copy(p)) ?? return 1u32
         if cancelled(stop) {return 1u32}
-        let result=past_guarded(move input,stop,p+COMMIT_LOCK)
-        if !cancelled(stop) {publish_result(p,std.json.encode(result))}
+        let result=past_task(raw,stop,p+COMMIT_LOCK) ?? return 1u32
+        if !cancelled(stop) {publish_result(p,result)}
         0u32
     }}
 }
@@ -228,8 +243,8 @@ test "past pages overlap a second, remove repeated origins and choose newest uni
     assert past_increment(move seed,Vec.filled<bloodcue.Comment>(500,newest.clone()),1201,1).reason==PAST_SECOND
 }
 
-test "only three past actions can cross the worker boundary" {
-    for action in [PastAction.Base, PastAction.Page, PastAction.Publish] {
+test "only known past actions can cross the worker boundary" {
+    for action in [PastAction.Base, PastAction.Page, PastAction.Publish, PastAction.View] {
         let payload = PastPayload { action, profile: "profile", video: "sm9" }
         let raw = std.json.encode(payload)
         assert std.json.decode<PastPayload>(raw)?.action == action
@@ -258,4 +273,27 @@ test "history keeps the first identity, stable ties, the no-op order and the exa
     let invalid=c.clone()
     invalid.origin=""
     assert past_increment(move old,[invalid],401,1).block
+}
+
+test "three requests remain possible at five minutes and interval edits use the last page start" {
+    let g=PastGuard {}
+    assert !pace_past(mut g,29) && !pace_past(mut g,301) && g.interval==60000
+    assert pace_past(mut g,300)
+    let first=1234u64
+    for i in 0..PAGE_LIMIT {
+        let now=first+i*300000
+        if i!=0 {
+            assert wait_deadline(g,now-290000)==now+PAST_JOB_MS
+            assert reserve_past(mut g,"sm11",now-1,false)==PAST_WAIT
+        }
+        assert reserve_past(mut g,"sm11",now,i==0)==""
+        assert g.next==now+300000
+    }
+    assert g.last==.Some(first+600000)
+    assert pace_past(mut g,30) && g.next==first+630000
+    assert reserve_past(mut g,"sm12",first+629999,true)==PAST_WAIT
+    assert pace_past(mut g,215) && g.next==first+815000
+    assert reserve_past(mut g,"sm12",first+815000,true)==""
+    assert pace_past(mut g,60) && wait_deadline(g,first+900000)==first+900000+PAST_JOB_MS
+    assert reserve_past(mut g,"sm11",first+900000,true)==PAST_REPEAT
 }

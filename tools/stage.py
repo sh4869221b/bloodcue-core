@@ -46,6 +46,9 @@ def stage(product, work, probe=False):
     bindings = [line.split() for line in (adapter / "ffi.txt").read_text().splitlines()]
     if probe and stream:
         bindings.append(["bc_demo_relay", "demo_relay_fn"])
+    if probe:
+        bindings.append(["bc_release_drag", "release_drag_fn"])
+        bindings.extend([["WindowFromPoint"], ["SetCursorPos"], ["SendInput"]])
     if any(len(entry) not in (1, 2) for entry in bindings):
         raise ValueError("Each line names an import or a worker and its callback")
     symbols = [word for entry in bindings for word in entry]
@@ -58,6 +61,19 @@ def stage(product, work, probe=False):
         symbol, name = entry
         declarations.append(f'    @c_symbol("{symbol}") fn {name}() -> std.ffi.CFn<fn(u64) -> u32>')
     if probe:
+        # Probe-only clocked PCM sink for hosts without an audio endpoint.
+        for name, signature in (
+            ("release", "fn(u64) -> u32"),
+            ("open", "fn(u64,u64,u64,u32,f32,u64,u64,u64) -> i32"),
+            ("volume", "fn(u64,f32,u32) -> i32"),
+            ("destroy", "fn(u64)"),
+            ("start", "fn(u64,u32,u32) -> i32"),
+            ("stop", "fn(u64,u32,u32) -> i32"),
+            ("submit", "fn(u64,u64,u64) -> i32"),
+            ("state", "fn(u64,u64,u32)"),
+        ):
+            bindings.append([f"bc_pcm_{name}"])
+            declarations.append(f'    @c_symbol("bc_pcm_{name}") fn pcm_{name}_fn() -> std.ffi.CFn<{signature}>')
         # Simulate completion/cancellation at the runtime boundary. Do not
         # load an installed WebView2 or send a request from the test build.
         bindings.append(["bc_test_login"])

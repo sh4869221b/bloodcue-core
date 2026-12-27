@@ -54,6 +54,20 @@ pub fn window_proc(h: u64, msg: u32, w: u64, l: u64) -> u64 {
             }
             return 0
         }
+        let move_timer=msg==0x113 && w==MOVE_TIMER
+        if move_timer || msg==0x216 || msg==0x214 || msg==0x231 {
+            // WM_TIMER has lower priority than mouse input. The move and
+            // size notifications keep the same clock running under a
+            // continuous stream of position changes.
+            // Only the dispatch fiber has a value. Calls re-entering this
+            // procedure from a frame cannot switch to their own stack.
+            let index=Win.user_get(h,32)
+            if index>0 && index<=0xffffffff {
+                let home=Win.fls_get((index-1).to_u32())
+                if home!=0 {Win.switch_fiber(home)}
+            }
+            if move_timer {return 0}
+        }
         if msg == 2 {
             let previous = Win.user_set(h,-21,0)
             if previous != 0 { let _ = Win.free(previous) }
@@ -101,7 +115,7 @@ priv fn make_window() -> u64 needs { Win, Callbacks } {
     let addr = Win.alloc(64,cls.len()*2)
     if addr == 0 { return 0 }
     Win.copy_wide(addr,cls,cls.len()*2)
-    let wc: [u64;9] = [8,Callbacks.window_fn().raw(),pair(0,32),instance,0,Win.cursor(0,32512),0,0,addr]
+    let wc: [u64;9] = [8,Callbacks.window_fn().raw(),pair(0,40),instance,0,Win.cursor(0,32512),0,0,addr]
     let atom = Win.register(wc)
     let _ = Win.free(addr)
     if atom == 0 { return 0 }

@@ -26,6 +26,7 @@ priv struct App {
     rules:Moderation=Moderation {}
     old_overviews:Vec<Job>=[]
     windows:Vec<Dialog>=[]
+    dialog_pause:DialogPause=.Idle
     readers_restored:bool=false
     next_clock:u64=0
     last_frame:u64=0
@@ -178,8 +179,10 @@ priv fn player_step(mut app: App, began: u64) -> Step
     service_source(mut app)
     service_comments(mut app)
     service_account(mut app)
-    service_past(mut app)
+    if app.p.stats.trace && past_busy(app.flow) {measure_past(mut app)}
+    else {service_past(mut app)}
     service_dialogs(mut app)
+    service_dialog_pause(mut app)
     advance_player(mut app)
     update_refill(mut app,now)
     announce_status(mut app.live,app.m)

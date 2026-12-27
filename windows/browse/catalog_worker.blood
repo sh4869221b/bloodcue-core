@@ -10,7 +10,7 @@ priv enum CatalogReply { Found(browse.Page), Failed(browse.Failure) }
 
 priv fn browse_failure(e: HttpFailure) -> browse.Failure {
     match e {
-        .Status(code) => browse.reason(code.to_u64())
+        .Status(code) | .Retry {code,..} => browse.reason(code.to_u64())
         .Cancelled => .Cancelled
         .Deadline | .Native {..} => .Network
         _ => .Invalid

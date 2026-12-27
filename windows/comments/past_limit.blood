@@ -1,0 +1,138 @@
+namespace player
+
+// Sibling profiles (Local and Stream) share only time bounds. Never put
+// video IDs, credentials, history keys or account data in this document.
+@derive(Copy,std.Json)
+@std.Json(deny_unknown_fields:true)
+priv struct PastTimes {
+    version:u64=1
+    started:u64=0
+    until:u64=0
+    restricted:bool=false
+}
+priv struct PastLease {
+    lock:u64
+    path:str
+    times:PastTimes
+}
+@derive(Copy,Eq)
+priv enum PastCall { Seed, Page }
+
+priv fn past_time_path(profile:str) -> str {
+    join_path(parent_dir(profile),"BloodCue-past-requests.json")
+}
+priv fn past_times(raw:str) -> Option<PastTimes> {
+    if raw=="" {return .Some(PastTimes {})}
+    let times=std.json.decode<PastTimes>(raw) ?? return .None
+    if times.version!=1 || (document_version(raw) ?? 0)!=1 {return .None}
+    .Some(times)
+}
+priv fn remaining_past(times:PastTimes,now:u64,interval:u64) -> u64 {
+    if now==0 || now<times.started {return std.u64.MAX}
+    let elapsed=now-times.started
+    let user=if times.started!=0 && elapsed<interval {interval-elapsed} else {0u64}
+    let server=if times.until>now {times.until-now} else {0u64}
+    std.num.max(user,server)
+}
+priv fn postpone(mut times:PastTimes,now:u64,delay:u64,restricted:bool) {
+    let until=now+std.num.min(std.u64.MAX-now,delay)
+    times.until=std.num.max(times.until,until)
+    times.restricted=times.restricted || restricted
+}
+
+// A server-requested pause also gates fresh comment reads on another
+// video. Reading local files, cached history, media and audio is unrelated.
+priv fn comments_limited(profile:str) -> bool needs {Win} {
+    let doc=open_doc(past_time_path(profile),1024)
+    if !doc.writable {return true}
+    let .Some(times)=past_times(doc.raw) else {return true}
+    times.restricted && wall_ms()<times.until
+}
+
+// Only workers acquire this nonblocking lock. Hold it until headers are
+// accounted for, even when a video switch has retired the UI's request.
+priv fn past_lease(profile:str,seconds:u64,call:PastCall,stop:u64) -> Option<PastLease> needs {Win} {
+    if seconds<30 || seconds>300 || !local_absolute(profile) || cancelled(stop) {return .None}
+    let path=past_time_path(profile)
+    let lock=writer_lock(path)
+    if lock==BAD_HANDLE {return .None}
+    let retained=false
+    defer {if !retained {let _=Win.shut(lock)}}
+    let doc=open_doc(path,1024)
+    if !doc.writable {return .None}
+    let .Some(times)=past_times(doc.raw) else {return .None}
+    let interval=seconds*1000
+    let now=wall_ms()
+    let left=remaining_past(times,now,interval)
+    // Worker startup and GetTickCount64 can differ by a few milliseconds.
+    // Never move a deadline forward or occupy the UI thread to absorb it.
+    if left!=0 {
+        if left>1000 || Win.wait(stop,left.to_u32()+1)!=258 {return .None}
+        now=wall_ms()
+        if remaining_past(times,now,interval)!=0 {return .None}
+    }
+    if cancelled(stop) {return .None}
+    times.until=0
+    times.restricted=false
+    if call==.Page {times.started=now}
+    let pending=times
+    postpone(mut pending,now,RATE_FALLBACK_MS,false)
+    let mode:WriteMode=if doc.raw=="" {.Create} else {.Replace}
+    if !atomic_write(path,std.json.encode(pending),mode) {return .None}
+    retained=true
+    .Some(PastLease {lock,path,times})
+}
+priv fn finish_past_lease(lease:PastLease) -> bool needs {Win} {
+    defer {let _=Win.shut(lease.lock)}
+    atomic_write(lease.path,std.json.encode(lease.times),.Replace)
+}
+priv fn past_penalty(mut times:PastTimes,err:HttpFailure,now:u64) {
+    match err {
+        .Retry {code,delay} => postpone(mut times,now,delay,code==429 || code==503)
+        .Status(429) => postpone(mut times,now,RATE_FALLBACK_MS,true)
+        .Status(code) => {
+            if code>=500 && code<600 {postpone(mut times,now,SERVICE_FALLBACK_MS,false)}
+        }
+        .Native {..} | .Deadline => postpone(mut times,now,SERVICE_FALLBACK_MS,false)
+        _=>{}
+    }
+}
+
+test "a second movie or application cannot shorten Retry-After by changing the page interval" {
+    let t=PastTimes {started:1000}
+    past_penalty(mut t,.Retry {code:429,delay:900000},2000)
+    let copy=past_times(std.json.encode(t)).get()?
+    assert copy.restricted && remaining_past(copy,31000,30000)==871000
+    assert remaining_past(copy,901999,300000)==1 && remaining_past(copy,902000,30000)==0
+    assert remaining_past(copy,999,30000)>900000
+    past_penalty(mut t,.Status(503),2001)
+    assert t.until==902000
+    let s=PastTimes {}
+    past_penalty(mut s,.Deadline,5000)
+    assert s.until==305000 && !s.restricted
+    past_penalty(mut s,.Status(429),5001)
+    assert s.until==905001 && s.restricted
+    assert past_times("{") is .None && past_times("{}") is .None
+}
+
+// A signed view needs an independent public seed. It observes the same
+// shared cooldown and never uses or invalidates the signed watch proof.
+priv fn past_seed(q:CommentQuery,s:Signing,stop:u64) -> CommentData needs {Win} {
+    let .Some(lease)=past_lease(q.profile,q.seed_interval,.Seed,stop) else {return CommentData {error:PAST_WAIT}}
+    let result=leased_seed(q.video,stop,mut lease.times)
+    if !finish_past_lease(lease) {return CommentData {error:PAST_STORAGE}}
+    if cancelled(stop) {return CommentData {}}
+    bind_batch(mut result,s,false)
+}
+priv fn leased_seed(video:str,stop:u64,mut times:PastTimes) -> bloodcue.Batch needs {Win} {
+    let http=try {open_http(.Comments,stop,Win.ticks())?} catch {
+        err=>{past_penalty(mut times,err,wall_ms());return bloodcue.Batch {error:PAST_NETWORK}}
+    }
+    defer close_http(move http)
+    let answer=guest_response(http,video)
+    if answer is .Err(.Transport(err)) {
+        past_penalty(mut times,err,wall_ms())
+        return bloodcue.Batch {error:page_error(thread_error(err))}
+    }
+    answer.unwrap_or(bloodcue.Batch {error:PAST_BAD})
+}
