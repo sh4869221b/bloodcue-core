@@ -1,0 +1,223 @@
+"""Compare two Windows x64 player ZIPs on the same synthetic offline input.
+
+No real library, login or network media is used. The only optional download
+is the exact release archive, verified before either executable is started.
+"""
+import argparse
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+from statistics import quantiles
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+import zipfile
+
+CORE = Path(__file__).resolve().parents[1]
+VIDEO = CORE / "testdata" / "hd60.mp4"
+VIDEO_SHA = "4f5d1600a3b797c33493ae09a667200027429d948c7a40c9bd46806b26b8ee3f"
+VERSIONS = {
+    "Local": ("0.2.2", "f63155b5e38689fd24c455dc6290008c17ea296e6cac1725fb45584115b096de"),
+    "Stream": ("0.1.3", "6afd7e27203f00196ea0bff5c9f515b6db7f61493388042cc239cfa658985e27"),
+}
+METRICS = ("elapsed_ms media_ms decoded uploaded skipped presents p95_ms peak_us "
+           "over25ms peak_lag_ms underruns retained_bytes dsp_us cues visible_max "
+           "comment_frames tiles draws").split()
+# Same WIC test image as tests/shared/harness.blood.
+PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000020000000108020000007b40e8dd"
+    "0000000f49444154789c6330b8ba25b9f327000b54039f5a4aa6530000000049454e44ae426082"
+)
+
+
+def verify(file, sha):
+    if hashlib.sha256(file.read_bytes()).hexdigest() != sha.lower():
+        raise ValueError(f"Unexpected digest for {file.name}")
+
+
+def extract(archive, sha, product, destination):
+    verify(archive, sha)
+    destination.mkdir()
+    exe = destination / f"BloodCue{product}.exe"
+    with zipfile.ZipFile(archive) as z:
+        exe.write_bytes(z.read(exe.name))
+        print(destination.name, z.read("COMMIT.txt").decode().strip(),
+              z.read("CORE_COMMIT.txt").decode().strip(), sha, flush=True)
+    # Stream --demo opens this file relative to its own executable. Neither
+    # distribution nor the normal smoke test's directory is modified.
+    shutil.copyfile(VIDEO, destination / "sync.mp4")
+    return exe
+
+
+def folder(root):
+    directory = root / "動画"
+    directory.mkdir()
+    movies = []
+    for i in range(512):
+        path = directory / f"20261201｜sm{23000000+i}｜投稿者{i%32}｜散歩の記録 第{i%12+1}話｜0-24-03.mp4"
+        path.touch()
+        movies.append(path)
+    movie = movies[0]
+    shutil.copyfile(VIDEO, movie)
+    rows = [{"vposMs": i * 250 + i * 43 % 133,
+             "body": "いいね！" if i % 3 == 0 else f"今日も楽しみにしていました {i}",
+             "commands": ["ue", "yellow"] if i % 19 == 0 else ["184", "white"]}
+            for i in range(64)]
+    movie.with_suffix(".comments.json").write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    return movie
+
+
+def profile(root, product):
+    local = product == "Local"
+    state = root / ("NiconeonBlood" if local else "BloodCueStream")
+    state.mkdir(parents=True)
+    settings = dict(version=1, offline=True, comments=True, fps=60, muted=True)
+    panel = dict(version=1, show=True, thumbs=True, videos_only=local)
+    (state / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    name = "file-panel.json" if local else "catalog-panel.json"
+    (state / name).write_text(json.dumps(panel), encoding="utf-8")
+    if local:
+        cache = state / "thumbnails"
+        cache.mkdir()
+        for i in range(32):
+            (cache / f"sm{23000000+i}.img").write_bytes(PNG)
+
+
+def counters(proc):
+    # Read the child handle only. Win32 transfer counters include pipes,
+    # file cache hits and other I/O. They do not count physical disk reads.
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    handle = ctypes.c_void_p(int(proc._handle))
+    creation, end, system, user = (ctypes.c_uint64() for _ in range(4))
+    io = (ctypes.c_uint64 * 6)()
+    # PROCESS_MEMORY_COUNTERS on x64 has two DWORDs then eight SIZE_Ts.
+    memory = (ctypes.c_uint64 * 9)()
+    memory[0] = ctypes.sizeof(memory)
+    if not (kernel.GetProcessTimes(handle, ctypes.byref(creation), ctypes.byref(end),
+                                  ctypes.byref(system), ctypes.byref(user))
+            and kernel.GetProcessIoCounters(handle, io)
+            and kernel.K32GetProcessMemoryInfo(handle, memory, ctypes.sizeof(memory))):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return dict(cpu_ms=(system.value + user.value) / 10000,
+                peak_mib=memory[1] / 1048576, read_bytes=io[3], write_bytes=io[4],
+                reads=io[0], writes=io[1])
+
+
+def parse(lines, product, speed):
+    rows = [dict(field.split("=", 1) for field in line.split() if "=" in field) for line in lines]
+    ticks = [r for r in rows if r.get("event") == "tick"]
+    if len(ticks) < 2 or not any(r.get("event") == "close" for r in rows):
+        raise ValueError("Incomplete playback")
+    t = ticks[-1]
+    result = {name: int(t[name]) for name in METRICS}
+    video = next(r["video"] for r in rows if r.get("video") in ("GPU", "CPU"))
+    picture = next(r for r in rows if r.get("picture") == "staged")
+    if (int(t["length_ms"]) != 16000 or int(t["rate_pct"]) != speed * 100
+            or (picture["width"], picture["height"]) != ("1920", "1080")
+            or result["cues"] != (64 if product == "Local" else 12)
+            or min(result["uploaded"], result["presents"], result["comment_frames"]) < 3
+            or result["visible_max"] < 1 or result["media_ms"] < 900):
+        raise ValueError("Unexpected picture, rate, presentation or overlay")
+    if product == "Local":
+        listing = next(r for r in rows if r.get("folder") == "finished")
+        if listing["ok"] != "true" or int(listing["matched"]) != 512:
+            raise ValueError("Folder did not finish")
+        result.update(folder_ms=int(listing["elapsed_ms"]))
+    elif not any(r.get("catalog") == "ready" and r["rows"] == "1" for r in rows):
+        raise ValueError("Offline catalog did not appear")
+    return dict(video=video, audio=t["audio_master"], **result)
+
+
+def play(exe, product, movie, isolated, speed, software):
+    profile(isolated, product)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("BLOOD_")}
+    env.update(BLOOD_TRACE="1", BLOOD_POC_SPEED=str(speed), BLOOD_POC_SECONDS="5",
+               BLOOD_SOFTWARE="1" if software else "0")
+    cmd = [exe, "--profile-dir", isolated, movie if movie else "--demo"]
+    before = time.perf_counter_ns()
+    with subprocess.Popen(cmd, cwd=exe.parent, env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace") as proc:
+        timer = threading.Timer(45, proc.kill)
+        timer.start()
+        lines = []
+        start = sample = None
+        try:
+            for line in proc.stdout:
+                if line.startswith("event=start "):
+                    start = (time.perf_counter_ns() - before) / 1e6
+                if line.startswith("event=tick "):
+                    sample = counters(proc)
+                lines.append(line)
+            if proc.wait() != 0 or start is None or sample is None:
+                raise RuntimeError("Player timed out or failed before the first presentation")
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+    result = parse(lines, product, speed)
+    if software and result["video"] != "CPU":
+        raise ValueError("Software diagnostic was not active")
+    # Use the last tick for both the process sample and presentation data.
+    total = start + result["elapsed_ms"]
+    return dict(start_ms=start, **result, **sample,
+                cpu_one_core_pct=100 * sample["cpu_ms"] / total,
+                presents_s=1000 * result["presents"] / result["elapsed_ms"])
+
+
+def summary(rows):
+    if len({(r["video"], r["audio"]) for r in rows}) != 1:
+        raise ValueError("Mixed video/audio backends. Compare like-for-like runs only.")
+    def stats(values):
+        q1, mid, q3 = quantiles(values, n=4, method="inclusive")
+        return [round(v, 3) for v in (q1, mid, q3)]
+    return {k: stats([r[k] for r in rows]) for k in rows[0] if k not in ("video", "audio")}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("product", choices=VERSIONS)
+    ap.add_argument("candidate", type=Path)
+    ap.add_argument("sha256", help="Expected SHA-256 of the candidate ZIP")
+    ap.add_argument("--reference", type=Path, help="Already downloaded release ZIP")
+    ap.add_argument("--runs", type=int, default=5)
+    ap.add_argument("--software", action="store_true", help="Force the CPU path in both players")
+    a = ap.parse_args()
+    if sys.platform != "win32" or ctypes.sizeof(ctypes.c_void_p) != 8 or a.runs < 3:
+        ap.error("Run on Windows with 64-bit Python and at least three trials")
+    verify(VIDEO, VIDEO_SHA)
+    version, digest = VERSIONS[a.product]
+    with tempfile.TemporaryDirectory(prefix="BloodCue-daily-") as temp:
+        root = Path(temp)
+        reference = a.reference
+        if not reference:
+            reference = root / f"BloodCue-{a.product}-win-x64.zip"
+            url = (f"https://github.com/sh4869221b/bloodcue-{a.product.lower()}/releases/"
+                   f"download/v{version}/{reference.name}")
+            with urllib.request.urlopen(url, timeout=45) as src, reference.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+        players = [extract(reference, digest, a.product, root / "release"),
+                   extract(a.candidate, a.sha256, a.product, root / "pr")]
+        movie = folder(root) if a.product == "Local" else None
+        for speed in (1, 2):
+            data = {"release": [], "pr": []}
+            for run in range(a.runs):
+                for exe in (players if run % 2 == 0 else reversed(players)):
+                    label = exe.parent.name
+                    trial = root / f"{label}-{speed}-{run}"
+                    row = play(exe, a.product, movie, trial, speed, a.software)
+                    data[label].append(row)
+                    print("sample", speed, label, run, json.dumps(row), flush=True)
+            if any(data["release"][0][k] != data["pr"][0][k] for k in ("video", "audio")):
+                raise ValueError("Video or audio backend changed between builds")
+            for label, rows in data.items():
+                print("q1-median-q3", speed, label, json.dumps(summary(rows)), flush=True)
+
+
+if __name__ == "__main__":
+    main()

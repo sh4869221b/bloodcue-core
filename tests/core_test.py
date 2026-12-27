@@ -11,6 +11,7 @@ CORE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CORE / 'tools'))
 from package import check_documents, FILES
 import pin
+import daily
 
 
 def git(root, *args):
@@ -43,6 +44,41 @@ class Portable(unittest.TestCase):
     def test_toolchain_and_windows_regex_pin(self):
         self.assertEqual((CORE / "workspace.blood").read_text().count('toolchain: "0.0.24"'), 1)
         self.assertEqual((CORE / "windows/package.lock").read_text().count('ref: "refs/tags/v0.0.24"'), 1)
+
+
+class DailyPlayback(unittest.TestCase):
+    def test_isolated_file_list_and_profile(self):
+        import json
+        daily.verify(daily.VIDEO, daily.VIDEO_SHA)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            movie = daily.folder(root)
+            self.assertEqual(len(list(movie.parent.glob("*.mp4"))), 512)
+            self.assertEqual(movie.read_bytes(), daily.VIDEO.read_bytes())
+            rows = json.loads(movie.with_suffix(".comments.json").read_bytes())
+            self.assertEqual(len(rows), 64)
+            self.assertLess(rows[-1]["vposMs"], 16000)
+            for product, state in (("Stream", "BloodCueStream"), ("Local", "NiconeonBlood")):
+                daily.profile(root, product)
+                settings = json.loads((root / state / "settings.json").read_bytes())
+                self.assertTrue(settings["offline"] and settings["muted"])
+                self.assertEqual(settings["fps"], 60)
+
+    def test_comparisons_require_real_progress_and_same_backend(self):
+        values = dict.fromkeys(daily.METRICS, 10)
+        values.update(rate_pct=200, media_ms=9800, length_ms=16000, cues=64, visible_max=16, audio_master="false")
+        tick = "event=tick " + " ".join(f"{k}={v}" for k, v in values.items())
+        lines = ["video=CPU", "picture=staged width=1920 height=1080",
+                 "folder=finished matched=512 ok=true elapsed_ms=7", tick, tick, "event=close"]
+        result = daily.parse(lines, "Local", 2)
+        self.assertEqual(result["folder_ms"], 7)
+        self.assertEqual(daily.summary([result] * 3)["visible_max"], [16, 16, 16])
+        with self.assertRaises(ValueError):
+            daily.summary([result, result, dict(result, video="GPU")])
+        with self.assertRaises(ValueError):
+            daily.parse(lines, "Local", 1)
+        with self.assertRaises(ValueError):
+            daily.parse(lines[:-1], "Local", 2)
 
 
 class GitPin(unittest.TestCase):
