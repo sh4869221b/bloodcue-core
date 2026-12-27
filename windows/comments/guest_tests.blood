@@ -29,6 +29,14 @@ test "guest API accepts only known HTTPS origins without paths or credentials" {
     }
 }
 
+test "WinHTTP body reservations are bounded and include one EOF byte" {
+    assert response_capacity(.Some(0),100)==1
+    assert response_capacity(.Some(117),117)==118
+    assert response_capacity(.None,117)==118
+    assert response_capacity(.None,500000)==65536
+    assert response_capacity(.Some(67108864),67108864)==4194305
+}
+
 test "HTTP status, partial content, length, byte limit and UTF-8 are separate failures" {
     let request = HttpsRequest { host: "test.invalid", path: "/", limit: 3 }
     assert (try check_status(403)) is .Err(.Status(403))

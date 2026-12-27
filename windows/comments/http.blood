@@ -95,9 +95,15 @@ priv fn request_deadline(elapsed: u64) fails { HttpFailure } {
 }
 
 priv fn check_request(session: HttpSession) needs { Win } fails { HttpFailure } {
+    check_request_since(session,session.start)?
+}
+
+/// Account/watch scans share a deadline. Media workers can reuse their
+/// own WinHTTP session while measuring each fragment from its own start.
+priv fn check_request_since(session: HttpSession, started: u64) needs { Win } fails { HttpFailure } {
     match Win.wait(session.cancel, 0) {
         0 => fail .Cancelled
-        258 => request_deadline(Win.ticks() - session.start)?
+        258 => request_deadline(Win.ticks() - started)?
         _ => fail native_http_failure(.Wait)
     }
 }
@@ -182,17 +188,36 @@ priv fn winhttp_send(session:HttpSession,request:HttpsRequest,session_line:str) 
 priv fn read_content(session: HttpSession, req: u64, request: HttpsRequest, length: Option<u64>) -> Vec<u8>
     needs { Win } fails { HttpFailure }
 {
-    let buf = Vec.filled<u8>(65536, 0)
-    let result: Vec<u8> = []
+    read_content_since(session,req,request,length,session.start)?
+}
+
+/// Keep the initial reservation bounded even for an untrusted length.
+/// Leave one byte for the mandatory EOF check at an exact length or cap.
+priv fn response_capacity(length: Option<u64>, limit: u64) -> u64 {
+    let estimate = if length is .Some(n) { std.num.min(n,4194304u64) } else { 65535u64 }
+    std.num.min(limit,estimate) + 1
+}
+
+priv fn read_content_since(session: HttpSession, req: u64, request: HttpsRequest, length: Option<u64>, started: u64)
+    -> Vec<u8> needs { Win } fails { HttpFailure }
+{
+    let result = Vec.filled<u8>(response_capacity(length,request.limit),0)
+    let used = 0u64
     loop {
-        check_request(session)?
+        check_request_since(session,started)?
+        if used == result.len() {
+            let more = std.num.min(request.limit-used,65535u64) + 1
+            result.resize_u8(used+more,0)
+        }
+        let size = std.num.min(result.len()-used,65536u64)
         let n: [u32;1] = [0]
-        if Win.read(req, mut buf, 65536, mut n) == 0 { fail native_http_failure(.Read) }
+        if Win.read(req, mut result[used..used+size], size.to_u32(), mut n) == 0 { fail native_http_failure(.Read) }
         if n[0] == 0 { break }
-        let len = n[0].to_u64()
-        check_length(len + result.len(), request.limit)?
-        result.push_bytes(buf[0..len])
+        used += n[0].to_u64()
+        check_length(used,request.limit)?
+        if length is .Some(expected) && used>expected { fail .Truncated }
     }
+    result.truncate(used)
     check_payload(request, length, result)?
     move result
 }
