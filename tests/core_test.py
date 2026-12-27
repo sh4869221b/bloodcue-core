@@ -42,8 +42,11 @@ class Portable(unittest.TestCase):
             self.assertNotIn("std.Unsafe", "\n".join(p.read_text() for p in (CORE/part).glob("*.blood")))
 
     def test_toolchain_and_windows_regex_pin(self):
-        self.assertEqual((CORE / "workspace.blood").read_text().count('toolchain: "0.0.24"'), 1)
-        self.assertEqual((CORE / "windows/package.lock").read_text().count('ref: "refs/tags/v0.0.24"'), 1)
+        self.assertEqual((CORE / "workspace.blood").read_text().count('toolchain: "0.0.25"'), 1)
+        lock = (CORE / "windows/package.lock").read_text()
+        self.assertEqual(lock.count('ref: "refs/tags/v0.0.25"'), 1)
+        self.assertIn('commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"', lock)
+        self.assertIn('path: "pkg/regex"', lock)
 
 
 class DailyPlayback(unittest.TestCase):
@@ -168,8 +171,8 @@ class GitPin(unittest.TestCase):
 
     def test_unexpected_dependency_or_version(self):
         spec = self.app/"workspace.blood"
-        spec.write_text(spec.read_text().replace("0.0.24", "0.0.23"))
-        with self.assertRaisesRegex(ValueError, r"Expected Blood 0\.0\.24"):
+        spec.write_text(spec.read_text().replace("0.0.25", "0.0.24"))
+        with self.assertRaisesRegex(ValueError, r"Expected Blood 0\.0\.25"):
             pin.verify()
         (self.app/'.gitmodules').write_text('[submodule "bloodcue-core"]\n\turl = https://example.invalid/\n')
         with self.assertRaisesRegex(ValueError,"origin"):pin.verify()

@@ -241,8 +241,11 @@ Debian 13 x86-64、AMD EPYC 9V74、論理 CPU 4 に固定。Blood 0.0.24、O2、
 
 [ビルド準備](BUILD.md) に従い `BLOOD` と `ZIG` を設定し、glibc、GNU cc、binutils、Python 3.11 以降を使います。同じ親ディレクトリに変更後の両アプリをサブモジュール込みで取得し、比較用の出力がない状態で実行します。下の `4` は使用可能な論理 CPU 番号に合わせてください。
 
+比較する各版の `workspace.blood` に合わせて、現在版には `BLOOD`、比較元には `BLOOD_REFERENCE` を指定します。以下の比較元は Blood 0.0.24 です。同じ版同士を比較するときは `BLOOD_REFERENCE` を省略できます。
+
 ~~~bash
 set -eu
+export BLOOD_REFERENCE=/absolute/path/to/blood-0.0.24/blood
 export BLOOD_TOOLCHAIN_AUTO=0
 "$BLOOD" --version
 "$ZIG" version

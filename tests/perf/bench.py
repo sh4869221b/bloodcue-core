@@ -1,6 +1,7 @@
 """Interleaved Linux x64 measurements of pure paths from two pinned app checkouts.
 
 Run with Python 3.11+, BLOOD and ZIG set to the same executables as build.sh.
+Set BLOOD_REFERENCE when the reference checkout pins a different compiler.
 The Windows shell and the local adapter are staged exactly as in a player
 build. Replace the entry point in a temporary directory, dropping exported
 worker symbols so that unreachable Win32 code does not require native DLLs.
@@ -60,7 +61,16 @@ def adapt(work, shared, cases, product):
     (work / "app/cases.blood").write_text(cases)
 
 
-def build(repo, work, product, cases, profiling):
+def compiler(repo, key):
+    spec = (repo / "workspace.blood").read_text()
+    version = re.search(r'^ +toolchain: "(\d+\.\d+\.\d+)"$', spec, re.M)[1]
+    binary = os.environ.get(key, os.environ["BLOOD"])
+    if not output(binary, "--version", cwd=repo).startswith(f"blood {version} "):
+        raise ValueError(f"Set {key} to Blood {version} for {repo}")
+    return binary
+
+
+def build(repo, work, product, cases, profiling, blood):
     core = repo / "bloodcue-core"
     pin = output(sys.executable, core / "tools/pin.py", cwd=repo)
     if pin.split()[0].lower() != product:
@@ -78,7 +88,7 @@ def build(repo, work, product, cases, profiling):
     wrapper = work / "ccwrap"
     wrapper.write_text(COMPILER.replace("exec cc ", "exec cc -pg ") if profiling else COMPILER)
     wrapper.chmod(0o700)
-    env = dict(os.environ, BLOOD_CC=str(wrapper), BLOOD_CPU="-march=haswell", BLOOD_TOOLCHAIN_AUTO="0")
+    env = dict(os.environ, BLOOD=blood, BLOOD_CC=str(wrapper), BLOOD_CPU="-march=haswell", BLOOD_TOOLCHAIN_AUTO="0")
     exe = work / "measure"
     for args in (["pkg", "fetch"], ["build", "player.main", "--release", "--opt", "2", "--symbols", "-o", exe]):
         subprocess.run([env["BLOOD"], *args], check=True, cwd=work, env=env)
@@ -138,17 +148,19 @@ def main():
     if sys.platform != "linux" or args.runs < 3 or not shutil.which("cc"):
         ap.error("Use Linux x64, cc and at least three trials")
     os.environ["BLOOD_TOOLCHAIN_AUTO"] = "0"
-    if not output(os.environ["BLOOD"], "--version").startswith("blood 0.0.24 ") or output(os.environ["ZIG"], "version") != "0.14.1":
-        ap.error("Use Blood 0.0.24 and Zig 0.14.1")
+    if output(os.environ["ZIG"], "version") != "0.14.1":
+        ap.error("Use Zig 0.14.1")
     candidate = args.candidate.resolve()
+    reference = args.reference.resolve()
+    compilers = {"release": compiler(reference, "BLOOD_REFERENCE"), "pr": compiler(candidate, "BLOOD")}
     product = output(sys.executable, candidate / "bloodcue-core/tools/pin.py").split()[0].lower()
     cases = args.cases or CASES[product]
     if not set(cases).issubset(CASES[product]):
         ap.error("Available cases: " + " ".join(CASES[product]))
     driver = (candidate / "tests/perf.blood").read_text()
     with tempfile.TemporaryDirectory(prefix="bloodcue-perf-") as root:
-        builds = {label: build(repo, Path(root)/label, product, driver, args.profile)
-                  for label, repo in (("release", args.reference.resolve()), ("pr", candidate))}
+        builds = {label: build(repo, Path(root)/label, product, driver, args.profile, compilers[label])
+                  for label, repo in (("release", reference), ("pr", candidate))}
         if args.cpu is not None:
             os.sched_setaffinity(0, {args.cpu})
         if args.profile:
