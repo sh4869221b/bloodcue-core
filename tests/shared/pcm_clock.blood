@@ -31,7 +31,7 @@ pub fn pcm_release(p:u64) -> u32 {
 pub fn pcm_open(engine:u64,out:u64,_wave:u64,_flags:u32,ratio:f32,_cb:u64,_send:u64,_fx:u64) -> i32 {
     provide {Win} {provide {std.Unsafe} {
         if ratio!=1.0 || out==0 {return -1}
-        let v=Win.alloc(64,40*8)
+        let v=Win.alloc(64,41*8)
         if v==0 {return -1}
         std.ffi.MutPtr.from_raw<u64>(v).write(engine+8)
         std.ffi.MutPtr.from_raw<u64>(out).write(v)
@@ -67,7 +67,7 @@ pub fn pcm_stop(p:u64,_flags:u32,_op:u32) -> i32 {
     0i32
 }
 
-// Estimate the synthetic 660 Hz tone on the strongest submitted hop,
+// Estimate the synthetic sync tone on the strongest submitted hop,
 // using rising crossings with a noise gate. Never retain a PCM pointer.
 priv fn pcm_tone(voice:u64,data:u64,n:u64) needs {std.Unsafe} {
     let samples=std.ffi.Ptr.from_raw<i16>(data)
@@ -91,6 +91,7 @@ priv fn pcm_tone(voice:u64,data:u64,n:u64) needs {std.Unsafe} {
     if crossings>=7 && last>first && energy>v.read_at(6) {
         v.write_at(6,energy)
         v.write_at(7,48000*(crossings-1)/(last-first))
+        v.write_at(40,v.read_at(3)+n/2)
     }
 }
 @c_fn("bc_pcm_submit")
@@ -162,8 +163,14 @@ priv fn probe_pcm_progress(p:Playback) -> bool needs {Win,std.Unsafe} {
     if p.t.source!=.Voice || a.voice==0 || !a.running || a.underruns!=0 ||
         a.count==0 || a.played==0 || a.played>=a.submitted || p.t.media!=audio_time(a) {return false}
     if a.master!=0 {return true}
-    let hz=std.ffi.Ptr.from_raw<u64>(a.voice).read_at(7)
+    let sink=std.ffi.Ptr.from_raw<u64>(a.voice)
+    let hz=sink.read_at(7)
+    // The first pulse and every fourth one thereafter are accented at
+    // 880 Hz. Select the expected pitch from the hop's source position.
+    let time=a.base+ticks_at(sink.read_at(40)*a.speed/100,a.rate)
+    let second=(time+bloodcue.SECOND/2)/bloodcue.SECOND
+    let expected=if second%4==0 {880u64} else {660u64}
     let rate:u64=p.t.speed
-    log("probe=pcm-clock-rate-$rate-played-${a.played}-queued-${a.count}-underruns-${a.underruns}-hz-$hz")
-    hz>=650 && hz<=670
+    log("probe=pcm-clock-rate-$rate-played-${a.played}-queued-${a.count}-underruns-${a.underruns}-hz-$hz-expected-$expected")
+    hz+10>=expected && hz<=expected+10
 }
