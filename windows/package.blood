@@ -3,6 +3,18 @@ Package {
     entry: "player.main"
     ffi: Ffi { symbols: [
         "@indirect",
+        "SetTimer",
+        "KillTimer",
+        "ConvertThreadToFiberEx",
+        "ConvertFiberToThread",
+        "CreateFiberEx",
+        "SwitchToFiber",
+        "DeleteFiber",
+        "FlsAlloc",
+        "FlsGetValue",
+        "FlsSetValue",
+        "FlsFree",
+        "bc_modal",
         "SetFilePointerEx",
         "bn_picker",
         "bc_catalog",

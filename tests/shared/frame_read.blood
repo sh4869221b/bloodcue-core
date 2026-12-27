@@ -3,6 +3,7 @@ namespace player
 // Probe binary only. Read just the synthetic application's BGRA back
 // buffer between EndDraw and Present. Never capture desktop or web data.
 priv extern service FrameRead {
+    @indirect fn present_count(fp:u64,swap:u64,@ptr mut count:[u32]) -> i32
     @indirect fn map_texture(fp:u64,ctx:u64,resource:u64,sub:u32,kind:u32,flags:u32,@ptr mut mapped:[u64]) -> i32
     @indirect fn unmap_texture(fp:u64,ctx:u64,resource:u64,sub:u32)
 }

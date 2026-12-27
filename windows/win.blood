@@ -181,6 +181,17 @@ priv extern service Win {
     fn peek(@ptr mut arg0: [u64], arg1: u64, arg2: u32, arg3: u32, arg4: u32) -> i32 = "PeekMessageW"
     fn translate(@ptr arg0: [u64]) -> i32 = "TranslateMessage"
     fn dispatch(@ptr arg0: [u64]) -> u64 = "DispatchMessageW"
+    fn timer(hwnd:u64,id:u64,interval:u32,callback:u64) -> u64 = "SetTimer"
+    fn kill_timer(hwnd:u64,id:u64) -> i32 = "KillTimer"
+    fn fiber_thread(param:u64,flags:u32) -> u64 = "ConvertThreadToFiberEx"
+    fn end_fiber_thread() -> i32 = "ConvertFiberToThread"
+    fn create_fiber(commit:u64,reserve:u64,flags:u32,entry:u64,param:u64) -> u64 = "CreateFiberEx"
+    fn switch_fiber(fiber:u64) = "SwitchToFiber"
+    fn delete_fiber(fiber:u64) = "DeleteFiber"
+    fn fls_alloc(callback:u64) -> u32 = "FlsAlloc"
+    fn fls_get(index:u32) -> u64 = "FlsGetValue"
+    fn fls_set(index:u32,value:u64) -> i32 = "FlsSetValue"
+    fn fls_free(index:u32) -> i32 = "FlsFree"
     fn key(arg0: u32) -> i16 = "GetKeyState"
     fn drag(arg0: u64, arg1: u32) = "DragAcceptFiles"
     fn drop(arg0: u64, arg1: u32, @ptr mut arg2: [u16], arg3: u32) -> u32 = "DragQueryFileW"
@@ -312,6 +323,7 @@ priv extern service Com {
     @indirect fn present(fp: u64, p: u64, arg0: u32, arg1: u32) -> i32
 }
 priv extern service Callbacks {
+    @c_symbol("bc_modal") fn modal_fn() -> std.ffi.CFn<fn(u64)>
     @c_symbol("bn_picker") fn picker_fn() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("bc_catalog") fn catalog_fn() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("bn_past") fn past_fn() -> std.ffi.CFn<fn(u64) -> u32>
