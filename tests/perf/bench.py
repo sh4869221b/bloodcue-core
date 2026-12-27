@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 CASES = {
     "local": "nv12 pcm-100 pcm-200 rate-change seek-window sidecar filter-track "
              "past-merge past-wire listing sort columns row-ui wanted".split(),
-    "stream": "search playlist fragment".split(),
+    "stream": "search playlist fragment split".split(),
 }
 # Blood passes the target triple to its IR compiler and an @response
 # file to the linker. Use Zig's Clang and the local glibc linker.
@@ -52,8 +52,10 @@ def adapt(work, shared, cases, product):
     if "fn fits_history(video:str,rows:" in history:
         shared = shared.replace('fits_history("sm9",mut answer.rows)', 'fits_history("sm9",answer.rows)')
     if product == "stream" and "pub fn video_fragment(" not in (work / "delivery/movie.blood").read_text():
-        cases = cases.replace("let .Some(out)=delivery.video_fragment(move frame,1,2,i+1) else",
-                              "let out:Vec<u8>=[]\n        if !delivery.append_fragment(mut out,frame,1,2,i+1)")
+        cases = cases.replace("let .Some(out)=delivery.video_fragment(move frame,1,1,i+1) else",
+                              "let out:Vec<u8>=[]\n        if !delivery.append_fragment(mut out,frame,1,1,i+1)")
+    if product == "stream" and "fn segment_buffer(" not in (work / "app/relay/identity.blood").read_text():
+        cases = cases.replace("segment_buffer(source.len()+8,2899968)", "Vec.filled<u8>(source.len()+8,0)")
     (work / "app/micro.blood").write_text(shared)
     (work / "app/cases.blood").write_text(cases)
 
