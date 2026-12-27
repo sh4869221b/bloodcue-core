@@ -133,8 +133,6 @@ Package {
         "GetTickCount64",
         "GetSystemTimeAsFileTime",
         "Sleep",
-        "CreateWaitableTimerExW",
-        "SetWaitableTimer",
         "SetProcessDPIAware",
         "GetModuleHandleW",
         "LoadCursorW",
