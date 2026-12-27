@@ -214,11 +214,27 @@ priv fn player_step(mut app: App, began: u64) -> Step
         catching_up(app.p.v,app.p.t.media) && now<app.last_frame+100 {return .Running}
     if active && app.m.config.comments && app.m.rows.len()>0 && std.perf.now_ns()>=app.p.overlay.due {app.s.dirty=true}
     if active && (app.last_picture!=app.p.v.uploaded || now>=app.last_frame+40) {app.s.dirty=true}
-    if !app.s.dirty && !app.p.dirty {Win.sleep(if active {1u32} else {10u32});return .Running}
+    if !app.s.dirty && !app.p.dirty {
+        if active {Win.sleep(1)} else {wait_idle(app)}
+        return .Running
+    }
     if !draw_main(mut app,now) {fail .Render}
     start_playback(mut app)
     app.p.dirty=false
     .Running
+}
+// While idle, wake as soon as the first picture or a thumbnail arrives.
+// Only the UI thread joins these workers. Preserve the original upper
+// bound on input polling, including on a rejected stream or failed wait.
+priv fn wait_idle(app:App) needs {Win} {
+    let thread=app.opening.task.thread
+    if thread!=0 && app.connection is .Some(net) && delivery_rejected(net.notice) {thread=0}
+    if thread==0 && app.images.active.len()!=0 {thread=app.images.active[0].job.thread}
+    if thread!=0 {
+        let result=Win.wait(thread,10)
+        if result==0 || result==258 {return}
+    }
+    Win.sleep(10)
 }
 priv fn idle_measurement(m:Model,started:u64,priming:bool,elapsed:u64) -> bool {
     started==0 && !priming && m.pending=="" && elapsed>=m.timeout*1000+5000
