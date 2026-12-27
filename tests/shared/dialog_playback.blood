@@ -225,3 +225,29 @@ priv fn contract_dialog_pause(mut app:App) -> bool needs {Win,Callbacks,Com,std.
     log("contract=manual-pause-and-external-focus")
     true
 }
+
+// Replace the actual Media Foundation reader while a group owns a pause.
+// The second file is a copy of the synthetic clip under a different name.
+priv fn contract_dialog_switch(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !child_shortcut(mut app,188,SETTINGS) || !child_click(mut app,SETTINGS,PAUSE_DIALOGS) ||
+        !paused_together(mut app) || app.dialog_pause!=.Owned(app.m.generation) {return false}
+    let first=app.m.generation
+    let replacement=join_path(parent_dir(q.media),"replacement.mp4")
+    request_media(mut app,replacement,.Demo)
+    app.m.pending_demo=true
+    if !settled(mut app) || app.m.media!=replacement || app.m.generation==first ||
+        !paused_together(mut app) || app.dialog_pause!=.Held || !close_child(mut app,SETTINGS) ||
+        !paused_together(mut app) || app.dialog_pause!=.Idle {return false}
+    if !test_click(mut app,PAUSE) || !child_shortcut(mut app,188,SETTINGS) ||
+        !paused_together(mut app) {return false}
+    control_playback(mut app,.Stop)
+    if !close_child(mut app,SETTINGS) || !advance_test(mut app,150) || app.m.media!="" ||
+        app.p.a.running || app.dialog_pause!=.Idle {return false}
+    if !child_shortcut(mut app,188,SETTINGS) || !child_click(mut app,SETTINGS,PAUSE_DIALOGS) ||
+        !close_child(mut app,SETTINGS) || app.m.config.pause_dialogs {return false}
+    request_media(mut app,q.media,.Demo)
+    app.m.pending_demo=true
+    if !wait_playing(mut app) || app.m.media!=q.media {return false}
+    log("contract=dialog-switch-and-stop-no-resume")
+    true
+}

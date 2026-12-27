@@ -16,6 +16,7 @@ $dist = Join-Path $root 'dist'
 $trial = Join-Path ([IO.Path]::GetTempPath()) ('BloodCue-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($trial)
 Copy-Item -LiteralPath (Join-Path $root 'bloodcue-core/testdata/sync.mp4') -Destination $trial
+Copy-Item -LiteralPath (Join-Path $trial 'sync.mp4') -Destination (Join-Path $trial 'replacement.mp4')
 
 function Invoke-ContractTrial {
     param([string]$Exe, [string]$Name, [string]$Step, [string]$Identity, [string[]]$Markers)
@@ -69,6 +70,7 @@ $contract = @(
     'contract=overview-fullscreen-restore-no-browser',
     'contract=windows-video-pixels-clock-overlay','contract=last-window-resumes-video-audio-cues',
     'contract=manual-pause-and-external-focus','contract=shared-ng-list-density-overlay',
+    'contract=dialog-switch-and-stop-no-resume',
     'contract=audio-rollback','contract=follow-manual-current-resume-seek',
     'contract=read-long-body-return-no-seek','contract=scoped-ng-context-list-density-overlay',
     'contract=pin-lookup-undo-history-privacy','contract=clipped-preferences-and-volume-edit','contract=passed'
