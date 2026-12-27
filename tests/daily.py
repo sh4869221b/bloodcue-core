@@ -251,6 +251,13 @@ def probe_metrics(lines):
     result, checks = {}, {}
     expected = {"wic": 32, "color": 256, "draw": 24}
     for line in lines:
+        if line.startswith("frames="):
+            if "dark100" in checks:
+                raise ValueError("Duplicate frame checks")
+            item = fields(line)
+            checks["dark100"] = int(item["frames"])
+            checks["light150"] = int(item["light"])
+            continue
         if not line.startswith("daily="):
             continue
         item = fields(line)
@@ -261,7 +268,8 @@ def probe_metrics(lines):
         checks[tag] = int(item["check"])
         for metric in ("ns", "bytes", "alloc"):
             result[f"{tag}_{metric}"] = int(item[metric]) / count
-    if checks.keys() != expected.keys() or not checks["draw"]:
+    if (checks.keys() != expected.keys() | {"dark100", "light150"} or not checks["draw"]
+            or checks["dark100"] == checks["light150"]):
         raise ValueError("Missing diagnostic data")
     return result, checks
 

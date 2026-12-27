@@ -69,7 +69,7 @@ priv fn daily_steps(mut app:App,speed:bloodcue.SpeedPercent) -> bool needs {Win,
     true
 }
 
-priv fn daily_screen(mut app:App,preview:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+priv fn daily_screen(mut app:App,preview:str) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
     pause(mut app.p,true)
     user_seek(mut app,5*bloodcue.SECOND)
     if !size_player(mut app,1280,790) || !settled(mut app) || app.p.t.state!=.Paused ||
@@ -109,10 +109,32 @@ priv fn daily_screen(mut app:App,preview:str) -> bool needs {Win,Callbacks,Com,s
     for i in 0..count {if !draw_main(mut app,now) {let _=span.end();return false}}
     let d=span.end()
     daily_delta("draw",count,d,app.m.lib.page*1000+app.s.hits.len())
-    true
+    // Read only these two paused synthetic frames, after the timed span.
+    daily_frames(mut app,now)
 }
 
-priv fn probe_daily(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
+priv fn daily_frames(mut app:App,now:u64) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+    if !(app.g.target is .Readback) || !app.m.demo || !app.m.config.offline ||
+        app.web.view!=0 || app.p.t.state!=.Paused || app.p.t.media!=5*bloodcue.SECOND {return false}
+    app.s.focus=0
+    app.s.active=true
+    app.m.notice=""
+    let checks:[u32;2]=[0,0]
+    for i in 0..2u64 {
+        app.s.palette=if i==0 {Theme {}} else {light_palette()}
+        app.s.scale=if i==0 {1.0f32} else {1.5f32}
+        app.s.width=app.g.px.to_f32()/app.s.scale
+        app.s.height=app.g.py.to_f32()/app.s.scale
+        if !draw_main(mut app,now) {return false}
+        let image=read_frame(app.g)
+        if image.len()==0 {return false}
+        checks[i]=std.hash.crc32c(image)
+    }
+    log("frames=${checks[0]} light=${checks[1]}")
+    checks[0]!=checks[1]
+}
+
+priv fn probe_daily(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
     if !q.demo || !q.explicit || basename(q.media)!="sync.mp4" {return 151u8}
     let preview=join_path(parent_dir(q.media),"daily.png")
     if !daily_wic(preview) {return 152u8}

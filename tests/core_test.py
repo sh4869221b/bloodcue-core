@@ -70,12 +70,14 @@ class DailyPlayback(unittest.TestCase):
     def test_native_spans_require_complete_matching_windows(self):
         data = ["daily=wic n=32 ns=960 alloc=32 bytes=512 check=103",
                 "daily=color n=256 ns=512 alloc=256 bytes=0 check=0",
-                "daily=draw n=24 ns=120 alloc=48 bytes=1200 check=9022"]
+                "daily=draw n=24 ns=120 alloc=48 bytes=1200 check=9022",
+                "frames=543 light=321"]
         row, checks = daily.probe_metrics(["unrelated", *data])
         self.assertEqual(row["draw_bytes"], 50)
         self.assertEqual(row["wic_ns"], 30)
-        self.assertEqual(checks, {"wic": 103, "color": 0, "draw": 9022})
-        for invalid in (data[:-1], data + data, [*data[:2], data[2].replace("24", "12")]):
+        self.assertEqual(checks, {"wic": 103, "color": 0, "draw": 9022, "dark100": 543, "light150": 321})
+        for invalid in (data[:-1], data + data, [*data[:2], data[2].replace("24", "12"), data[3]],
+                        [*data[:3], "frames=123 light=123"]):
             with self.assertRaises(ValueError):
                 daily.probe_metrics(invalid)
 
