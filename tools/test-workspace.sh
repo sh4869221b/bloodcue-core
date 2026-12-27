@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Run in the Core checkout, or in the root of either app.
 set -euo pipefail
-: "${BLOOD:?Absolute path to Blood 0.0.24}"
+: "${BLOOD:?Absolute path to Blood 0.0.25}"
 export BLOOD_TOOLCHAIN_AUTO=0
 core="$(cd "$(dirname "$0")/.." && pwd)"
-[[ "$("$BLOOD" --version)" == "blood 0.0.24 "* ]]
+[[ "$("$BLOOD" --version)" == "blood 0.0.25 "* ]]
 if [[ "$(pwd -P)" == "$core" ]]; then
   export BLOODCUE_PRODUCT=Core
 else
