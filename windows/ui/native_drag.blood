@@ -35,10 +35,9 @@ pub fn dispatch_modal(block:u64) {
 
 priv fn dispatch_child_drag(mut app:App,msg:[u64]) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     if app.m.media=="" || app.start_pending || app.p.t.state!=.Playing {return false}
-    let child=false
-    for d in app.windows {
-        if d.s.hwnd==msg[0] && !d.close {child=true;break}
-    }
+    let child=for d in app.windows {
+        if d.s.hwnd==msg[0] && !d.close {break true}
+    } else {false}
     if !child {return false}
     // Three scalar words and a private copy of the win64 MSG. Fall back
     // to ordinary system dispatch if the platform cannot create a fiber.
@@ -58,15 +57,34 @@ priv fn dispatch_child_drag(mut app:App,msg:[u64]) -> bool needs {Win,Callbacks,
     let modal=Win.create_fiber(0,0,1,Callbacks.modal_fn().raw(),block)
     if modal==0 {return false}
     defer {Win.delete_fiber(modal)}
+    let first=app.p.v.uploaded
+    let posted=app.p.stats.presents
+    let start=app.p.t.media/10000
+    let pts=app.p.v.pts/10000
+    let cues=app.p.overlay.clock
+    let next=0u64
     loop {
         Win.switch_fiber(modal)
         if data.read_at(2)!=0 {break}
         if app.p.t.state!=.Playing {continue}
+        let now=std.perf.now_ns()
+        if now<next {continue}
+        // A timer and a motion event can arrive back to back. Avoid
+        // redrawing twice for the same instant while dragging.
+        next=now+4000000
         advance_player(mut app)
         if Win.minimized(app.s.hwnd)==0 && !draw_main(mut app,Win.ticks()) {
             let _=Win.post(msg[0],0x1f,0,0)
             app.s.dirty=true
         }
+    }
+    if app.p.stats.trace {
+        let updates=app.p.v.uploaded-first
+        let presents=app.p.stats.presents-posted
+        let video=app.p.v.pts/10000
+        let clock=app.p.t.media/10000
+        let comments=app.p.overlay.clock
+        log("event=dialog_drag frames=$updates presents=$presents from_ms=$start to_ms=$clock from_pts=$pts to_pts=$video from_cue=$cues to_cue=$comments")
     }
     true
 }

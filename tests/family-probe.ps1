@@ -44,6 +44,23 @@ function Invoke-ContractTrial {
         $trace = $out.GetAwaiter().GetResult()
         $lines = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^(?:contract|probe)=[A-Za-z0-9_-]+$' })
         foreach ($line in $lines) { Write-Host "$Name $line" }
+        if ($Step -ceq 'contract') {
+            $drags = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^event=dialog_drag ' })
+            foreach ($line in $drags) { Write-Host "$Name $line" }
+            if ($env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $p.ExitCode -eq 0) {
+                if ($drags.Count -ne 4) { throw "$Name did not enter all four system move/size loops" }
+                foreach ($line in $drags) {
+                    if ($line -cnotmatch '^event=dialog_drag frames=(\d+) presents=(\d+) from_ms=(\d+) to_ms=(\d+) from_pts=(\d+) to_pts=(\d+) from_cue=(\d+) to_cue=(\d+)$' -or
+                        [int]$Matches[1] -lt 6 -or [int]$Matches[2] -lt 6 -or
+                        [int]$Matches[4] - [int]$Matches[3] -lt 300 -or [int]$Matches[6] - [int]$Matches[5] -lt 300 -or
+                        [int]$Matches[8] - [int]$Matches[7] -lt 300 -or
+                        [Math]::Abs([int]$Matches[4] - [int]$Matches[6]) -gt 150 -or
+                        [Math]::Abs([int]$Matches[4] - [int]$Matches[8]) -gt 120) {
+                        throw "$Name lost frames, cue sync or presentation during a drag"
+                    }
+                }
+            }
+        }
         if ($p.ExitCode -ne 0) { throw "$Name $Step failed, exit $($p.ExitCode)" }
         foreach ($marker in $Markers) {
             if ($lines -cnotcontains $marker) { throw "$Name $Step missing $marker" }
