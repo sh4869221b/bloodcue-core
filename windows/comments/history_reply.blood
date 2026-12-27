@@ -31,7 +31,9 @@ priv fn requested_threads(data:str) -> Vec<bloodcue.ThreadKey> fails {std.json.B
         let fork=target.field("fork")?.as_str()?
         if !bloodcue.ascii_id(id) || !bloodcue.ascii_id(fork) {return []}
         for k in keys {if k.id==id && k.fork==fork {return []}}
-        keys.push(bloodcue.ThreadKey {id:id.clone(),fork:fork.clone()})
+        let disabled=false
+        if target.opt_field("score_disabled")? is .Some(flag) {disabled=flag.as_bool()?}
+        keys.push(bloodcue.ThreadKey {id:id.clone(),fork:fork.clone(),score_disabled:disabled})
     }
     if !stream.at_end() {return []}
     move keys
@@ -57,4 +59,21 @@ test "signed-in targets must be unique, complete and scoped to one movie" {
     let result=r#"{"targets":"[{\"id\":\"1\",\"fork\":\"main\"}]","page":"{\"meta\":{\"status\":200},\"data\":{\"threads\":[{\"id\":\"1\",\"fork\":\"main\",\"comments\":[],\"commentCount\":0}]}}"}"#
     assert page_batch(result,"sm9")?.complete
     assert !page_batch(result,"")?.complete
+}
+
+test "history keeps signed scores, disabled policy and unrated sidecar rows when merging" {
+    let targets=r#"[{"id":"1","fork":"main","score_disabled":true}]"#
+    let raw=r#"{"meta":{"status":200},"data":{"threads":[{"id":"1","fork":"main","comments":[{"body":"A","vposMs":100,"score":-10001,"postedAt":"2024-01-01T00:00:00Z"}]}]}}"#
+    let batch=page_batch(std.json.encode(HistoryReply {targets,page:raw}),"sm9")?
+    assert batch.complete && batch.rows.len()==1
+    let row=batch.rows[0].row.clone()
+    assert row.score is .Some(-10001) && row.score_disabled is .Some(true) && !bloodcue.shared_ng_hidden(row,1)
+    row.origin=std.text.repeat("a",64)
+    let prev=bloodcue.Comment {ms:200,body:"X",origin:std.text.repeat("b",64),posted:row.posted+1,main:true}
+    let merged=past_increment([prev.clone()],[row.clone()],prev.posted,1)
+    assert merged.count==1 && merged.rows[0].score==row.score && merged.rows[1].score is .None
+    let result=merge_history([prev],[row])
+    assert result.ok && result.rows[0].score is .Some(-10001) && result.rows[0].score_disabled is .Some(true)
+    let side=parse_sidecar(r#"[{"body":"X","vposMs":20},{"body":"Y","vposMs":30,"score":-4800}]"#,"sm9","sm9.comments.json")?
+    assert side.complete && !bloodcue.shared_ng_hidden(side.rows[0].row,3) && bloodcue.shared_ng_hidden(side.rows[1].row,2)
 }

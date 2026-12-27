@@ -68,6 +68,7 @@ priv fn reading_header(mut d: Dialog, app: App, b: Rect, tab: ReadingTab) needs 
         return
     }
     let hidden=if app.m.all.len()==0 {""} else {"本文で非表示  ${app.rules.hidden_text} 件     NG非表示  ${app.rules.hidden_posters} 件"}
+    if app.rules.hidden_shared!=0 {hidden="$hidden     共有NG  ${app.rules.hidden_shared} 件"}
     let limit=if d.detail!="" {"    ${d.detail}"} else {""}
     let identity=playback_identity(app.m,app.account)
     let status=source_status(app.m,identity!="")

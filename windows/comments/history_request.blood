@@ -4,7 +4,7 @@ namespace player
 @std.Json(deny_unknown_fields:true)
 priv struct HistoryRead {video:str,before:u64,ticket:ProtectedLogin}
 @derive(std.Json)
-priv struct TargetRef {id:str,fork:str}
+priv struct TargetRef {id:str,fork:str,score_disabled:bool=false}
 @derive(std.Json)
 priv struct HistoryReply {targets:str,page:str}
 
@@ -42,7 +42,7 @@ priv fn history_page(q:HistoryRead,cancel:u64) -> str needs {Win} {
     let data=try {request_bytes(http,req)?} catch {err=>return thread_error(err)}
     let page=std.bytes.to_str(data) ?? return "\"invalid\""
     let targets:Vec<TargetRef>=[]
-    for t in plan.targets {targets.push(TargetRef {id:t.id.clone(),fork:t.fork.clone()})}
+    for t in plan.targets {targets.push(TargetRef {id:t.id.clone(),fork:t.fork.clone(),score_disabled:t.score_disabled})}
     std.json.encode(HistoryReply {targets:std.json.encode(targets),page})
 }
 @c_fn("bc_history")

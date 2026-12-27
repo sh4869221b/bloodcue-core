@@ -22,6 +22,7 @@ priv struct Moderation {
     compiled:Vec<regex.Matcher>=[]
     hidden_text:u64=0
     hidden_posters:u64=0
+    hidden_shared:u64=0
     message:str=""
     invalid_posters:bool=false
     invalid_rules:bool=false

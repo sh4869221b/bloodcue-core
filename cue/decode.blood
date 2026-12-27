@@ -64,10 +64,12 @@ priv const ROW_VIDEO:u32=8
 priv const ROW_USER:u32=16
 priv const ROW_ID:u32=32
 priv const ROW_POSTED:u32=64
+priv const ROW_SCORE:u32=128
 
 priv fn row_field(name: str) -> u32 {
     match name {
         "body" => ROW_BODY
+        "score" => ROW_SCORE
         "vposMs" => ROW_TIME
         "commands" => ROW_COMMANDS
         "id" => ROW_ID
@@ -96,6 +98,7 @@ pub fn parse_raw(item: std.json.Cursor, source: RowSource) -> RawRow fails { std
     let comment_id = ""
     let explicit_id: Option<str> = .None
     let posted = 0u64
+    let score:Option<i64>=.None
     loop {
         let .Some(field) = fields.next_field()? else { break }
         let name = field.key_str()?
@@ -119,6 +122,8 @@ pub fn parse_raw(item: std.json.Cursor, source: RowSource) -> RawRow fails { std
                 count += 1
                 command(mut style, cmd)
             }
+        } else if key == ROW_SCORE {
+            if (try value.as_i64()) is .Ok(n) {score=.Some(n)}
         } else if key == ROW_VIDEO {
             let id = std.text.ascii_lower_str(value.as_str()?.trim())
             if id != "" && !valid_id(id) { fail .Fields }
@@ -138,6 +143,7 @@ pub fn parse_raw(item: std.json.Cursor, source: RowSource) -> RawRow fails { std
     if body == "" { fail .BodyOrTime }
     let row = styled(stamp, body, style)
     row.posted = posted
+    row.score = score
     RawRow { row, user, anonymous: style.anonymous, comment_id, explicit_id }
 }
 
@@ -174,9 +180,11 @@ pub fn response_batch(bytes:[u8],video:str,mut targets:Vec<ThreadKey>) -> Batch 
         if !unique_fields(thread)? {return invalid}
         let id=thread.field("id")?.as_str()?
         let fork=thread.field("fork")?.as_str()?
+        let disabled=false
         for target in mut targets {
             if target.id == id && target.fork == fork && !target.seen {
                 target.seen = true
+                disabled=target.score_disabled
                 break
             }
         } else { return invalid }
@@ -200,6 +208,7 @@ pub fn response_batch(bytes:[u8],video:str,mut targets:Vec<ThreadKey>) -> Batch 
                     obj.thread=id.clone()
                     obj.fork=fork.clone()
                 }
+                if disabled {obj.row.score_disabled=.Some(true)}
                 batch.rows.push(move obj)
             }
             if before==batch.rows.len() && (erased || thread.i64_or("commentCount",0)?!=0) {batch.complete=false}
@@ -258,4 +267,56 @@ test "row keys retain ID alias checks, case-sensitive extras and the full field 
         _=>?
     }
     assert rejected
+}
+
+/// Only the published integer score participates. A video may opt out of
+/// shared moderation without disabling a viewer's own text or poster rules.
+pub fn shared_ng_hidden(row:Comment,level:u64) -> bool {
+    if level==0 || row.score_disabled is .Some(true) {return false}
+    let .Some(n)=row.score else {return false}
+    match level {1=>n <= -10000,2=>n <= -4800,3=>n <= -1000,_=>false}
+}
+test "legacy snapshot bytes and a real zero score remain distinct" {
+    let raw=r#"{"ms":0,"body":"abc","mode":0,"size":26,"rgb":16777215,"invisible":false,"poster":"","origin":"","posted":0,"main":false,"order":0}"#
+    let row=std.json.decode<Comment>(raw)?
+    assert row.score is .None && row.score_disabled is .None && std.json.encode(row)==raw
+    row.score=.Some(0)
+    assert std.json.decode<Comment>(std.json.encode(row))?.score is .Some(0)
+}
+
+test "shared NG levels are inclusive and ignore missing and non-integer scores" {
+    let row=Comment {ms:0,body:"x"}
+    for p in [-10001i64,-10000,-9999,-4801,-4800,-4799,-1001,-1000,-999,0,999] {
+        let raw="{\"body\":\"x\",\"vposMs\":0,\"score\":$p}"
+        for source in [RowSource.Sidecar,RowSource.Public] {
+            row=parse_raw(std.json.Cursor.new(raw),source)?.row
+            assert row.score==.Some(p)
+            assert !shared_ng_hidden(row,0)
+            assert shared_ng_hidden(row,1)==(p <= -10000)
+            assert shared_ng_hidden(row,2)==(p <= -4800)
+            assert shared_ng_hidden(row,3)==(p <= -1000)
+            row.score_disabled=.Some(true)
+            let restored=std.json.decode<Comment>(std.json.encode(row))?
+            assert restored.score==.Some(p) && !shared_ng_hidden(restored,3)
+        }
+    }
+    for extra in ["",",\"score\":null",",\"score\":-1000.1",",\"score\":\"-5000\"",",\"score\":false",",\"score\":-9223372036854775809"] {
+        let raw="{\"body\":\"x\",\"vposMs\":0$extra}"
+        let legacy=parse_raw(std.json.Cursor.new(raw),.Sidecar)?.row
+        assert legacy.score is .None && !shared_ng_hidden(legacy,3)
+    }
+}
+test "guest, signed and historical watch policy reaches the row without being sent to the thread host" {
+    let watch=r#"{"meta":{"status":200},"data":{"video":{"id":"sm9"},"comment":{"ng":{"ngScore":{"isDisabled":true}},"nvComment":{"server":"https://nvcomment.nicovideo.jp","threadKey":"key","params":{"targets":[{"id":"1","fork":"main"}]}}}}}"#
+    let data=r#"{"meta":{"status":200},"data":{"threads":[{"id":"1","fork":"main","comments":[{"body":"A","vposMs":0,"score":-10000}]}]}}"#
+    for raw in [watch.clone(),watch.replace("true","false"),watch.replace("true","\"true\""),watch.replace("\"ng\":","\"other\":")] {
+        let disabled=raw==watch
+        for req in [guest_plan_for(raw,"sm9")?,plan_for(raw,"sm9")?,past_plan_for(raw,"sm9",100)?] {
+            let plan=req.clone().get()?
+            assert !plan.body.contains("ngScore") && !plan.body.contains("disabled")
+            let batch=response_batch(data,"sm9",mut plan.targets)?
+            assert batch.complete && batch.rows.len()==1 && batch.rows[0].row.score is .Some(-10000)
+            assert shared_ng_hidden(batch.rows[0].row,1)!=disabled
+        }
+    }
 }

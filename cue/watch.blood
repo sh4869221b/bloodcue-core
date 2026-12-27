@@ -15,9 +15,15 @@ pub struct Comment {
     posted:u64=0
     main:bool=false
     order:u64=0
+    // Unrated is distinct from zero. Omit both defaults to preserve the
+    // canonical v1 row bytes covered by existing cache and archive tags.
+    @std.Json(omit_empty)
+    score:Option<i64>=.None
+    @std.Json(omit_empty)
+    score_disabled:Option<bool>=.None
 }
 @derive(std.Json)
-pub struct ThreadKey { id: str, fork: str, seen: bool = false }
+pub struct ThreadKey { id: str, fork: str, seen: bool = false, score_disabled: bool = false }
 /// The watch response may choose one of the public hosts. It never
 /// supplies a URL, a port or a path to the transport.
 @derive(Copy, Eq, std.Json)
@@ -71,6 +77,13 @@ priv fn thread_plan(src:[u8],id:str,before:Option<u64>,guest:bool) -> Option<Pla
             if user.as_str()?!="0" {return .None}
         } else if user.as_u64()?!=0 {return .None}
     }
+    let disabled=false
+    if comment.opt_field("ng")? is .Some(ng) && ng.kind()? is .Object &&
+        ng.opt_field("ngScore")? is .Some(policy) && policy.kind()? is .Object &&
+        policy.opt_field("isDisabled")? is .Some(flag) {
+        if !unique_fields(ng)? || !unique_fields(policy)? {return .None}
+        disabled=flag.as_bool() ?? false
+    }
     let nv = comment.field("nvComment")?
     if !unique_fields(nv)? {return .None}
     let .Some(host) = public_server(nv.field("server")?.as_str()?) else { return .None }
@@ -88,7 +101,7 @@ priv fn thread_plan(src:[u8],id:str,before:Option<u64>,guest:bool) -> Option<Pla
         for old in targets {
             if old.id == tid && old.fork == fork { return .None }
         }
-        targets.push(ThreadKey { id: tid, fork })
+        targets.push(ThreadKey { id: tid, fork, score_disabled:disabled })
     }
     if targets.len() == 0 { return .None }
     let out = std.text.Builder.new()
