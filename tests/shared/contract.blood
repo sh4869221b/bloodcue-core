@@ -131,7 +131,7 @@ priv fn contract_comments(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsa
     log("contract=scoped-ng-context-list-density-overlay")
     true
 }
-priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
+priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
     if !q.demo || !q.explicit || basename(q.media)!="sync.mp4" {return 31u8}
     if !probe_pcm_storage() {return 45u8}
     let defaults=Settings {offline:true}
@@ -144,6 +144,7 @@ priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     if !contract_live(mut app) {return 42u8}
     if app.p.audio_ok && app.p.t.source==.Voice && app.p.a.voice!=0 {log("contract=voice-active")}
     else {log("contract=voice-unavailable")}
+    if !contract_moving_windows(mut app) {return 46u8}
     if !contract_transport(mut app) {return 35u8}
     if !contract_windows(mut app) {return 40u8}
     if !contract_audio_failure(mut app) {return 36u8}

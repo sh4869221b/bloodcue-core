@@ -1,0 +1,64 @@
+namespace player
+
+// Read only the player's synthetic video texture. A moving label, a count
+// of calls to Present or an advancing audio clock alone is not a new image.
+priv fn movie_pixels(g:Graphics) -> Vec<u8> needs {Win,Com,FrameRead,std.Unsafe} {
+    read_frame(Graphics {dev:g.dev,ctx:g.ctx,px:g.surface.raster.w,py:g.surface.raster.h,back:g.surface.texture})
+}
+
+priv fn moving_window(mut app:App,id:u64) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    let h=child_hwnd(app,id)
+    if h==0 || Win.visible(h)==0 || app.p.t.state!=.Playing {return false}
+    let start=app.p.t.media
+    let video=app.p.v.pts
+    let posted=app.p.stats.presents
+    let uploaded=app.p.v.uploaded
+    let stamps=app.p.overlay.stamps
+    let voice=app.p.t.source==.Voice
+    let played=app.p.a.played
+    let epochs=app.p.a.epochs
+    let first=movie_pixels(app.g)
+    if first.len()==0 {return false}
+    let begin=Win.ticks()
+    let last=begin
+    let gap=0u64
+    let draws=posted
+    // Run the real message pump with an active auxiliary HWND, including
+    // successive invalidations and a stretch without mouse input.
+    while Win.ticks()-begin<610 {
+        if Win.ticks()-begin<220 && Win.post(h,APP_REDRAW,0,0)==0 {return false}
+        if (player_step(mut app,begin) ?? return false) is .Exit {return false}
+        if app.p.stats.presents!=draws {
+            let now=Win.ticks()
+            gap=std.num.max(gap,now-last)
+            last=now
+            draws=app.p.stats.presents
+        }
+    }
+    let picture=movie_pixels(app.g)
+    let media=app.p.t.media
+    let frames=app.p.v.uploaded-uploaded
+    let presented=app.p.stats.presents-posted
+    let delta=(media-start)/10000
+    let pos=app.p.v.pts/10000
+    let comments=app.p.overlay.clock
+    let clock=media/10000
+    log("probe=window-$id-frames-$frames-present-$presented-delta-$delta-video-$pos-clock-$clock-cues-$comments-gap-$gap")
+    if voice && (app.p.t.source!=.Voice || !app.p.a.running || app.p.a.epochs!=epochs ||
+        app.p.a.played<=played || media!=audio_time(app.p.a)) {return false}
+    app.p.t.state==.Playing && delta>300 && app.p.v.pts>video && frames>=3 && presented>=3 &&
+        picture.len()==first.len() && picture!=first && app.p.overlay.stamps>stamps &&
+        pos<=clock+60 && clock<=pos+150 && comments<=clock && comments+120>=clock &&
+        child_hwnd(app,id)==h && Win.visible(h)!=0
+}
+
+priv fn contract_moving_windows(mut app:App) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    if !child_shortcut(mut app,188,SETTINGS) || !moving_window(mut app,SETTINGS) || !close_child(mut app,SETTINGS) {return false}
+    if !child_shortcut(mut app,73,TITLE_HINT) || !moving_window(mut app,TITLE_HINT) {return false}
+    if !set_rate(mut app,200) || !child_shortcut(mut app,76,COMMENT_LIST) ||
+        !moving_window(mut app,COMMENT_LIST) || !close_child(mut app,TITLE_HINT) ||
+        !moving_window(mut app,COMMENT_LIST) || !close_child(mut app,COMMENT_LIST) {return false}
+    if !set_rate(mut app,100) || app.p.t.state!=.Playing || !attempt_seek(mut app,0) {return false}
+    log("contract=windows-video-pixels-clock-overlay")
+    true
+}

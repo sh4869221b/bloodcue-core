@@ -67,6 +67,7 @@ $contract = @(
     'probe=pcm-ring-reuse-ok',
     'contract=live-region-notification-and-release', 'contract=transport-focus-rate-volume-fullscreen',
     'contract=overview-fullscreen-restore-no-browser',
+    'contract=windows-video-pixels-clock-overlay',
     'contract=audio-rollback','contract=follow-manual-current-resume-seek',
     'contract=read-long-body-return-no-seek','contract=scoped-ng-context-list-density-overlay',
     'contract=pin-lookup-undo-history-privacy','contract=clipped-preferences-and-volume-edit','contract=passed'
