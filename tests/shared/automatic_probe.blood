@@ -80,6 +80,44 @@ priv fn automatic_expiry(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsaf
     true
 }
 
+priv fn delayed_page(app:App,current:str) -> bool {
+    if app.m.all.len()!=64 || app.m.rows.len()!=64 || app.p.overlay.track.cues.len()!=64 ||
+        app.m.all[2].body!=current || app.m.all[2].ms!=500 {return false}
+    for i in 0..63u64 {
+        let j=if i<2 {i} else {i+1}
+        let body="older-page-$i"
+        if app.m.all[j].body!=body || app.m.all[j].ms!=100+i*250 || app.m.rows[j].body!=body {return false}
+    }
+    true
+}
+
+// The mock server holds the page until the actual message pump has
+// presented several new pictures at 2x, keeping the signed row visible.
+priv fn past_in_motion(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let original=app.p.t.speed
+    if app.p.t.state!=.Paused || !attempt_seek(mut app,0) || !change_rate(mut app.p,200) {return false}
+    app.m.config.goal=63
+    app.m.video_id="sm9"
+    pause(mut app.p,false)
+    begin_comments(mut app)
+    let until=Win.ticks()+10000
+    while !(app.flow.past.phase is .Awaiting(_)) {
+        if Win.ticks()>=until || !advance_test(mut app,10) {return false}
+    }
+    let media=app.p.t.media
+    let shown=app.p.stats.presents
+    let uploaded=app.p.v.uploaded
+    while app.p.t.media<media+bloodcue.SECOND/3 || app.p.stats.presents<shown+3 || app.p.v.uploaded<uploaded+3 {
+        if Win.ticks()>=until || !advance_test(mut app,10) {return false}
+    }
+    if app.p.t.state!=.Playing || app.p.t.speed!=200 || !(app.flow.past.phase is .Awaiting(_)) ||
+       !ordinary_row(app,.Session,"signed-sm9") || !no_browser(app) {return false}
+    log("probe=past-wait-during-double-speed")
+    if !wait_ordinary(mut app) || !delayed_page(app,"signed-sm9") || app.p.t.state!=.Playing {return false}
+    pause(mut app.p,true)
+    change_rate(mut app.p,original)
+}
+
 priv fn automatic_past(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     app.m.config.goal=1
     app.m.video_id="sm16"
@@ -87,20 +125,16 @@ priv fn automatic_past(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe}
     if !wait_ordinary(mut app) || !ordinary_row(app,.Session,"signed-sm16") ||
         !app.flow.past_summary.contains("見送り") || app.saves.last!=1 || app.past_guard.stopped {return false}
     log("probe=partial-public-no-past")
-    app.m.video_id="sm9"
-    begin_comments(mut app)
-    if !wait_ordinary(mut app) || app.flow.source!=.Loaded(.Session) || app.flow.seed || app.saves.last!=2 ||
-        app.flow.display_login!=issued_login(app.account) || app.m.all.len()!=2 ||
-        app.m.all[0].body!="older-page" || app.m.all[1].body!="signed-sm9" {return false}
+    if !past_in_motion(mut app) || app.flow.source!=.Loaded(.Session) || app.flow.seed ||
+        app.saves.last!=2 || app.flow.display_login!=issued_login(app.account) {return false}
     let name=join_path(join_path(app.m.profile,"comments"),"sm9.history.json")
     if get_id(name,false).index!=0 {return false}
     history_command(mut app,HISTORY_ADD)
     if lookup_busy(app.flow) {return false}
     if !probe_select_source(mut app,HISTORY_SHOW) || !wait_ordinary(mut app) || !history_view(app.flow) ||
-        app.flow.display_login!=issued_login(app.account) || app.m.all.len()!=2 ||
-        app.m.all[0].body!="older-page" || app.m.all[1].body!="guest-sm9" {return false}
+        app.flow.display_login!=issued_login(app.account) || !delayed_page(app,"guest-sm9") {return false}
     history_command(mut app,HISTORY_REFRESH)
-    if !wait_ordinary(mut app) || get_id(name,false).index==0 || app.m.all.len()!=2 ||
+    if !wait_ordinary(mut app) || get_id(name,false).index==0 || !delayed_page(app,"guest-sm9") ||
         app.flow.display_login!=issued_login(app.account) {return false}
     app.m.config.goal=0
     log("probe=independent-guest-baseline-protected-past")
