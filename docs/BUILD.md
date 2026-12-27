@@ -65,6 +65,10 @@ $ErrorActionPreference = 'Stop'
 
 `windows-smoke.ps1` は通常版の ZIP を展開し、版、アイコン、コミット、同梱ファイルと起動を確認します。`family-probe.ps1` は両製品で同じ契約を使い、Stream では合成検索・HLS も検査します。音声出力のない検証機では HLS の映像・PCM・シークに限る項目があります。実際に音声出力が必要な試験には `-RequireVoice` を指定します。Local の `native-probe.ps1` は一時ディレクトリの使い捨て素材で Windows シェル、再開と削除操作を検査します。
 
+## 日常利用の性能を比較する
+
+各アプリの PR 本文に `[daily-performance]` を含めると、通常の検証に加えて 1080p60 の配布版との比較を実行します。追加の素材と計測用の入口は製品 ZIP に入りません。測定条件、結果、Linux の区間測定と Windows x64 の再現手順は Core リポジトリの `docs/PERFORMANCE.md` にあります。
+
 ## Core のみを検査する
 
 Core のリポジトリのルートで新しい `RUNNER_TEMP` と `GITHUB_ENV` を用意し、同じ要領で `tools/ci-toolchain.sh` の出力を読み込み、`tools/test-workspace.sh` と `python3 -m unittest discover -s tests -p 'core_test.py' -v` を実行します。Core の `cue` と `browse` に Windows SDK やネットワーク権限は必要ありません。
