@@ -53,7 +53,8 @@ priv fn moving_window(mut app:App,id:u64) -> bool needs {Win,Callbacks,Com,Frame
 }
 
 priv fn contract_moving_windows(mut app:App) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
-    if !child_shortcut(mut app,188,SETTINGS) || !moving_window(mut app,SETTINGS) || !close_child(mut app,SETTINGS) {return false}
+    if !child_shortcut(mut app,188,SETTINGS) || !moving_window(mut app,SETTINGS) ||
+        !moving_caption(mut app) || !close_child(mut app,SETTINGS) {return false}
     if !child_shortcut(mut app,73,TITLE_HINT) || !moving_window(mut app,TITLE_HINT) {return false}
     if !set_rate(mut app,200) || !child_shortcut(mut app,76,COMMENT_LIST) ||
         !moving_window(mut app,COMMENT_LIST) || !close_child(mut app,TITLE_HINT) ||
@@ -61,4 +62,40 @@ priv fn contract_moving_windows(mut app:App) -> bool needs {Win,Callbacks,Com,Fr
     if !set_rate(mut app,100) || app.p.t.state!=.Playing || !attempt_seek(mut app,0) {return false}
     log("contract=windows-video-pixels-clock-overlay")
     true
+}
+
+// A held nonclient button can put DefWindowProc into its own nested pump.
+// Only address the synthetic test window. Do not inject global input.
+@c_fn("bc_release_drag")
+pub fn release_drag(block:u64) -> u32 {
+    provide {std.Unsafe} {provide {Win} {
+        let h=std.json.decode_bytes<u64>(input_copy(block)) ?? return 1u32
+        Win.sleep(460)
+        let _=Win.post(h,0x202,0,0)
+        let _=Win.post(h,0x1f,0,0)
+        0u32
+    }}
+}
+priv fn moving_caption(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let h=child_hwnd(app,SETTINGS)
+    let box:[i32;4]=[0;4]
+    if h==0 || Win.window_rect(h,mut box)==0 {return false}
+    let point=((box[0]+70)&65535).to_u64() | (((box[1]+12)&65535).to_u64()<<16)
+    let job=submit(Callbacks.release_drag_fn().raw(),std.json.encode(h))
+    if job.thread==0 {return false}
+    defer {let _=collect(mut job,.Discard)}
+    let start=Win.ticks()
+    let last=start
+    let stall=0u64
+    let first=app.p.v.uploaded
+    if Win.post(h,0xa1,2,point)==0 {return false}
+    while Win.ticks()-start<650 {
+        if (player_step(mut app,start) ?? return false) is .Exit {return false}
+        let now=Win.ticks()
+        stall=std.num.max(stall,now-last)
+        last=now
+    }
+    let n=app.p.v.uploaded-first
+    log("probe=caption-frames-$n-max-step-$stall")
+    ready_job(job) && n>0
 }
