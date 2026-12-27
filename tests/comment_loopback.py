@@ -56,7 +56,7 @@ def response(key, before):
         # 63 older comments over 16 seconds, plus the current row.
         rows = [dict(row, body=f"older-page-{i}", id=f"previous{i}", vposMs=100+250*i,
                      postedAt=f"2021-01-01T00:{i//60:02d}:{i%60:02d}Z") for i in range(63)]
-    if key.endswith(("-sm21", "-sm31")):
+    if key.endswith(("-sm21", "-sm31", "-sm36")):
         # 1,500 total rows across a 20-minute episode. Only a handful
         # overlap the moving 16-second portion of this synthetic movie.
         rows = [dict(row, body=f"{row['body']}-{i}", id=f"{row['id']}{i}",
@@ -83,7 +83,7 @@ class Handler(BaseHTTPRequestHandler):
             require(1 <= size <= 65536, "unexpected length")
             obj = json.loads(self.rfile.read(size))
             key = obj["threadKey"]
-            require(re.fullmatch(r"(?:guest|signed|second|retired)-sm(?:9|1\d|2\d|30|31)", key), "unexpected key")
+            require(re.fullmatch(r"(?:guest|signed|second|retired)-sm(?:9|1\d|2\d|3[0-6])", key), "unexpected key")
             before = obj["additionals"].get("when")
             special = key.startswith("signed-sm") and int(key[9:]) >= 21
             require(before is None or ((special or key == "signed-sm9") and before == 1640995201),
@@ -114,8 +114,12 @@ class Handler(BaseHTTPRequestHandler):
                     "signed-sm26": (403, None),
                     "signed-sm28": (429, "620"),
                     "signed-sm29": (429, "not-a-date"),
+                    "signed-sm33": (502, None),
+                    "signed-sm34": (429, None),
                 }.get(key, (200, None))
             payload = json.dumps(response(key, before)).encode("utf-8")
+            if key == "signed-sm35" and before:
+                payload = b'{"meta":{"status":429}}'
             if key == "retired-sm20":
                 payload = b'{"meta":{"status":401}}'
         except Exception:
@@ -209,7 +213,7 @@ def run(exe, product, trial, server):
 def motion_cases(exe, product, trial, server):
     """Independent storage roots avoid resetting a real or simulated cooldown."""
     command = [str(trial / exe.name)] if os.name == "nt" else ["wine64", str(trial / exe.name)]
-    for number in [21, 21, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]:
+    for number in [21, 21, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]:
         video = f"sm{number}"
         profile = trial / f"BloodCue{product}Probe-Motion-{number}-{len(server.posts)}"
         folder = str(profile) if os.name == "nt" else f"C:\\{trial.name}\\{profile.name}"
@@ -232,19 +236,33 @@ def motion_cases(exe, product, trial, server):
         require(not server.errors and result.returncode == 0 and "probe=motion-ok" in lines,
                 f"{product} {video} motion trial failed ({result.returncode})")
         calls = server.posts[index:]
-        require([key for key, cursor in calls if cursor] == [f"signed-{video}"],
+        expected = [] if number == 32 else [f"signed-{video}"]
+        require([key for key, cursor in calls if cursor] == expected,
                 f"{video} unexpected repeat or missing page")
         require(("guest-sm10", None) not in calls, "cooldown ignored by second product")
         rate = json.loads((profile / "BloodCue-past-requests.json").read_text())
         require(set(rate) == {"version", "started", "until", "restricted"} and
                 started <= rate["started"] <= time.time()*1000, "unexpected rate state")
-        minimum = {22: 367, 23: 908, 24: 420, 28: 620, 29: 900, 30: 300}.get(number, 0)
+        if number in (21, 36):
+            require(calls.count((f"signed-{video}", None)) == 1 and
+                    calls.count((f"guest-{video}", None)) == 1, "NG setting caused an extra fetch")
+            files = list(profile.rglob(f"{video}.json"))
+            require(len(files) == 1, "missing independent guest snapshot")
+            public = json.loads(files[0].read_bytes())["rows"]
+            require(len(public) == 1000 and all(r["body"].startswith("guest-") for r in public) and
+                    sum(r["score"] == -4800 for r in public) == 40 and
+                    all(r.get("score_disabled", False) == (number == 36) for r in public),
+                    "public snapshot lost the guest scores or video policy")
+        if number == 32:
+            require(calls.count(("signed-sm32", None)) == 1, "watch rejection retried with a thread key")
+        minimum = {22: 367, 23: 908, 24: 420, 28: 620, 29: 900, 30: 300, 33: 300,
+                   34: 900, 35: 900}.get(number, 0)
         if minimum:
             require(rate["started"] + minimum*1000 <= rate["until"] <= time.time()*1000+(minimum+4)*1000,
                     f"{video} lost cooldown or ignored Retry-After")
         else:
             require(rate["until"] == 0, f"{video} spurious penalty")
-        require(len(list(profile.rglob("*.past"))) == (1 if number == 21 else 0),
+        require(len(list(profile.rglob("*.past"))) == (1 if number in (21, 36) else 0),
                 f"{video} unexpected archive publication")
         for path in profile.rglob("*.json"):
             require(not any(token in path.read_bytes() for token in PRIVATE),
