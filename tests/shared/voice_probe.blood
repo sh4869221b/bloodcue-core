@@ -34,7 +34,6 @@ priv fn probe_pcm_storage() -> bool needs {Win,Com,std.Unsafe} {
 /// Use the included synchronization clip, at zero output gain. The
 /// packaged player has no test mode and no failure injection.
 priv fn probe_voice(path:str) -> bool needs {Win,Com,std.Unsafe} {
-    if !probe_pcm_storage() {return false}
     let p=Playback {}
     p.a.muted=true
     defer {close_audio(mut p.a)}

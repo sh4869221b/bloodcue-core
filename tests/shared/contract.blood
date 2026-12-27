@@ -133,6 +133,7 @@ priv fn contract_comments(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsa
 }
 priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     if !q.demo || !q.explicit || basename(q.media)!="sync.mp4" {return 31u8}
+    if !probe_pcm_storage() {return 45u8}
     let defaults=Settings {offline:true}
     if !atomic_write(join_path(q.profile,"settings.json"),std.json.encode(defaults),.Create) {return 32u8}
     let app=App {}

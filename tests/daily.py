@@ -105,12 +105,49 @@ def counters(proc):
             and kernel.K32GetProcessMemoryInfo(handle, memory, ctypes.sizeof(memory))):
         raise ctypes.WinError(ctypes.get_last_error())
     return dict(cpu_ms=(system.value + user.value) / 10000,
-                peak_mib=memory[1] / 1048576, read_bytes=io[3], write_bytes=io[4],
+                peak_mib=memory[1] / 1048576, working_mib=memory[2] / 1048576,
+                read_bytes=io[3], write_bytes=io[4],
                 reads=io[0], writes=io[1])
 
 
+def fields(line):
+    return dict(item.split("=", 1) for item in line.split() if "=" in item)
+
+
+def post_seek(proc, product, forward):
+    # Post only to this test child's main window. Never send system-wide
+    # keyboard events or interact with a foreground app or existing player.
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    user.FindWindowExW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p]
+    user.FindWindowExW.restype = ctypes.c_void_p
+    previous = None
+    while True:
+        hwnd = user.FindWindowExW(None, previous, f"BloodCue{product}Window", None)
+        if not hwnd or proc.poll() is not None:
+            raise RuntimeError("Isolated test window not found")
+        previous = hwnd
+        owner = ctypes.c_ulong()
+        win = ctypes.c_void_p(hwnd)
+        user.GetWindowThreadProcessId(win, ctypes.byref(owner))
+        if owner.value == proc.pid:
+            key = 0x27 if forward else 0x25
+            start = time.perf_counter_ns()
+            if not user.PostMessageW(win, 0x100, key, 1):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return start
+
+
+def check_seek(row, old, forward):
+    at = int(row["media_ms"])
+    step = (at-old) * (1 if forward else -1)
+    if (not 4000 <= step <= 6000 or int(row["comment_ms"]) != at
+            or not 0 <= at - int(row["video_ms"]) <= 100):
+        raise ValueError("Seek did not produce a matching video and comment clock")
+    return at
+
+
 def parse(lines, product, speed):
-    rows = [dict(field.split("=", 1) for field in line.split() if "=" in field) for line in lines]
+    rows = [fields(line) for line in lines]
     ticks = [r for r in rows if r.get("event") == "tick"]
     if len(ticks) < 2 or not any(r.get("event") == "close" for r in rows):
         raise ValueError("Incomplete playback")
@@ -134,10 +171,10 @@ def parse(lines, product, speed):
     return dict(video=video, audio=t["audio_master"], **result)
 
 
-def play(exe, product, movie, isolated, speed, software):
+def play(exe, product, movie, isolated, speed, software, seek=False):
     profile(isolated, product)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("BLOOD_")}
-    env.update(BLOOD_TRACE="1", BLOOD_POC_SPEED=str(speed), BLOOD_POC_SECONDS="5",
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("BLOOD_", "BLOODCUE_"))}
+    env.update(BLOOD_TRACE="1", BLOOD_POC_SPEED=str(speed), BLOOD_POC_SECONDS="7" if seek else "5",
                BLOOD_SOFTWARE="1" if software else "0")
     cmd = [exe, "--profile-dir", isolated, movie if movie else "--demo"]
     before = time.perf_counter_ns()
@@ -146,13 +183,32 @@ def play(exe, product, movie, isolated, speed, software):
         timer = threading.Timer(45, proc.kill)
         timer.start()
         lines = []
-        start = sample = None
+        start = sample = first = sent = None
+        seeks = {}
+        forward = speed == 1  # at 4 s, jump from 4 to 9 or from 8 to 3
+        old = 0
         try:
             for line in proc.stdout:
                 if line.startswith("event=start "):
                     start = (time.perf_counter_ns() - before) / 1e6
                 if line.startswith("event=tick "):
+                    if sent is not None:
+                        continue  # keep seek work separate from steady playback
                     sample = counters(proc)
+                    tick = fields(line)
+                    elapsed = int(tick["elapsed_ms"])
+                    if first is None and start is not None:
+                        first = elapsed, sample["cpu_ms"]
+                    if seek and elapsed >= 4000:
+                        old = int(tick["media_ms"])
+                        sent = post_seek(proc, product, forward)
+                elif line.startswith("event=seek ") and sent is not None:
+                    delay = (time.perf_counter_ns() - sent) / 1e6
+                    old = check_seek(fields(line), old, forward)
+                    seeks["forward_ms" if forward else "back_ms"] = delay
+                    if len(seeks) == 1:
+                        forward = not forward
+                        sent = post_seek(proc, product, forward)
                 lines.append(line)
             if proc.wait() != 0 or start is None or sample is None:
                 raise RuntimeError("Player timed out or failed before the first presentation")
@@ -160,12 +216,16 @@ def play(exe, product, movie, isolated, speed, software):
             timer.cancel()
             if proc.poll() is None:
                 proc.kill()
+    if first is None or (seek and len(seeks) != 2):
+        raise ValueError("Missing playback or seek measurements")
     result = parse(lines, product, speed)
     if software and result["video"] != "CPU":
         raise ValueError("Software diagnostic was not active")
     # Use the last tick for both the process sample and presentation data.
     total = start + result["elapsed_ms"]
-    return dict(start_ms=start, **result, **sample,
+    steady = 100 * (sample["cpu_ms"] - first[1]) / (result["elapsed_ms"] - first[0])
+    return dict(start_ms=start, **result, **sample, **seeks,
+                steady_cpu_one_core_pct=steady,
                 cpu_one_core_pct=100 * sample["cpu_ms"] / total,
                 presents_s=1000 * result["presents"] / result["elapsed_ms"])
 
@@ -187,6 +247,7 @@ def main():
     ap.add_argument("--reference", type=Path, help="Already downloaded release ZIP")
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--software", action="store_true", help="Force the CPU path in both players")
+    ap.add_argument("--seek", action="store_true", help="After the playback sample, post arrow keys to the test child only")
     a = ap.parse_args()
     if sys.platform != "win32" or ctypes.sizeof(ctypes.c_void_p) != 8 or a.runs < 3:
         ap.error("Run on Windows with 64-bit Python and at least three trials")
@@ -204,13 +265,15 @@ def main():
         players = [extract(reference, digest, a.product, root / "release"),
                    extract(a.candidate, a.sha256, a.product, root / "pr")]
         movie = folder(root) if a.product == "Local" else None
+        for exe in players:
+            play(exe, a.product, movie, root / f"warm-{exe.parent.name}", 1, a.software)
         for speed in (1, 2):
             data = {"release": [], "pr": []}
             for run in range(a.runs):
                 for exe in (players if run % 2 == 0 else reversed(players)):
                     label = exe.parent.name
                     trial = root / f"{label}-{speed}-{run}"
-                    row = play(exe, a.product, movie, trial, speed, a.software)
+                    row = play(exe, a.product, movie, trial, speed, a.software, a.seek)
                     data[label].append(row)
                     print("sample", speed, label, run, json.dumps(row), flush=True)
             if any(data["release"][0][k] != data["pr"][0][k] for k in ("video", "audio")):

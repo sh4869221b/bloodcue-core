@@ -64,6 +64,14 @@ class DailyPlayback(unittest.TestCase):
                 self.assertTrue(settings["offline"] and settings["muted"])
                 self.assertEqual(settings["fps"], 60)
 
+    def test_seek_requires_a_new_picture_and_aligned_comments(self):
+        updated = daily.fields("event=seek media_ms=9200 video_ms=9183 comment_ms=9200")
+        self.assertEqual(daily.check_seek(updated, 4200, True), 9200)
+        self.assertEqual(daily.check_seek(updated, 14200, False), 9200)
+        for change in (dict(comment_ms=4200), dict(video_ms=4200), dict(media_ms=4200)):
+            with self.assertRaises(ValueError):
+                daily.check_seek(updated | change, 4200, True)
+
     def test_comparisons_require_real_progress_and_same_backend(self):
         values = dict.fromkeys(daily.METRICS, 10)
         values.update(rate_pct=200, media_ms=9800, length_ms=16000, cues=64, visible_max=16, audio_master="false")
