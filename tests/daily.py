@@ -242,13 +242,71 @@ def play(exe, product, movie, isolated, speed, software, seek=False):
                 presents_s=1000 * result["presents"] / result["elapsed_ms"])
 
 
+def quartiles(values):
+    return [round(v, 3) for v in quantiles(values, n=4, method="inclusive")]
+
+
+def probe_metrics(lines):
+    """Time only the work inside the pinned test binaries' matching spans."""
+    result, checks = {}, {}
+    expected = {"wic": 32, "color": 256, "draw": 24}
+    for line in lines:
+        if not line.startswith("daily="):
+            continue
+        item = fields(line)
+        tag = item["daily"]
+        count = int(item["n"])
+        if tag not in expected or count != expected[tag] or tag in checks:
+            raise ValueError("Unexpected diagnostic span")
+        checks[tag] = int(item["check"])
+        for metric in ("ns", "bytes", "alloc"):
+            result[f"{tag}_{metric}"] = int(item[metric]) / count
+    if checks.keys() != expected.keys() or not checks["draw"]:
+        raise ValueError("Missing diagnostic data")
+    return result, checks
+
+
+def probe_trials(product, binaries, runs, software):
+    with tempfile.TemporaryDirectory(prefix="BloodCue-render-") as d:
+        root = Path(d)
+        players = []
+        for label, path, digest in (("release", *binaries[:2]), ("pr", *binaries[2:])):
+            directory = root / label
+            directory.mkdir()
+            exe = directory / f"BloodCue{product}Probe.exe"
+            shutil.copyfile(path, exe)
+            verify(exe, digest)
+            shutil.copyfile(VIDEO, directory / "sync.mp4")
+            (directory / "daily.png").write_bytes(sample_thumbnail())
+            players.append((label, exe))
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("BLOOD_", "BLOODCUE_"))}
+        env.update(BLOOD_TRACE="1", BLOODCUE_DAILY="1", BLOOD_SOFTWARE="1" if software else "0")
+        data = {label: [] for label, _ in players}
+        first = None
+        for i in range(-1, runs):
+            for label, exe in (players if i % 2 == 0 else reversed(players)):
+                trial = root / f"BloodCue{product}Probe-{label}-{i}"
+                command = [exe, "--profile-dir", trial, "--demo"]
+                trace = subprocess.check_output(command, cwd=exe.parent, env=env, timeout=60,
+                                                text=True, encoding="utf-8", errors="replace")
+                row, checks = probe_metrics(trace.splitlines())
+                if first is None:
+                    first = checks
+                    print("probe-checks", checks, flush=True)
+                if checks != first:
+                    raise ValueError("Mismatched thumbnail, color or UI fixture")
+                if i >= 0:
+                    data[label].append(row)
+                    print("probe-sample", label, i, json.dumps(row), flush=True)
+        for label, rows in data.items():
+            result = {k: quartiles([row[k] for row in rows]) for k in rows[0]}
+            print("probe-quartiles", label, json.dumps(result), flush=True)
+
+
 def summary(rows):
     if len({(r["video"], r["audio"]) for r in rows}) != 1:
         raise ValueError("Mixed video/audio backends. Compare like-for-like runs only.")
-    def stats(values):
-        q1, mid, q3 = quantiles(values, n=4, method="inclusive")
-        return [round(v, 3) for v in (q1, mid, q3)]
-    return {k: stats([r[k] for r in rows]) for k in rows[0] if k not in ("video", "audio")}
+    return {k: quartiles([r[k] for r in rows]) for k in rows[0] if k not in ("video", "audio")}
 
 
 def main():
@@ -259,6 +317,8 @@ def main():
     ap.add_argument("--reference", type=Path, help="Already downloaded release ZIP")
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--motion", nargs=2, metavar=("CLIP", "SHA256"), help="Alternate fixture from perf/motion.py")
+    ap.add_argument("--probes", nargs=4, metavar=("OLD_EXE", "OLD_SHA", "NEW_EXE", "NEW_SHA"),
+                    help="Also compare redraws, WIC and container metadata in the diagnostic binaries")
     ap.add_argument("--software", action="store_true", help="Force the CPU path in both players")
     ap.add_argument("--seek", action="store_true", help="After the playback sample, post arrow keys to the test child only")
     a = ap.parse_args()
@@ -267,6 +327,9 @@ def main():
     video, expected = (Path(a.motion[0]), a.motion[1]) if a.motion else (VIDEO, VIDEO_SHA)
     verify(video, expected)
     print("video-sha256", expected, flush=True)
+    if a.probes:
+        verify(VIDEO, VIDEO_SHA)
+        probe_trials(a.product, a.probes, a.runs, a.software)
     version, digest = VERSIONS[a.product]
     with tempfile.TemporaryDirectory(prefix="BloodCue-daily-") as temp:
         root = Path(temp)

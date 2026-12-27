@@ -67,6 +67,18 @@ class DailyPlayback(unittest.TestCase):
             self.assertEqual(len(list(cache.glob("*.img"))), 32)
             self.assertEqual((cache / "sm23000000.img").read_bytes()[16:24].hex(), "00000140000000b4")
 
+    def test_native_spans_require_complete_matching_windows(self):
+        data = ["daily=wic n=32 ns=960 alloc=32 bytes=512 check=103",
+                "daily=color n=256 ns=512 alloc=256 bytes=0 check=0",
+                "daily=draw n=24 ns=120 alloc=48 bytes=1200 check=9022"]
+        row, checks = daily.probe_metrics(["unrelated", *data])
+        self.assertEqual(row["draw_bytes"], 50)
+        self.assertEqual(row["wic_ns"], 30)
+        self.assertEqual(checks, {"wic": 103, "color": 0, "draw": 9022})
+        for invalid in (data[:-1], data + data, [*data[:2], data[2].replace("24", "12")]):
+            with self.assertRaises(ValueError):
+                daily.probe_metrics(invalid)
+
     def test_seek_requires_a_new_picture_and_aligned_comments(self):
         updated = daily.fields("event=seek media_ms=9200 video_ms=9183 comment_ms=9200")
         self.assertEqual(daily.check_seek(updated, 4200, True), 9200)
