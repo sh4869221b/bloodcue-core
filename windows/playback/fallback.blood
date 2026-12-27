@@ -79,23 +79,37 @@ priv fn bgra_eight(c: Coefficients, y: [u8], uv: [u8]) -> simd<u32, 8> {
     ])
 }
 
+// Input rows and the output row cover just the aligned part of the crop.
+// Load adjacent Y and UV bytes once, then widen two groups of eight pixels.
+priv fn direct_pixels(c: Coefficients, y: [u8], uv: [u8], mut dst: [u32]) {
+    let x = 0u64
+    while x < dst.len() {
+        let light = std.simd.u8x16.to_array(std.simd.u8x16.load(y,x))
+        let pairs = std.simd.u8x16.to_array(std.simd.u8x16.load(uv,x))
+        let first = bgra_eight(c,light[0..8],pairs[0..8])
+        let last = bgra_eight(c,light[8..16],pairs[8..16])
+        std.simd.u32x8.store_slice(first, mut dst, x)
+        std.simd.u32x8.store_slice(last, mut dst, x+8)
+        x += 16
+    }
+}
+
 priv fn convert_nv12(mut s: Software) {
     let base = s.stride * s.height
-    let end = if s.direct { s.out_w / 8 * 8 } else { 0u64 }
+    let end = if s.direct { s.out_w / 16 * 16 } else { 0u64 }
     for y in 0..s.out_h {
         let row = source_row(s,y)
         let luma = row * s.stride
         let chroma = base + (row/2) * s.stride
         let start = y * s.out_w
-        let x = 0u64
-        while x < end {
-            let col = s.x[0] + x
-            let pixels = bgra_eight(s.coeff, s.source[luma+col..luma+col+8], s.source[chroma+col..chroma+col+8])
-            std.simd.u32x8.store_slice(pixels, mut s.bgra, start+x)
-            x += 8
+        if end != 0 {
+            let start_y = luma + s.x[0]
+            let start_uv = chroma + s.x[0]
+            direct_pixels(s.coeff, s.source[start_y..start_y+end],
+                s.source[start_uv..start_uv+end], mut s.bgra[start..start+end])
         }
         // Preserve the original sample coordinates for rescaling, odd
-        // crop origins and the final one to seven pixels in a row.
+        // crop origins and the final one to fifteen pixels in a row.
         for tail in end..s.out_w {
             let col = s.x[tail]
             let uv = chroma + (col/2)*2
