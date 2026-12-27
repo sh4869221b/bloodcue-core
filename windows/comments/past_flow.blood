@@ -31,7 +31,7 @@ priv fn accept_past_result(mut flow: CommentFlow, video: str, key: str, move raw
 }
 
 priv fn past_busy(flow: CommentFlow) -> bool { !(flow.past.phase is .Idle) }
-priv fn publishing_past(flow: CommentFlow) -> bool { flow.past.phase is .Working(.Publish) }
+priv fn publishing_past(flow:CommentFlow) -> bool {flow.past.phase is .Working(.Publish) | .Working(.View)}
 
 priv fn discard_past(mut flow:CommentFlow) needs {Win} {
     retire(mut flow.stale,mut flow.past.job)
@@ -62,25 +62,28 @@ priv fn stop_past(mut app:App,message:str,block:bool) needs {Win,Com,std.Unsafe}
 }
 priv fn past_payload(mut app: App, action: PastAction) needs { Win, Callbacks, Com, std.Unsafe } {
     let p = app.flow.past
-    let need=if action is .Base {p.goal} else {std.num.min(p.goal - p.cached - p.staged,bloodcue.MAX_ROWS-p.rows.len())}
-    let query = PastPayload {
-        action, profile: app.m.profile.clone(), video: p.id.clone(), before: p.before,
-        need, tag:p.tag.clone(),
-        archive:if action is .Page {.None} else {app.account.current.clone()}
+    let need=if action==.Base {p.goal} else if action==.Page {std.num.min(p.goal-p.cached-p.staged,bloodcue.MAX_ROWS-p.total)} else {0u64}
+    let query=PastPayload {
+        action, profile:if action==.View {""} else {app.m.profile.clone()},video:p.id.clone(),
+        before:p.before,need,tag:p.tag.clone(),
+        archive:if action is .Base | .Publish {app.account.current.clone()} else {.None}
     }
-    if action is .Page {
-        let phase = std.mem.replace(mut app.flow.past.phase, PastPhase.Idle)
-        let .Received(page) = move phase else { stop_past(mut app, PAST_BAD, true); return }
-        query.page = move page
+    let extra=""
+    if action==.Page {
+        let phase=std.mem.replace(mut app.flow.past.phase,PastPhase.Idle)
+        let .Received(page)=move phase else {stop_past(mut app,PAST_BAD,true);return}
+        extra=move page
+    } else if action==.View {
+        extra=std.mem.replace(mut app.flow.past.signed,"")
     }
-    // Encoding finishes synchronously. Keep the original rows for the
-    // publication acknowledgement, without cloning every string on the UI.
-    query.rows = std.mem.take(mut app.flow.past.rows)
-    let payload = std.json.encode(query)
-    app.flow.past.rows = move query.rows
-    app.flow.past.job = submit(Callbacks.past_fn().raw(), payload)
+    // Only header scalars are encoded here. The worker marshals the
+    // complete history and page. Keep a copy until the save is confirmed.
+    let payload="${std.json.encode(query)}\n${app.flow.past.workspace}\n$extra"
+    if action!=.Publish {app.flow.past.workspace=""}
+    app.flow.past.job=submit(Callbacks.past_fn().raw(),payload)
     if app.flow.past.job.thread == 0 {
-        stop_past(mut app, "過去分を処理できません。履歴は変更していません", false)
+        let message=if action==.View {"表示を更新できませんでした"} else {"過去分を処理できません。履歴は変更していません"}
+        stop_past(mut app,message,false)
         return
     }
     app.flow.past.phase = .Working(action)
@@ -89,30 +92,31 @@ priv fn past_payload(mut app: App, action: PastAction) needs { Win, Callbacks, C
 
 priv fn past_progress(p:PastFetch) -> str {
     let count=p.cached+p.staged
-    if p.phase is .Working(.Publish) {return "過去分 $count / ${p.goal} 件   今回保存 ${p.staged} 件"}
+    if p.staged!=0 && p.phase is .Working(.Publish) | .Working(.View) {return "過去分 $count / ${p.goal} 件   今回保存 ${p.staged} 件"}
     if p.staged==0 {return "過去分 $count / ${p.goal} 件   保存済み ${p.cached} 件"}
     "過去分 $count / ${p.goal} 件   未保存 ${p.staged} 件"
 }
-priv fn past_success(mut app:App) needs {Win,Callbacks,std.Unsafe} {
-    let p=std.mem.replace(mut app.flow.past,PastFetch {})
-    let summary = past_progress(p)
+priv fn finish_past(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
     if app.flow.source==.Loaded(.Session) {
-        // The private display wins on duplicate IDs. Never substitute the
-        // public baseline for the current rows or promote this union to a seed.
-        let older=[r.clone() for r in p.rows if r.posted<p.boundary && !p.baseline.contains(r.origin)]
-        if older.len()!=0 {
-            let merged=merge_history(app.m.all,older)
-            if !merged.ok {
-                app.flow.past_summary="$summary   ·   $PAST_CAPACITY"
-                refresh_dialogs(mut app)
-                return
-            }
-            app.m.all=move merged.rows
+        app.flow.past_summary="表示する過去分を確認しています…"
+        past_payload(mut app,.View)
+        return
+    }
+    let w=std.json.decode<PastWorkspace>(app.flow.past.workspace) ?? PastWorkspace {video:""}
+    if w.video!=app.m.video_id || w.rows.len()!=app.flow.past.total {stop_past(mut app,PAST_BAD,false);return}
+    past_success(mut app,move w.rows)
+}
+priv fn past_success(mut app:App,move rows:Vec<bloodcue.Comment>) needs {Win,Callbacks,std.Unsafe} {
+    let p=std.mem.replace(mut app.flow.past,PastFetch {})
+    let summary=past_progress(p)
+    if app.flow.source==.Loaded(.Session) {
+        if rows.len()!=0 {
+            app.m.all=move rows
             app.m.source="ログイン取得（保存なし） · 過去分を含む"
             apply_filters(mut app)
         }
     } else {
-        let result=CommentData {ok:true,complete:true,matched:true,rows:move p.rows,added:p.staged,saved:p.staged>0}
+        let result=CommentData {ok:true,complete:true,matched:true,rows:move rows,added:p.staged,saved:p.staged>0}
         install_rows(mut app,.Past,move result)
         app.flow.display_login=p.login
     }
@@ -122,10 +126,10 @@ priv fn past_success(mut app:App) needs {Win,Callbacks,std.Unsafe} {
 }
 priv fn next_past(mut app: App, now: u64, action: PastAction) needs { Win, Callbacks, Com, std.Unsafe } {
     if action is .Base {
-        if app.flow.past.cached == app.flow.past.goal { past_success(mut app); return }
+        if app.flow.past.cached == app.flow.past.goal { finish_past(mut app); return }
     }
     let p = app.flow.past
-    let rows = p.rows.len()
+    let rows = p.total
     if action is .Page {
         if p.staged == 0 {
             let reason = p.reason.clone()
@@ -154,12 +158,27 @@ priv fn update_past_wait(mut app:App,now:u64) {
 priv fn take_past(mut app: App, now: u64, action: PastAction) needs { Win, Callbacks, Com, std.Unsafe } {
     if !ready_job(app.flow.past.job) { return }
     let data = collect(mut app.flow.past.job, .Receive)
-    let answer = std.json.decode_bytes<PastResponse>(data) ?? PastResponse { error: PAST_BAD, block: action is .Page }
-    if answer.error != "" { stop_past(mut app, answer.error, answer.block); return }
+    if action==.View {
+        let view=std.json.decode_bytes<PastResponse>(data) ?? PastResponse {error:PAST_BAD}
+        if view.error!="" {
+            let text="${past_progress(app.flow.past)}   ·   ${view.error}"
+            stop_past(mut app,text,false)
+        } else {past_success(mut app,move view.rows)}
+        return
+    }
+    let raw=std.bytes.to_str(data) ?? ""
+    let end=raw.find("\n") ?? raw.len()
+    let answer=std.json.decode<PastResponse>(raw[0..end]) ?? PastResponse {error:PAST_BAD,block:action==.Page}
+    if answer.error!="" {stop_past(mut app,answer.error,answer.block);return}
+    if end==raw.len() || answer.total>bloodcue.MAX_ROWS || (action!=.Publish && answer.total==0) {
+        stop_past(mut app,PAST_BAD,true)
+        return
+    }
     match action {
+        .View=>return
         .Publish => {
-            if answer.count != app.flow.past.rows.len() { stop_past(mut app, HISTORY_FAILED, false); return }
-            past_success(mut app)
+            if answer.count != app.flow.past.total { stop_past(mut app, HISTORY_FAILED, false); return }
+            finish_past(mut app)
             return
         }
         .Base => {
@@ -172,7 +191,8 @@ priv fn take_past(mut app: App, now: u64, action: PastAction) needs { Win, Callb
         }
     }
     app.flow.past.before = answer.next
-    app.flow.past.rows = move answer.rows
+    app.flow.past.total=answer.total
+    app.flow.past.workspace=raw[end+1..raw.len()].clone()
     next_past(mut app, now, action)
     refresh_dialogs(mut app)
 }
@@ -216,7 +236,7 @@ priv fn service_past(mut app: App) needs { Win, Callbacks, Com, std.Unsafe } {
         update_past_wait(mut app,now)
         refresh_dialogs(mut app)
     }
-    if app.flow.past.until != 0 && now >= app.flow.past.until && !publishing_past(app.flow) {
+    if app.flow.past.until != 0 && now >= app.flow.past.until && !(app.flow.past.phase is .Working(.Publish)) {
         stop_past(mut app, PAST_TIME, true)
         return
     }
@@ -239,24 +259,18 @@ priv fn service_past(mut app: App) needs { Win, Callbacks, Com, std.Unsafe } {
                 refresh_dialogs(mut app)
                 return
             }
-            app.flow.past.rows=app.m.all.clone()
             past_payload(mut app,.Base)
         }
         .PublicSeed => {
             if !ready_job(app.flow.past.job) {return}
-            let seed=receive_comments(mut app.flow.past.job)
-            if !seed.ok && seed.error!="" && seed.error!=PAST_BAD {
-                stop_past(mut app,seed.error,seed.error!=PAST_WAIT)
+            let seed=std.bytes.to_str(collect(mut app.flow.past.job,.Receive)) ?? ""
+            if !seed.starts_with("{") {
+                let issue=if seed=="" {PAST_BAD} else {seed.clone()}
+                stop_past(mut app,issue,issue!=PAST_WAIT && issue!=PAST_UNVERIFIED)
                 return
             }
-            if !seed.ok || !seed.complete || !seed.matched || !history_valid(seed.rows) || past_boundary(seed.rows)==0 {
-                stop_past(mut app,"公開コメントの取得範囲を確認できないため、過去分を見送りました",false)
-                return
-            }
-            for r in seed.rows {let _=app.flow.past.baseline.insert_str_view(r.origin)}
-            app.flow.past.boundary=past_boundary(seed.rows)
-            app.flow.past.rows=seed.rows.clone()
-            accept_snapshot(mut app,move seed.rows)
+            app.flow.past.workspace=seed.clone()
+            enqueue_snapshot(mut app,move seed)
             past_payload(mut app,.Base)
         }
         .Awaiting(key) => {
@@ -315,7 +329,7 @@ test "past status marks staged pages as unsaved until publication completes" {
 priv fn measure_past(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
     let stage=match app.flow.past.phase {
         .Idle=>0u64,.Pending=>1,.PublicSeed=>2,.Working(.Base)=>3,.Delay=>4,
-        .Awaiting(_)=>5,.Received(_)=>6,.Working(.Page)=>7,.Working(.Publish)=>8
+        .Awaiting(_)=>5,.Received(_)=>6,.Working(.Page)=>7,.Working(.Publish)=>8,.Working(.View)=>9
     }
     let begin=std.perf.now_ns()
     service_past(mut app)

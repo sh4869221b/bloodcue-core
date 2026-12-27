@@ -10,7 +10,7 @@ priv const PAST_BUDGET:str="3 ページの上限に達しました"
 priv const PAST_PAGE_SIZE:str="1 ページの追加上限（500 件）に達しました"
 priv const PAST_CAPACITY:str="履歴の上限（15,000 件）に達しました"
 @derive(Copy, Eq, std.Json)
-priv enum PastAction { Base, Page, Publish }
+priv enum PastAction { Base, Page, Publish, View }
 
 /// The private page key and the result never coexist. A reply consumes
 /// its key and the worker consumes the reply before another request starts.
@@ -33,10 +33,11 @@ priv struct PastGuard {
 priv struct PastFetch {
     phase: PastPhase = .Idle
     login:Option<u64>=.None
-    // In a signed view this set marks the independent public baseline.
-    // The ordinary signed rows stay in Model and never enter the writer.
-    baseline:Set<str> = Set.new()
-    boundary:u64=0
+    // Worker-owned row documents remain opaque between pages. Only the
+    // read-only display operation can access the signed ordinary reply.
+    workspace:str=""
+    signed:str=""
+    total:u64=0
     id:str=""
     goal:u64=0
     page:u64=0
@@ -45,7 +46,6 @@ priv struct PastFetch {
     staged:u64=0
     tag:str=""
     reason:str=""
-    rows:Vec<bloodcue.Comment>=[]
     until:u64=0
     job:Job=Job {}
 }
@@ -65,6 +65,7 @@ priv struct PastPayload {
 @derive(std.Json)
 priv struct PastResponse {
     rows:Vec<bloodcue.Comment>=[]
+    total:u64=0
     tag:str=""
     count:u64=0
     next:u64=0
@@ -163,7 +164,7 @@ priv fn fits_history(video:str,mut rows:Vec<bloodcue.Comment>) -> bool {
     fits
 }
 priv fn past_guarded(move input:PastPayload,stop:u64,gate:u64) -> PastResponse needs {Win} {
-    if !bloodcue.valid_id(input.video) || cancelled(stop) {return PastResponse {error:OP_CANCELLED}}
+    if input.action==.View || !bloodcue.valid_id(input.video) || cancelled(stop) {return PastResponse {error:OP_CANCELLED}}
     let s=signer(input.profile)
     defer {close_signer(mut s)}
     if s.provider==0 {return PastResponse {error:HISTORY_BAD}}
@@ -203,10 +204,10 @@ priv fn past_guarded(move input:PastPayload,stop:u64,gate:u64) -> PastResponse n
 pub fn past_worker(p:u64) -> u32 {
     provide {std.Unsafe} {provide {Win} {
         let stop=std.ffi.Ptr.from_raw<u64>(p).read()
-        let input = std.json.decode_bytes<PastPayload>(input_copy(p)) ?? return 1u32
+        let raw=std.bytes.to_str(input_copy(p)) ?? return 1u32
         if cancelled(stop) {return 1u32}
-        let result=past_guarded(move input,stop,p+COMMIT_LOCK)
-        if !cancelled(stop) {publish_result(p,std.json.encode(result))}
+        let result=past_task(raw,stop,p+COMMIT_LOCK) ?? return 1u32
+        if !cancelled(stop) {publish_result(p,result)}
         0u32
     }}
 }
@@ -242,8 +243,8 @@ test "past pages overlap a second, remove repeated origins and choose newest uni
     assert past_increment(move seed,Vec.filled<bloodcue.Comment>(500,newest.clone()),1201,1).reason==PAST_SECOND
 }
 
-test "only three past actions can cross the worker boundary" {
-    for action in [PastAction.Base, PastAction.Page, PastAction.Publish] {
+test "only known past actions can cross the worker boundary" {
+    for action in [PastAction.Base, PastAction.Page, PastAction.Publish, PastAction.View] {
         let payload = PastPayload { action, profile: "profile", video: "sm9" }
         let raw = std.json.encode(payload)
         assert std.json.decode<PastPayload>(raw)?.action == action

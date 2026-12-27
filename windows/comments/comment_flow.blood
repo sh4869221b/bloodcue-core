@@ -356,7 +356,8 @@ priv fn service_comments(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
         // A completed old reply, including a 401, has no authority over
         // the account currently being verified.
         if checking && (app.flow.request_login is .Some(_) || app.flow.following is .Some(_)) {return}
-        let result = receive_comments(mut app.flow.job)
+        let data=collect(mut app.flow.job,.Receive)
+        let result=std.json.decode_bytes<CommentData>(data) ?? CommentData {error:"コメントを処理できませんでした"}
         if app.flow.op.take() is .Some(op) {
             if op==.Session && app.flow.request_login is .Some(_) && result.expired {
                 expired_login(mut app)
@@ -365,6 +366,11 @@ priv fn service_comments(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
             }
             let redisplay=op==.RefreshHistory && result.ok && app.flow.display_login is .Some(_)
             resolved_lookup(mut app, op, move result)
+            // Retain only an accepted signed result for its final, private
+            // view. An obsolete request has no authority to seed a merge.
+            if op==.Session && app.flow.past.phase is .Pending && app.flow.source==.Loaded(.Session) {
+                app.flow.past.signed=std.bytes.to_str(data) ?? ""
+            }
             if redisplay {app.flow.op=.Some(.ShowHistory)}
         }
         app.flow.request_login=.None
