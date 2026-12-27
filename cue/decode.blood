@@ -54,11 +54,41 @@ pub enum RowSource { Sidecar, Public }
 @derive(Copy)
 pub enum RowIssue { Fields, Commands, BodyOrTime }
 
+// Only these fields have special meaning. Reuse one bit per field instead
+// of allocating a hash table per ordinary row. Unknown keys still have to
+// be unique, with case-sensitive equality. Only the two IDs have aliases.
+priv const ROW_BODY:u32=1
+priv const ROW_TIME:u32=2
+priv const ROW_COMMANDS:u32=4
+priv const ROW_VIDEO:u32=8
+priv const ROW_USER:u32=16
+priv const ROW_ID:u32=32
+priv const ROW_POSTED:u32=64
+
+priv fn row_field(name: str) -> u32 {
+    match name {
+        "body" => ROW_BODY
+        "vposMs" => ROW_TIME
+        "commands" => ROW_COMMANDS
+        "id" => ROW_ID
+        "postedAt" => ROW_POSTED
+        "videoId" => ROW_VIDEO
+        "userId" => ROW_USER
+        _ => {
+            if name.len()<6 {return 0}
+            let alias=std.text.ascii_lower_str(name).replace("_","").replace("-","")
+            if alias=="userid" {ROW_USER} else if alias=="videoid" {ROW_VIDEO} else {0u32}
+        }
+    }
+}
+
 /// A malformed JSON value aborts the document. A well-formed row with
 /// invalid content is fatal locally and a partial result for a public page.
 pub fn parse_raw(item: std.json.Cursor, source: RowSource) -> RawRow fails { std.json.Bad, RowIssue } {
     let fields = item
-    let seen: Set<str> = Set.new()
+    let other: Set<str> = Set.new()
+    let known = 0u32
+    let field_count = 0u64
     let style = Style {}
     let ms: Option<u64> = .None
     let body = ""
@@ -69,15 +99,17 @@ pub fn parse_raw(item: std.json.Cursor, source: RowSource) -> RawRow fails { std
     loop {
         let .Some(field) = fields.next_field()? else { break }
         let name = field.key_str()?
-        let alias = std.text.ascii_lower_str(name).replace("_", "").replace("-", "")
-        let key = if alias == "userid" || alias == "videoid" { alias.clone() } else { name.clone() }
-        if seen.len() >= 128 || !seen.insert(move key) { fail .Fields }
+        let key = row_field(name)
+        if field_count >= 128 || (key & known) != 0 { fail .Fields }
+        if key == 0 && !other.insert(name.clone()) { fail .Fields }
+        known |= key
+        field_count += 1
         let value = field.value
-        if name == "body" { body = formatted(value.as_str()?, .List) }
-        else if name == "vposMs" {
+        if key == ROW_BODY { body = formatted(value.as_str()?, .List) }
+        else if key == ROW_TIME {
             let stamp = value.as_i64()?
             if stamp >= 0 && stamp <= 86400000 { ms = .Some(stamp.to_u64()) }
-        } else if name == "commands" {
+        } else if key == ROW_COMMANDS {
             let cmds = value
             let count = 0u64
             loop {
@@ -87,17 +119,18 @@ pub fn parse_raw(item: std.json.Cursor, source: RowSource) -> RawRow fails { std
                 count += 1
                 command(mut style, cmd)
             }
-        } else if alias == "videoid" {
+        } else if key == ROW_VIDEO {
             let id = std.text.ascii_lower_str(value.as_str()?.trim())
             if id != "" && !valid_id(id) { fail .Fields }
             if id != "" { explicit_id = .Some(move id) }
-        } else if name == "userId" && value.kind()? is .Str {
+        // Aliases collide for uniqueness, but only the canonical userId is read.
+        } else if key == ROW_USER && name == "userId" && value.kind()? is .Str {
             let id = value.as_str()?
             if id.len() <= 31 { user = move id }
-        } else if source is .Public && name == "id" && value.kind()? is .Str {
+        } else if source is .Public && key == ROW_ID && value.kind()? is .Str {
             let id = value.as_str()?
             if ascii_id(id) { comment_id = move id }
-        } else if source is .Public && name == "postedAt" && value.kind()? is .Str {
+        } else if source is .Public && key == ROW_POSTED && value.kind()? is .Str {
             posted = posted_time(value.as_str()?)
         }
     }
@@ -108,13 +141,19 @@ pub fn parse_raw(item: std.json.Cursor, source: RowSource) -> RawRow fails { std
     RawRow { row, user, anonymous: style.anonymous, comment_id, explicit_id }
 }
 
+/// Apply the same field budget and duplicate policy in readers that
+/// also consume values during validation, including the catalog.
+pub fn accept_field(mut seen:Set<str>,move name:str) -> bool {
+    seen.len()<256 && seen.insert(move name)
+}
+
 pub fn unique_fields(c:std.json.Cursor) -> bool fails {std.json.Bad} {
     let fields=c
     let seen:Set<str> = Set.new()
     loop {
         let field=match fields.next_field()? {.None=>break,.Some(x)=>x}
         let name=field.key_str()?
-        if seen.len() >= 256 || !seen.insert(move name) { return false }
+        if !accept_field(mut seen,move name) { return false }
     }
     true
 }
@@ -194,4 +233,29 @@ test "only expected, complete forks can yield authoritative empty or cacheable r
     let one=r#"{"meta":{"status":200},"data":{"threads":[{"id":"1","fork":"main","comments":[{"vposMs":1,"body":"A","id":"a","postedAt":"2020-01-01T00:00:00Z"}]}]}}"#
     let b=response_batch(one,"sm9",mut targets)?
     assert !b.complete && b.rows.len()==1 && b.rows[0].row.posted==1577836800 && b.rows[0].fork=="main"
+}
+
+test "row keys retain ID alias checks, case-sensitive extras and the full field limit" {
+    let valid=r#"{"body":"文字","vposMs":15,"user_id":"12","_-ViDeO-Id":"SM91","A":1,"a":2}"#
+    let row=parse_raw(std.json.Cursor.new(valid),.Sidecar)?
+    assert row.user=="" && row.explicit_id==.Some("sm91")
+    for extra in [r#""body":"second""#,r#""vposMs":123"#,r#""userId":"99""#,
+                  r#""v-i_D-EoI_d":"sm91""#,r#""A":4"#,r#""\u0062ody":"escaped""#] {
+        let raw="${valid[0..valid.len()-1]},$extra}"
+        let rejected=try {let _=parse_raw(std.json.Cursor.new(raw),.Sidecar)?;false} catch {
+            RowIssue.Fields=>true
+            _=>?
+        }
+        assert rejected
+    }
+    let prefix=r#"{"body":"文字","vposMs":0"#
+    for i in 0..126u64 {prefix.push(",\"extra-$i\":0")}
+    let allowed="$prefix}"
+    let denied="$prefix,\"final\":0}"
+    assert parse_raw(std.json.Cursor.new(allowed),.Public)?.row.ms==0
+    let rejected=try {let _=parse_raw(std.json.Cursor.new(denied),.Public)?;false} catch {
+        RowIssue.Fields=>true
+        _=>?
+    }
+    assert rejected
 }

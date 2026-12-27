@@ -68,7 +68,7 @@ priv fn apply_filters(mut app:App) {
                 .Shown => {}
             }
         }
-        if r.invisible || bloodcue.formatted(r.body, .Overlay)=="" {continue}
+        if r.invisible || !bloodcue.overlay_visible(r.body) {continue}
         app.m.rows.push(r.clone())
     }
     app.m.overlay_revision+=1

@@ -64,6 +64,7 @@ function Invoke-ContractTrial {
 }
 
 $contract = @(
+    'probe=pcm-ring-reuse-ok',
     'contract=live-region-notification-and-release', 'contract=transport-focus-rate-volume-fullscreen',
     'contract=overview-fullscreen-restore-no-browser',
     'contract=audio-rollback','contract=follow-manual-current-resume-seek',

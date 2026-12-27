@@ -20,6 +20,7 @@ MARKERS = (
     "refusal-rate-network-invalid-no-downgrade",
     "video-change-rejected-old-reply",
     "partial-public-no-past",
+    "past-wait-during-double-speed",
     "independent-guest-baseline-protected-past",
     "account-switch-rejected-success-and-401",
     "logout-no-prior-history-or-rows",
@@ -49,6 +50,10 @@ def response(key, before):
         "userId": "922",
     }
     rows = [row]
+    if before:
+        # 63 older comments over 16 seconds, plus the current row.
+        rows = [dict(row, body=f"older-page-{i}", id=f"previous{i}", vposMs=100+250*i,
+                     postedAt=f"2021-01-01T00:{i//60:02d}:{i%60:02d}Z") for i in range(63)]
     if key == "guest-sm16":
         rows.append({"id": "incomplete", "body": "missing-position"})
     thread = {"id": "205" if guest else "105", "fork": "main", "commentCount": len(rows), "comments": rows}
@@ -79,6 +84,10 @@ class Handler(BaseHTTPRequestHandler):
                 "additionals": {} if before is None else {"when": before},
             }, "unprojected watch data")
             self.server.posts.append((key, before))
+            if before:
+                # The UI has to keep presenting the signed view while the
+                # worker waits. Do not approximate this with a fixed sleep.
+                require(self.server.resume_past.wait(3), "no playback during past request")
             status = {"signed-sm11": 401, "retired-sm19": 401, "retired-sm14": 429}.get(key, 200)
             payload = json.dumps(response(key, before)).encode("utf-8")
             if key == "retired-sm20":
@@ -106,9 +115,22 @@ def run(exe, product, trial, server):
         command, folder = ["wine64", str(placed)], f"C:\\{trial.name}\\{profile.name}"
     env = dict(os.environ, BLOOD_TRACE="1", BLOODCUE_PROFILE_STEP="automatic",
                BLOODCUE_COMMENT_PORT=str(server.server_port))
-    proc = subprocess.run(command + ["--profile-dir", folder, "--demo"], cwd=trial, env=env,
-                          capture_output=True, timeout=100)
-    markers = [line[6:] for line in proc.stdout.decode("utf-8", errors="replace").splitlines()
+    trace = bytearray()
+    with subprocess.Popen(command + ["--profile-dir", folder, "--demo"], cwd=trial, env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        timeout = threading.Timer(100, proc.kill)
+        timeout.start()
+        try:
+            for line in proc.stdout:
+                trace.extend(line)
+                if line.strip() == b"probe=past-wait-during-double-speed":
+                    server.resume_past.set()
+            proc.wait()
+        finally:
+            timeout.cancel()
+            if proc.poll() is None:
+                proc.kill()
+    markers = [line[6:] for line in trace.decode("utf-8", errors="replace").splitlines()
                if re.fullmatch(r"probe=[A-Za-z0-9_-]+", line)]
     for name in markers:
         if name in MARKERS or name.endswith(("-failed", "-timeout")):
@@ -116,7 +138,7 @@ def run(exe, product, trial, server):
     require(not server.errors, "invalid request on the loopback wire")
     require(proc.returncode == 0, f"{product} native automatic probe failed ({proc.returncode})")
     require(all(name in markers for name in MARKERS), "missing native checks")
-    require(not any(token in proc.stdout + proc.stderr for token in PRIVATE[:5]), "unexpected trace data")
+    require(not any(token in trace for token in PRIVATE[:5]), "unexpected trace data")
     require(markers[:markers.index(MARKERS[0])].count("signed-sm9") == 1,
             "duplicate watch before the first signed result")
     guest = markers[markers.index("expired-watch-guest-no-browser"):markers.index("automatic-guest-snapshot")]
@@ -165,6 +187,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="BloodCue-Auto-", dir=parent) as trial, \
             ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         server.posts, server.errors = [], []
+        server.resume_past = threading.Event()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

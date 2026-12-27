@@ -45,3 +45,16 @@ test "untrusted list entries do not expose private series" {
     assert p.items.len()==1 && p.unavailable==1 && p.more
     assert p.items[0].route.section==.Series && p.items[0].route.key=="2"
 }
+
+test "catalog projection checks duplicate names, masks and tag priority independently of field order" {
+    let q=Route {section:.Search,key:"旅"}
+    let raw=r#"{"meta":{"status":200},"data":{"items":[{"tag":"later","owner":{"id":23,"nickname":"名"},"tags":"旅 町","count":{"like":6,"view":9},"requireSensitiveMasking":null,"id":"SM42","duration":99999},{"id":"sm2","extension":1,"extension":2},{"id":"sm3","\u0069d":"sm4"},{"id":"bad","requireSensitiveMasking":"no"},{"channel":{"name":"局"},"tags":[{"name":"最初"},false],"tag":"次","id":"so1"}]}}"#
+    let page=decode(q,.Public,raw)?
+    assert page.items.len()==5 && page.unavailable==3
+    let first=page.items[0]
+    assert first.route.key=="sm42" && first.title=="sm42" && first.owner=="23" && first.author=="名"
+    assert first.tags.len()==2 && first.tags[0]=="旅" && !first.masked && first.duration==86400
+    assert first.views=="9" && first.likes=="6"
+    assert page.items[4].author=="局" && page.items[4].tags.len()==1 && page.items[4].tags[0]=="最初"
+    assert (try decode(q,.Public,raw.replace("null","1"))) is .Err(.Invalid)
+}

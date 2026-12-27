@@ -11,6 +11,7 @@ CORE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CORE / 'tools'))
 from package import check_documents, FILES
 import pin
+import daily
 
 
 def git(root, *args):
@@ -43,6 +44,85 @@ class Portable(unittest.TestCase):
     def test_toolchain_and_windows_regex_pin(self):
         self.assertEqual((CORE / "workspace.blood").read_text().count('toolchain: "0.0.24"'), 1)
         self.assertEqual((CORE / "windows/package.lock").read_text().count('ref: "refs/tags/v0.0.24"'), 1)
+
+
+class DailyPlayback(unittest.TestCase):
+    def test_isolated_file_list_and_profile(self):
+        import json
+        daily.verify(daily.VIDEO, daily.VIDEO_SHA)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            movie = daily.folder(root)
+            self.assertEqual(len(list(movie.parent.glob("*.mp4"))), 512)
+            self.assertEqual(movie.read_bytes(), daily.VIDEO.read_bytes())
+            rows = json.loads(movie.with_suffix(".comments.json").read_bytes())
+            self.assertEqual(len(rows), 64)
+            self.assertLess(rows[-1]["vposMs"], 16000)
+            for product, state in (("Stream", "BloodCueStream"), ("Local", "NiconeonBlood")):
+                daily.profile(root, product)
+                settings = json.loads((root / state / "settings.json").read_bytes())
+                self.assertTrue(settings["offline"] and settings["muted"])
+                self.assertEqual(settings["fps"], 60)
+            cache = root / "NiconeonBlood/thumbnails"
+            self.assertEqual(len(list(cache.glob("*.img"))), 32)
+            self.assertEqual((cache / "sm23000000.img").read_bytes()[16:24].hex(), "00000140000000b4")
+
+    def test_native_spans_require_complete_matching_windows(self):
+        data = ["daily=wic n=32 ns=960 alloc=32 bytes=512 check=103",
+                "daily=color n=256 ns=512 alloc=256 bytes=0 check=0",
+                "daily=draw n=120 ns=600 alloc=240 bytes=6000 check=9022",
+                "drain=draw n=120 ns=840 crc=543",
+                "daily=library n=120 ns=360 alloc=120 bytes=3000 check=9010",
+                "drain=library n=120 ns=600 crc=234",
+                "frames=543 light=321"]
+        row, checks = daily.probe_metrics(["unrelated", *data])
+        self.assertEqual(row["draw_bytes"], 50)
+        self.assertEqual(row["wic_ns"], 30)
+        self.assertEqual(row["draw_drained_ns"], 7)
+        self.assertEqual(row["library_ns"], 3)
+        self.assertEqual(checks, {"wic": 103, "color": 0, "draw": 9022, "library": 9010,
+                                  "draw_crc": 543, "library_crc": 234, "dark100": 543, "light150": 321})
+        for invalid in (data[:-1], data + data, [*data[:2], data[2].replace("n=120", "n=12"), *data[3:]],
+                        [*data[:3], data[3].replace("840", "20"), *data[4:]],
+                        [*data[:5], data[-1]], [*data[:-1], "frames=123 light=123"],
+                        [*data[:-1], "frames=432 light=321"]):
+            with self.assertRaises(ValueError):
+                daily.probe_metrics(invalid)
+
+    def test_player_steps_are_separate_from_presentations(self):
+        old = "steps=100 elapsed=1250000000 frames=60 idle=20 idle_ns=250000000 over8=10"
+        fast = "steps=200 elapsed=1250000000 frames=70 idle=0 idle_ns=0 over8=0"
+        data = daily.step_metrics([old, "event=start", fast])
+        self.assertEqual(data["100_nonpresent_pct"], 20)
+        self.assertEqual(data["100_nonpresent_over8_s"], 8)
+        self.assertEqual(data["200_presents_s"], 56)
+        for bad in ([fast], [fast, fast], [old, fast.replace("over8=0", "over8=1")]):
+            with self.assertRaises(ValueError):
+                daily.step_metrics(bad)
+
+    def test_seek_requires_a_new_picture_and_aligned_comments(self):
+        updated = daily.fields("event=seek media_ms=9200 video_ms=9183 comment_ms=9200")
+        self.assertEqual(daily.check_seek(updated, 4200, True), 9200)
+        self.assertEqual(daily.check_seek(updated, 14200, False), 9200)
+        for change in (dict(comment_ms=4200), dict(video_ms=4200), dict(media_ms=4200)):
+            with self.assertRaises(ValueError):
+                daily.check_seek(updated | change, 4200, True)
+
+    def test_comparisons_require_real_progress_and_same_backend(self):
+        values = dict.fromkeys(daily.METRICS, 10)
+        values.update(rate_pct=200, media_ms=9800, length_ms=16000, cues=64, visible_max=16, audio_master="false")
+        tick = "event=tick " + " ".join(f"{k}={v}" for k, v in values.items())
+        lines = ["video=CPU", "picture=staged width=1920 height=1080",
+                 "folder=finished matched=512 ok=true elapsed_ms=7", tick, tick, "event=close"]
+        result = daily.parse(lines, "Local", 2)
+        self.assertEqual(result["folder_ms"], 7)
+        self.assertEqual(daily.summary([result] * 3)["visible_max"], [16, 16, 16])
+        with self.assertRaises(ValueError):
+            daily.summary([result, result, dict(result, video="GPU")])
+        with self.assertRaises(ValueError):
+            daily.parse(lines, "Local", 1)
+        with self.assertRaises(ValueError):
+            daily.parse(lines[:-1], "Local", 2)
 
 
 class GitPin(unittest.TestCase):

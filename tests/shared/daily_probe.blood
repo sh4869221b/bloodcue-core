@@ -1,0 +1,182 @@
+namespace player
+
+// Diagnostic binaries only. The release and candidate run this same code.
+// Spans include the real Direct2D EndDraw, but no screenshot or vsync wait.
+priv fn daily_delta(label:str,count:u64,d:std.perf.SpanDelta,check:u64) needs {Win} {
+    log("daily=$label n=$count ns=${d.elapsed_ns} alloc=${d.allocs} bytes=${d.heap_bytes} check=$check")
+}
+
+priv fn daily_wic(path:str) -> bool needs {Win,Com,std.Unsafe} {
+    let data=read_bytes(path,THUMB_LIMIT,.Local) ?? return false
+    let first=decode_image(data)
+    if thumbnail_size(first)!=.Some((320u64,180u64)) {return false}
+    let check=std.hash.crc32c(first).to_u64()
+    let count=32u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        let output=decode_image(data)
+        if output.len()!=first.len() || output[i]!=first[i] {let _=span.end();return false}
+    }
+    daily_delta("wic",count,span.end(),check)
+    true
+}
+
+priv fn daily_color(path:str) -> bool needs {Win} {
+    let file=Win.create_file(wide(path),0x80000000,1,0,3,0x00200000,0)
+    if file==BAD_HANDLE {return false}
+    defer {let _=Win.shut(file)}
+    let info:[u32;13]=[0;13]
+    if Win.file_info(file,mut info)==0 || (info[0]&(REPARSE|DIRECTORY))!=0 {return false}
+    let size=pair(info[9],info[8])
+    let first=movie_color(file,0,size,path)
+    let count=256u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        let value=movie_color(file,0,size,path)
+        if value.matrix!=first.matrix || value.range!=first.range {let _=span.end();return false}
+    }
+    daily_delta("color",count,span.end(),pair(first.matrix,first.range))
+    true
+}
+
+// Count and time real iterations which did not present. This includes
+// message handling, playback service and the wait, without changing
+// either release's event loop. Keep both short runs out of draw timings.
+priv fn daily_steps(mut app:App,speed:bloodcue.SpeedPercent) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !change_rate(mut app.p,speed) || !advance_test(mut app,150) {return false}
+    let saved=app.p.stats.presents
+    let waits=0u64
+    let ns=0u64
+    let long=0u64
+    let start=std.perf.now_ns()
+    let wall=Win.ticks()
+    let end=start
+    while end-start<1200000000 {
+        let before=app.p.stats.presents
+        let at=std.perf.now_ns()
+        if (player_step(mut app,wall) ?? return false) is .Exit {return false}
+        end=std.perf.now_ns()
+        if before==app.p.stats.presents {
+            waits+=1
+            ns+=end-at
+            if end-at>=8000000 {long+=1}
+        }
+    }
+    let frames=app.p.stats.presents-saved
+    if frames==0 || app.p.t.state!=.Playing || app.p.t.speed!=speed {return false}
+    let percent:u64=speed
+    log("steps=$percent elapsed=${end-start} frames=$frames idle=$waits idle_ns=$ns over8=$long")
+    true
+}
+
+priv fn daily_screen(mut app:App,preview:str) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    pause(mut app.p,true)
+    user_seek(mut app,5*bloodcue.SECOND)
+    if !size_player(mut app,1280,790) || !settled(mut app) || app.p.t.state!=.Paused ||
+       app.p.t.media!=5*bloodcue.SECOND || !app.m.config.offline || !no_browser(app) ||
+       !(app.g.target is .SwapChain) {return false}
+    let lib=Library {loaded:true}
+    lib.prefs.show=true
+    lib.prefs.thumbs=true
+    for i in 0..32u64 {
+        let id="sm${23000000+i}"
+        let title="散歩の記録 第${i+1}話 夕暮れの商店街"
+        let name=if ACCEPT_FILES {"20261201｜$id｜投稿者$i｜$title｜0-24-03.mp4"} else {title.clone()}
+        let subtitle=if ACCEPT_FILES {""} else {"投稿者$i   ·   24:03   ·   2026/12/01"}
+        lib.visible.push(i)
+        lib.rows.push(Entry {name,subtitle,video:id,modified:133999596000000000u64,bytes:987654321+i})
+    }
+    app.m.lib=move lib
+    // Match focus, scale and transient UI state before timing either version.
+    app.s.focus=0
+    app.s.active=true
+    app.m.notice=""
+    app.s.palette=Theme {}
+    app.s.scale=1.0
+    app.s.width=app.g.px.to_f32()
+    app.s.height=app.g.py.to_f32()
+    app.s.hot=0
+    app.s.down=0
+    app.s.key_hint=0
+    app.g.target=.Readback
+    defer {app.g.target=.SwapChain}
+    let now=Win.ticks()
+    if !draw_main(mut app,now) || app.images.wanted.len()==0 {return false}
+    let bytes=read_bytes(preview,THUMB_LIMIT,.Local) ?? return false
+    let pixels=decode_image(bytes)
+    clear_images(mut app.images)
+    for id in app.images.wanted {
+        let image=as_bitmap(app.g.rt,pixels)
+        if image.bitmap==0 {return false}
+        app.images.cache.insert(id.clone(),image)
+    }
+    if !app.m.demo || app.web.view!=0 {return false}
+    if !daily_redraw(mut app,now,false) || !daily_redraw(mut app,now,true) {return false}
+    daily_frames(mut app,now)
+}
+
+priv fn daily_paint(mut app:App,now:u64,panel:bool) -> bool needs {Win,Com,std.Unsafe} {
+    if !panel {return draw_main(mut app,now)}
+    let layout=window_layout(app.s,app.m)
+    begin_screen(mut app.s,app.g)
+    draw_library(mut app.s,app.m,layout.library,app.images,app.shelf)
+    finish_screen(mut app.s,app.g)
+}
+
+// The graphics driver can defer work past EndDraw. Drain the warm-up
+// before timing, then report both the submit span and the elapsed time
+// through one final synchronizing read. Neither includes a Present.
+priv fn daily_redraw(mut app:App,now:u64,panel:bool) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+    let label=if panel {"library"} else {"draw"}
+    for i in 0..12u64 {if !daily_paint(mut app,now,panel) {return false}}
+    if area_for(app.s,ROW_ID).w<1.0 || app.p.overlay.active.len()==0 {return false}
+    let first=read_frame(app.g)
+    if first.len()==0 {return false}
+    let count=120u64
+    let start=std.perf.now_ns()
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        if !daily_paint(mut app,now,panel) {let _=span.end();return false}
+    }
+    let d=span.end()
+    let last=read_frame(app.g)
+    let elapsed=std.perf.now_ns()-start
+    if last!=first {return false}
+    let check=std.hash.crc32c(last)
+    daily_delta(label,count,d,app.m.lib.page*1000+app.s.hits.len())
+    log("drain=$label n=$count ns=$elapsed crc=$check")
+    true
+}
+
+priv fn daily_frames(mut app:App,now:u64) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+    if !(app.g.target is .Readback) || !app.m.demo || !app.m.config.offline ||
+        app.web.view!=0 || app.p.t.state!=.Paused || app.p.t.media!=5*bloodcue.SECOND {return false}
+    let checks:[u32;2]=[0,0]
+    for i in 0..2u64 {
+        app.s.palette=if i==0 {Theme {}} else {light_palette()}
+        app.s.scale=if i==0 {1.0f32} else {1.5f32}
+        app.s.width=app.g.px.to_f32()/app.s.scale
+        app.s.height=app.g.py.to_f32()/app.s.scale
+        if !draw_main(mut app,now) {return false}
+        let image=read_frame(app.g)
+        if image.len()==0 {return false}
+        checks[i]=std.hash.crc32c(image)
+    }
+    log("frames=${checks[0]} light=${checks[1]}")
+    checks[0]!=checks[1]
+}
+
+priv fn probe_daily(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    if !q.demo || !q.explicit || basename(q.media)!="sync.mp4" {return 151u8}
+    let preview=join_path(parent_dir(q.media),"daily.png")
+    if !daily_wic(preview) {return 152u8}
+    if !daily_color(q.media) {return 153u8}
+    let settings=Settings {offline:true,muted:true,fps:60}
+    if !atomic_write(join_path(q.profile,"settings.json"),std.json.encode(settings),.Create) {return 154u8}
+    let app=App {}
+    if (try setup(mut app,q)) is .Err(_) {return 155u8}
+    defer {cleanup(mut app)}
+    if !wait_playing(mut app) || !daily_steps(mut app,100) || !daily_steps(mut app,200) ||
+       !change_rate(mut app.p,100) || !daily_screen(mut app,preview) {return 156u8}
+    0u8
+}

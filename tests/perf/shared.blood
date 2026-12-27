@@ -1,0 +1,283 @@
+namespace player
+
+// Linux measures the same pure functions as the Windows player, without
+// linking the OS services. Keep fixture construction outside the spans.
+priv fn sample_result(name:str,n:u64,d:std.perf.SpanDelta,check:u64) -> str {
+    "$name $n ${d.elapsed_ns} ${d.allocs} ${d.heap_bytes} ${d.buffer_copies} $check\n"
+}
+
+priv fn video_sample() -> str {
+    let s=Software {width:1920,height:1088,stride:1920}
+    apply_crop(mut s,VideoArea {w:1920,h:1080})
+    s.source=Vec.filled<u8>(s.width*s.height*3/2,0)
+    s.bgra=Vec.filled<u32>(s.out_w*s.out_h,0)
+    // Deterministic gradients with padding and chroma at the coded height.
+    for i in 0..s.source.len() {
+        s.source[i]=((i/9+i/1920*3+i/4789)%256).to_u8()
+    }
+    convert_nv12(mut s)
+    let count=24u64
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        s.source[i]=i.to_u8()
+        convert_nv12(mut s)
+        sum+=s.bgra[i*1920+i].to_u64()
+    }
+    let delta=span.end()
+    for pixel in s.bgra {sum+=pixel.to_u64()}
+    sample_result("nv12",count,delta,sum)
+}
+
+priv fn audio_sample(speed:bloodcue.SpeedPercent) -> str {
+    let a=Audio {fmt:bloodcue.shape(48000,4,2),rate:48000,align:4,speed}
+    let count=250u64
+    let take=960*speed/100
+    a.raw=Vec.filled<u8>((count+1)*take*4,0)
+    for i in 0..a.raw.len()/2 {
+        let sample=((i/2%223)*174+i/300+23*(i%2))%48000
+        bloodcue.pack_pcm(mut a.raw,i*2,2,sample.to_i64()-24000)
+    }
+    render_pcm(mut a,take)
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        render_pcm(mut a,take)
+        sum+=std.hash.crc32c(a.stretch.out).to_u64()
+    }
+    let delta=span.end()
+    let percent:u64=speed
+    sample_result("pcm-$percent",count,delta,sum+a.submitted)
+}
+
+priv fn sample_comments(start:u64,n:u64) -> Vec<bloodcue.Comment> {
+    let result:Vec<bloodcue.Comment>=[]
+    let token=std.text.repeat("d",60)
+    for i in start..start+n {
+        let mode=if i%29==0 {1u64} else if i%37==0 {2u64} else {0u64}
+        // About four per second, with small gaps and short bursts.
+        let ms=i*250+(i*43)%133
+        let body=if i%3==0 {"いいね！"} else {"今日も楽しみにしていました $i"}
+        result.push(bloodcue.Comment {ms:ms%250000,body,mode,origin:"$token${1000+i}",poster:"u$token${2000+i}",
+            posted:1700000000-i,main:true,order:i-start})
+    }
+    bloodcue.sort_rows(mut result)
+    move result
+}
+
+priv fn sidecar_sample() -> str {
+    let doc=std.text.Builder.new()
+    doc.push_str("[")
+    for i in 0..1000u64 {
+        if i>0 {doc.push_str(",")}
+        doc.push_str("{\"body\":\"今日は良い天気ですね $i\",\"vposMs\":${i*250},\"commands\":[\"184\",\"white\"],\"userId\":\"123456\",\"id\":\"$i\",\"postedAt\":\"2026-01-01T01:14:07+09:00\"}")
+    }
+    doc.push_str("]")
+    let raw=doc.to_str()
+    let count=12u64
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        let batch=parse_sidecar(raw,"sm9","sm9.comments.json") ?? {let _=span.end(); return ""}
+        if !batch.complete || batch.rows.len()!=1000 {let _=span.end();return ""}
+        sum+=batch.rows[i].row.ms+batch.rows[i].row.body.len()
+    }
+    sample_result("sidecar",count,span.end(),sum)
+}
+
+priv fn filter_sample() -> str {
+    let app=App {}
+    app.m.all=sample_comments(0,1000)
+    app.p.t.length=250*bloodcue.SECOND
+    let count=30u64
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        apply_filters(mut app)
+        refresh_heat(mut app,1500.0)
+        let t=bloodcue.make_track(app.m.rows)
+        sum+=t.cues.len()+t.cuts.len()+app.m.heat.max
+    }
+    sample_result("filter-track",count,span.end(),sum)
+}
+
+priv fn history_sample() -> str {
+    let count=14u64
+    let old_pages=Vec.filled<Vec<bloodcue.Comment>>(count,sample_comments(0,1000))
+    let new_pages=Vec.filled<Vec<bloodcue.Comment>>(count,sample_comments(990,500))
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        let old=std.mem.take(mut old_pages[i])
+        let page=std.mem.take(mut new_pages[i])
+        let answer=past_increment(move old,move page,1700000000-999+1,500)
+        if answer.rows.len()!=1490 || answer.count!=490 || answer.error!="" {let _=span.end();return ""}
+        sum+=answer.rows[i].posted+answer.rows[1489-i].ms
+    }
+    sample_result("past-merge",count,span.end(),sum)
+}
+
+priv fn job_sample() -> str {
+    let answer=PastResponse {rows:sample_comments(0,1490),count:490}
+    let count=8u64
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        if !fits_history("sm9",mut answer.rows) {let _=span.end();return ""}
+        let raw=std.json.encode(answer)
+        let result=std.json.decode_bytes<PastResponse>(raw) ?? {let _=span.end(); return ""}
+        sum+=raw.len()+result.rows.len()+result.rows[i].ms
+    }
+    let delta=span.end()
+    let check=std.hash.crc32c(std.json.encode(answer)).to_u64()
+    sample_result("past-wire",count,delta,sum+check)
+}
+
+priv fn row_name(i:u64) -> str {
+    "20261201｜sm${23000000+i}｜投稿者${i%32}｜映像テスト 第${1+i%12}話｜0-24-03.mp4"
+}
+priv fn folder_sample(n:u64) -> Library {
+    let lib=Library {loaded:true,page:12}
+    lib.prefs.thumbs=true
+    lib.prefs.folder="C:\\Videos"
+    for j in 0..n {
+        let i=(137*j)%n
+        let name=row_name(i)
+        let folded=std.text.ascii_lower_str(name)
+        lib.visible.push(j)
+        lib.rows.push(Entry {name,folded,bytes:2375000*(i%31),modified:1740000000+i%109,
+             id:Identity {volume:1,index:i+1,created:456}})
+    }
+    move lib
+}
+priv fn sort_sample() -> str {
+    let lib=folder_sample(512)
+    select_row(mut lib,29,.Only)
+    let count=90u64
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        let column=sort_column(i%3) ?? {let _=span.end(); return ""}
+        sort_library(mut lib,SortOrder {column,descending:i%2==1})
+        sum+=lib.cursor+at(lib,lib.cursor).id.index+at(lib,0).id.index
+    }
+    sample_result("sort",count,span.end(),sum)
+}
+priv fn columns_sample() -> str {
+    let lib=folder_sample(480)
+    let ids:Vec<str>=[]
+    let count=40u64
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        lib.top=i*lib.page
+        materialize_view(mut lib)
+        visible_ids(mut ids,lib,true)
+        sum+=ids.len()
+    }
+    sample_result("columns",count,span.end(),sum)
+}
+priv fn wanted_sample() -> str {
+    let lib=folder_sample(512)
+    materialize_view(mut lib)
+    let ids:Vec<str>=[]
+    let count=10000u64
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        materialize_view(mut lib)
+        visible_ids(mut ids,lib,true)
+        sum+=ids.len()
+    }
+    sample_result("wanted",count,span.end(),sum)
+}
+
+priv fn choose_sample(name:str) -> str {
+    match name {
+        "nv12"=>video_sample()
+        "pcm-100"=>audio_sample(100)
+        "pcm-200"=>audio_sample(200)
+        "rate-change"=>rate_sample()
+        "seek-window"=>seek_sample()
+        "row-ui"=>row_ui_sample()
+        "filter-track"=>filter_sample()
+        "sidecar"=>sidecar_sample()
+        "past-merge"=>history_sample()
+        "past-wire"=>job_sample()
+        "sort"=>sort_sample()
+        "columns"=>columns_sample()
+        "wanted"=>wanted_sample()
+        _=>product_sample(name)
+    }
+}
+
+pub fn main() -> u8 {
+    provide {std.sys.Host} {
+        let args=std.os.args()
+        if args.len()==0 {return 2u8}
+        for name in args {
+            let result=choose_sample(name)
+            if result=="" {return 3u8}
+            std.sys.Stdio.write_out(result) ?? return 4u8
+        }
+        0u8
+    }
+}
+priv fn rate_sample() -> str {
+    // Change speed with 600 ms of 2x playback queued, plus 200 ms input
+    // already heard since the previous batch compaction.
+    let a=Audio {rate:48000,align:4,fmt:bloodcue.shape(48000,4,2),speed:200,
+        first:96000,decoded:164160,rendered:163200,submitted:81600,played:52800}
+    a.raw=Vec.filled<u8>((a.decoded-a.first)*a.align,0)
+    for i in 0..a.raw.len() {a.raw[i]=(i*i+i/128).to_u8()}
+    let count=400u64
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        let trial=rate_trial(a)
+        sum+=trial.raw[i].to_u64()+trial.raw.len()+trial.decoded
+    }
+    sample_result("rate-change",count,span.end(),sum)
+}
+
+priv fn seek_sample() -> str {
+    let track=bloodcue.make_track(sample_comments(0,1000))
+    let count=50000u64
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        let ms=(i*5100+(i%7)*40200)%245000+bloodcue.LEAD
+        let cut=bloodcue.restart_point(track.cuts,ms)
+        let index=bloodcue.scan_from(track.cues,cut)
+        while index<track.cues.len() && track.cues[index].start<=ms {
+            let cue=track.cues[index]
+            if cue.end>ms {sum+=cue.row+1}
+            index+=1
+        }
+    }
+    sample_result("seek-window",count,span.end(),sum)
+}
+
+priv fn row_ui_sample() -> str {
+    let m=Model {}
+    m.lib=folder_sample(512)
+    materialize_view(mut m.lib)
+    let shelf=WatchLibrary {}
+    for i in 0..50u64 {
+        let row=at(m.lib,9+i*3)
+        let r=Locator.File {path:row_path(m.lib,9+i*3),id:row.id,folder:false}
+        let item=make_pin(r,row.name)
+        item.watched=1700000000+i
+        shelf.data.recent.push(move item)
+    }
+    let count=12000u64
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        for pos in 0..m.lib.page {
+            let cells=column_cells(m.lib.prefs,rect(0.0,pos.to_f32()*65.0,390.0,65.0))
+            sum+=row_watched(shelf,m,pos)+cells[3].w.to_u64()
+        }
+    }
+    sample_result("row-ui",count,span.end(),sum)
+}

@@ -1,5 +1,36 @@
 namespace player
 
+// Exercise the native storage lifetime even on a Windows runner with no
+// audio endpoint. Keep thirty queued hops live through several ring wraps.
+priv fn probe_pcm_storage() -> bool needs {Win,Com,std.Unsafe} {
+    let a=Audio {}
+    defer {drop_voice(mut a)}
+    let byte:[u8;1]=[0]
+    for i in 0..130u64 {
+        if a.count==30 {
+            Win.copy_out(mut byte,a.buffers[a.head],1)
+            if byte[0]!=(i-30).to_u8() {return false}
+            retire_pcm(mut a,29)
+        }
+        let before=a.buffers[i%32]
+        let ptr=pcm_storage(mut a,3840)
+        if ptr==0 || (i>=32 && ptr!=before) {return false}
+        Win.copy_in(ptr,[i.to_u8()],1)
+        a.count+=1
+    }
+    retire_pcm(mut a,0)
+    let next=a.head
+    let initial=a.buffers[next]
+    if initial==0 || pcm_storage(mut a,20)!=initial || pcm_storage(mut a,4096)==0 ||
+        a.capacities[next]!=4096 || a.count!=0 {return false}
+    drop_voice(mut a)
+    for i in 0..32u64 {
+        if a.buffers[i]!=0 || a.capacities[i]!=0 {return false}
+    }
+    log("probe=pcm-ring-reuse-ok")
+    true
+}
+
 /// Use the included synchronization clip, at zero output gain. The
 /// packaged player has no test mode and no failure injection.
 priv fn probe_voice(path:str) -> bool needs {Win,Com,std.Unsafe} {

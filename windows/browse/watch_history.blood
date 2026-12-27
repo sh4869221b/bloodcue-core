@@ -125,10 +125,11 @@ priv fn row_watched(shelf:WatchLibrary,m:Model,pos:u64) -> u64 {
     if row.dir {return 0}
     if ACCEPT_FILES {
         if row.id.index==0 {return 0}
-        let target=row_path(m.lib,pos)
-        if same_id(m.active_id,row.id) && m.media==target {return shelf.previous}
+        // Joining the path allocates. Most visible rows have never been
+        // played. Check the identity first, and still require the exact path.
+        if same_id(m.active_id,row.id) && m.media==row_path(m.lib,pos) {return shelf.previous}
         for item in shelf.data.recent {
-            if item.locator is .File {path,id,..} && path==target && same_id(id,row.id) {return item.watched}
+            if item.locator is .File {path,id,..} && same_id(id,row.id) && path==row_path(m.lib,pos) {return item.watched}
         }
     } else if row.video!="" {
         if row.video==m.watch_id {return shelf.previous}

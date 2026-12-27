@@ -11,6 +11,7 @@ priv struct Images {
     cache:Map<str,Thumb>=Map.new()
     epoch:u64=0
     wanted:Vec<str>=[]
+    visible:Vec<str>=[]
     active:Vec<ImageJob>=[]
     stale:Vec<Job>=[]
     offline:bool=false
@@ -52,17 +53,17 @@ priv fn hover_image(s:Screen,lib:Library,images:Images) needs { Com,std.Unsafe }
         image(s.paint,pic.bitmap,area)
     }
 }
-priv fn column_cells(p:PanelPrefs,r:Rect) -> Vec<Rect> {
+priv fn column_cells(p:PanelPrefs,r:Rect) -> [Rect;5] {
     let row=inset(r,4.0)
     let x=if p.thumbs {right(thumb_rect(p,row))+8.0} else {14.0f32}
     let w=maxf(30.0,right(row)-x-9.0)
     let total:u64=0
     for i in 0..5u64 { if column_on(p.columns,i) { total+=p.weights[i] } }
-    let out:Vec<Rect>=[]
+    let out:[Rect;5]=[Rect {};5]
     for i in 0..5u64 {
-        if !column_on(p.columns,i) { out.push(Rect {}); continue }
+        if !column_on(p.columns,i) { continue }
         let width=w*p.weights[i].to_f32()/total.to_f32()
-        out.push(rect(x,row.y,width,row.h))
+        out[i]=rect(x,row.y,width,row.h)
         x+=width
     }
     out
@@ -90,8 +91,9 @@ priv fn draw_columns(mut s:Screen,prefs:PanelPrefs,r:Rect) needs { Com,std.Unsaf
 // minimum panel width. The row tooltip always has seconds and exact bytes.
 priv fn entry_details(mut s:Screen,r:Rect,time:str,bytes:u64,folder:bool,color:u32) needs {Com,std.Unsafe} {
     let size=if folder {""} else {size_label(bytes)}
-    let reserved=if folder {0.0f32} else {text_glyph(mut s,size,10.5,false).w+8.0}
-    if !folder {draw_text(mut s,r,size,10.5,color,2,false)}
+    let g=if folder {Glyph {}} else {text_glyph(mut s,size,10.5,false)}
+    let reserved=if folder {0.0f32} else {g.w+8.0}
+    if !folder && r.w>=1.0 && r.h>=1.0 {draw_glyph(s,r,g,color,2)}
     let room=r.w-reserved
     if room<8.0 {return}
     let stamp=time.clone()
@@ -115,9 +117,13 @@ priv fn draw_entry(mut s:Screen,lib:Library,pos:u64,r:Rect,images:Images,playing
     let marker=if t.contrast {foreground} else {t.accent}
     if pos==lib.cursor && active {pill(s.paint,rect(5.0,r.y+6.0,3.0,r.h-12.0),1.5,if t.contrast {foreground} else {t.focus})}
     if same_id(row.id,playing) || current {circle(s.paint,r.w-12.0,cy(r),3.0,marker)}
-    let modified=date_modified(row.modified)
-    let hint=if row.subtitle!="" {"${row.name}   ·   ${row.subtitle}"} else if row.dir {"${row.name}   ·   $modified"} else {"${row.name}   ·   $modified   ·   ${row.bytes} バイト"}
-    if previous!="" {hint.push("   ·   前回視聴 $previous")}
+    let modified=if row.subtitle=="" {date_modified(row.modified)} else {""}
+    // Row hints cannot be reached by Tab. Format only the hovered row.
+    let hint=""
+    if s.hot==ROW_ID+pos {
+        hint=if row.subtitle!="" {"${row.name}   ·   ${row.subtitle}"} else if row.dir {"${row.name}   ·   $modified"} else {"${row.name}   ·   $modified   ·   ${row.bytes} バイト"}
+        if previous!="" {hint.push("   ·   前回視聴 $previous")}
+    }
     hit(mut s,ROW_ID+pos,r,hint,false)
     let prefs=lib.prefs
     let x=14.0f32
@@ -150,7 +156,7 @@ priv fn draw_entry(mut s:Screen,lib:Library,pos:u64,r:Rect,images:Images,playing
             if cells[i].w<=0.0 { continue }
             let area=rect(cells[i].x,y,cells[i].w-6.0,height)
             let color=if row.selected || i==3 || t.contrast {foreground} else {t.muted}
-            fit_label(mut s,area,column_text(fields, i).to_owned(),if i==3 {fs} else {12.0f32},color,i==3)
+            fit_label(mut s,area,column_text(fields, i),if i==3 {fs} else {12.0f32},color,i==3)
         }
     } else {
         fit_label(mut s,rect(x,y,r.w-x-18.0,height),row.name,fs,foreground,false)

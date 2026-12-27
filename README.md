@@ -30,4 +30,4 @@ python3 -m unittest discover -s tests -p 'core_test.py' -v
 
 最初のコマンド群で `check`、`lint`、通常の VM テスト、32 シードのプロパティテスト、WebView2 の呼び出し元を確認します。後段は梱包資料や依存固定の検査です。Windows 側はアプリの Git サブモジュールが指すコミットを使用します。変更を取り込むには両アプリを同じコミットに更新し、両方の CI で確認します。ビルド中に最新版を取得する処理はありません。
 
-[ビルドと CI](docs/BUILD.md) · [設計](docs/BLOOD.md) · [機能対照表](docs/PARITY.md) · [操作ガイド](GUIDE.md) · [検証範囲](docs/VERIFICATION.md) · [利用条件](LICENSE.md) · [出典](NOTICES.md)
+[ビルドと CI](docs/BUILD.md) · [日常利用の性能測定・再現手順](docs/PERFORMANCE.md) · [設計](docs/BLOOD.md) · [機能対照表](docs/PARITY.md) · [操作ガイド](GUIDE.md) · [検証範囲](docs/VERIFICATION.md) · [利用条件](LICENSE.md) · [出典](NOTICES.md)

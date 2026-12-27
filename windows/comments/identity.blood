@@ -71,9 +71,13 @@ priv struct CommentData {
 }
 priv fn bind_batch(mut batch:bloodcue.Batch,s:Signing,local:bool) -> CommentData needs {Win} {
     if batch.error!="" {return CommentData {error:batch.error.clone()}}
-    let result=CommentData {ok:true,complete:batch.complete,matched:batch.video!=""}
+    let result=CommentData {ok:true,complete:batch.complete,matched:batch.video!="",
+        rows:Vec.with_capacity<bloodcue.Comment>(batch.rows.len())}
     let signed=s.provider!=0
-    for raw in mut batch.rows {
+    // Once the worker scopes a row, its raw identifiers are no longer
+    // needed. Move only the display row into the public result.
+    let rows = std.mem.take(mut batch.rows)
+    for raw in move rows {
         let scope=bloodcue.poster_scope(batch.video,raw.user,raw.anonymous)
         if scope!="" {
             let tag=mac(s,"poster/$scope",raw.user)
@@ -87,7 +91,7 @@ priv fn bind_batch(mut batch:bloodcue.Batch,s:Signing,local:bool) -> CommentData
             raw.row.main=raw.fork=="main"
             if raw.row.origin=="" {signed=false}
         }
-        result.rows.push(raw.row.clone())
+        result.rows.push(move raw.row)
     }
     if !signed {
         result.warning="投稿者情報を照合できないため NG・履歴保存は利用できません"
@@ -116,18 +120,21 @@ priv fn history_dates(rows:[bloodcue.Comment]) -> str {
     if first==0 {return ""}
     "${seconds_date(first)} ～ ${seconds_date(last)} UTC"
 }
+priv const HISTORY_FULL:str="履歴が 15,000 件を超えるため更新しませんでした"
+
 priv fn merge_history(old:[bloodcue.Comment],incoming:[bloodcue.Comment]) -> CommentData {
     if (old.len()!=0 && !history_valid(old)) || !history_valid(incoming) {
         return CommentData {error:"投稿IDと投稿日時を確認できないため履歴を更新しませんでした"}
     }
-    let seen:Set<str> = Set.new()
-    let result=CommentData {ok:true,complete:true,matched:true}
+    let limit=std.num.min(bloodcue.MAX_ROWS,old.len()+incoming.len())
+    let seen=Set.with_capacity<str>(limit)
+    let result=CommentData {ok:true,complete:true,matched:true,rows:Vec.with_capacity<bloodcue.Comment>(limit)}
     for prior in old {
         if seen.insert_str_view(prior.origin) { result.rows.push(prior.clone()) }
     }
     for row in incoming {
         if !seen.insert_str_view(row.origin) { continue }
-        if result.rows.len()>=bloodcue.MAX_ROWS {return CommentData {error:"履歴が 15,000 件を超えるため更新しませんでした"}}
+        if result.rows.len()>=bloodcue.MAX_ROWS {return CommentData {error:HISTORY_FULL}}
         result.rows.push(row.clone())
         result.added+=1
     }
