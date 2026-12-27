@@ -70,14 +70,22 @@ class DailyPlayback(unittest.TestCase):
     def test_native_spans_require_complete_matching_windows(self):
         data = ["daily=wic n=32 ns=960 alloc=32 bytes=512 check=103",
                 "daily=color n=256 ns=512 alloc=256 bytes=0 check=0",
-                "daily=draw n=24 ns=120 alloc=48 bytes=1200 check=9022",
+                "daily=draw n=120 ns=600 alloc=240 bytes=6000 check=9022",
+                "drain=draw n=120 ns=840 crc=543",
+                "daily=library n=120 ns=360 alloc=120 bytes=3000 check=9010",
+                "drain=library n=120 ns=600 crc=234",
                 "frames=543 light=321"]
         row, checks = daily.probe_metrics(["unrelated", *data])
         self.assertEqual(row["draw_bytes"], 50)
         self.assertEqual(row["wic_ns"], 30)
-        self.assertEqual(checks, {"wic": 103, "color": 0, "draw": 9022, "dark100": 543, "light150": 321})
-        for invalid in (data[:-1], data + data, [*data[:2], data[2].replace("24", "12"), data[3]],
-                        [*data[:3], "frames=123 light=123"]):
+        self.assertEqual(row["draw_drained_ns"], 7)
+        self.assertEqual(row["library_ns"], 3)
+        self.assertEqual(checks, {"wic": 103, "color": 0, "draw": 9022, "library": 9010,
+                                  "draw_crc": 543, "library_crc": 234, "dark100": 543, "light150": 321})
+        for invalid in (data[:-1], data + data, [*data[:2], data[2].replace("n=120", "n=12"), *data[3:]],
+                        [*data[:3], data[3].replace("840", "20"), *data[4:]],
+                        [*data[:5], data[-1]], [*data[:-1], "frames=123 light=123"],
+                        [*data[:-1], "frames=432 light=321"]):
             with self.assertRaises(ValueError):
                 daily.probe_metrics(invalid)
 

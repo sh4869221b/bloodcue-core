@@ -87,6 +87,14 @@ priv fn daily_screen(mut app:App,preview:str) -> bool needs {Win,Callbacks,Com,F
         lib.rows.push(Entry {name,subtitle,video:id,modified:133999596000000000u64,bytes:987654321+i})
     }
     app.m.lib=move lib
+    // Match focus, scale and transient UI state before timing either version.
+    app.s.focus=0
+    app.s.active=true
+    app.m.notice=""
+    app.s.palette=Theme {}
+    app.s.scale=1.0
+    app.s.width=app.g.px.to_f32()
+    app.s.height=app.g.py.to_f32()
     app.s.hot=0
     app.s.down=0
     app.s.key_hint=0
@@ -102,23 +110,47 @@ priv fn daily_screen(mut app:App,preview:str) -> bool needs {Win,Callbacks,Com,F
         if image.bitmap==0 {return false}
         app.images.cache.insert(id.clone(),image)
     }
-    for i in 0..3u64 {if !draw_main(mut app,now) {return false}}
-    if area_for(app.s,ROW_ID).w<1.0 || app.p.overlay.active.len()==0 {return false}
-    let count=24u64
-    let span=std.perf.Span.begin()
-    for i in 0..count {if !draw_main(mut app,now) {let _=span.end();return false}}
-    let d=span.end()
-    daily_delta("draw",count,d,app.m.lib.page*1000+app.s.hits.len())
-    // Read only these two paused synthetic frames, after the timed span.
+    if !app.m.demo || app.web.view!=0 {return false}
+    if !daily_redraw(mut app,now,false) || !daily_redraw(mut app,now,true) {return false}
     daily_frames(mut app,now)
+}
+
+priv fn daily_paint(mut app:App,now:u64,panel:bool) -> bool needs {Win,Com,std.Unsafe} {
+    if !panel {return draw_main(mut app,now)}
+    let layout=window_layout(app.s,app.m)
+    begin_screen(mut app.s,app.g)
+    draw_library(mut app.s,app.m,layout.library,app.images,app.shelf)
+    finish_screen(mut app.s,app.g)
+}
+
+// The graphics driver can defer work past EndDraw. Drain the warm-up
+// before timing, then report both the submit span and the elapsed time
+// through one final synchronizing read. Neither includes a Present.
+priv fn daily_redraw(mut app:App,now:u64,panel:bool) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+    let label=if panel {"library"} else {"draw"}
+    for i in 0..12u64 {if !daily_paint(mut app,now,panel) {return false}}
+    if area_for(app.s,ROW_ID).w<1.0 || app.p.overlay.active.len()==0 {return false}
+    let first=read_frame(app.g)
+    if first.len()==0 {return false}
+    let count=120u64
+    let start=std.perf.now_ns()
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        if !daily_paint(mut app,now,panel) {let _=span.end();return false}
+    }
+    let d=span.end()
+    let last=read_frame(app.g)
+    let elapsed=std.perf.now_ns()-start
+    if last!=first {return false}
+    let check=std.hash.crc32c(last)
+    daily_delta(label,count,d,app.m.lib.page*1000+app.s.hits.len())
+    log("drain=$label n=$count ns=$elapsed crc=$check")
+    true
 }
 
 priv fn daily_frames(mut app:App,now:u64) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
     if !(app.g.target is .Readback) || !app.m.demo || !app.m.config.offline ||
         app.web.view!=0 || app.p.t.state!=.Paused || app.p.t.media!=5*bloodcue.SECOND {return false}
-    app.s.focus=0
-    app.s.active=true
-    app.m.notice=""
     let checks:[u32;2]=[0,0]
     for i in 0..2u64 {
         app.s.palette=if i==0 {Theme {}} else {light_palette()}

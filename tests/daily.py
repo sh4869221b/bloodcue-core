@@ -249,7 +249,7 @@ def quartiles(values):
 def probe_metrics(lines):
     """Time only the work inside the pinned test binaries' matching spans."""
     result, checks = {}, {}
-    expected = {"wic": 32, "color": 256, "draw": 24}
+    expected = {"wic": 32, "color": 256, "draw": 120, "library": 120}
     for line in lines:
         if line.startswith("frames="):
             if "dark100" in checks:
@@ -257,6 +257,18 @@ def probe_metrics(lines):
             item = fields(line)
             checks["dark100"] = int(item["frames"])
             checks["light150"] = int(item["light"])
+            continue
+        if line.startswith("drain="):
+            item = fields(line)
+            tag = item["drain"]
+            count = int(item["n"])
+            if tag not in ("draw", "library") or count != expected[tag] or tag not in checks or tag + "_crc" in checks:
+                raise ValueError("Unexpected readback")
+            checks[tag + "_crc"] = int(item["crc"])
+            elapsed = int(item["ns"]) / count
+            if elapsed < result[tag + "_ns"]:
+                raise ValueError("Readback precedes EndDraw")
+            result[tag + "_drained_ns"] = elapsed
             continue
         if not line.startswith("daily="):
             continue
@@ -268,7 +280,8 @@ def probe_metrics(lines):
         checks[tag] = int(item["check"])
         for metric in ("ns", "bytes", "alloc"):
             result[f"{tag}_{metric}"] = int(item[metric]) / count
-    if (checks.keys() != expected.keys() | {"dark100", "light150"} or not checks["draw"]
+    if (checks.keys() != expected.keys() | {"dark100", "light150", "draw_crc", "library_crc"}
+            or not checks["draw"] or not checks["library"] or checks["draw_crc"] != checks["dark100"]
             or checks["dark100"] == checks["light150"]):
         raise ValueError("Missing diagnostic data")
     return result, checks
