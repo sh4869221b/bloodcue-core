@@ -4,7 +4,7 @@ namespace player
 // verifies a synthetic session and uses its normal native comment route.
 priv fn past_motion_trial(mut app:App,q:Launch,id:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     if !session_step(mut app,"seed") || !automatic_source_probe(mut app,q) ||
-        !wait_ordinary(mut app) || app.p.t.state!=.Paused || !signed_in(app.account) {return false}
+        !wait_ordinary(mut app) || app.p.t.state!=.Paused || !signed_in(app.account) {log("probe=motion-source-failed");return false}
     let before=app.account.revision
     let proof=issued_login(app.account)
     if !attempt_seek(mut app,0) || !set_rate(mut app,200) {return false}
@@ -29,11 +29,11 @@ priv fn past_motion_trial(mut app:App,q:Launch,id:str) -> bool needs {Win,Callba
     let media=app.p.t.media
     let played=app.p.a.played
     let cues=app.p.overlay.clock
-    if app.m.all.len()!=live || app.flow.display_login!=proof {return false}
+    if app.m.all.len()!=live || app.flow.display_login!=proof {log("probe=motion-live-failed");return false}
     let mute=app.m.config.muted
     if !test_click(mut app,MUTE) || app.m.config.muted==mute || !test_click(mut app,MUTE) ||
         app.m.config.muted!=mute || app.p.t.media<=media || app.p.v.pts<=video ||
-        app.p.overlay.clock<=cues || app.p.v.uploaded<=frames || !(app.flow.past.phase is .Awaiting(_)) {return false}
+        app.p.overlay.clock<=cues || app.p.v.uploaded<=frames || !(app.flow.past.phase is .Awaiting(_)) {log("probe=motion-control-failed");return false}
     if id=="sm27" {
         if !child_shortcut(mut app,76,COMMENT_LIST) || !child_click(mut app,COMMENT_LIST,CANCEL_PAST) ||
             past_busy(app.flow) || !close_child(mut app,COMMENT_LIST) {return false}
@@ -52,7 +52,7 @@ priv fn past_motion_trial(mut app:App,q:Launch,id:str) -> bool needs {Win,Callba
         cancel_past(mut app,true)
     }
     if !wait_ordinary(mut app) || app.p.t.state!=.Playing || app.p.t.speed!=200 ||
-        app.account.revision!=before || !signed_in(app.account) || !no_browser(app) {return false}
+        app.account.revision!=before || !signed_in(app.account) || !no_browser(app) {log("probe=motion-session-failed");return false}
     let n=app.p.v.uploaded-frames
     let draws=app.p.stats.presents-shown
     let delta=(app.p.t.media-media)/10000

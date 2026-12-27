@@ -192,6 +192,7 @@ $readable = Join-Path $trial 'readable'
 $trace = Get-Content -Raw -LiteralPath (Get-ChildItem -LiteralPath $readable -Filter '*-readable.log').FullName
 if ($trace -notmatch '(?m)^event=tick .* cues=96 .* visible=[1-9][0-9]* .* avoid_overlap=true overlaps_skipped=[1-9][0-9]*' -or
     $trace -notmatch '(?m)^event=close ') {
+    $trace -split "`n" | Where-Object { $_ -match '^event=(tick|close) ' } | Write-Output
     throw 'The packaged overlap setting lost rows or failed to suppress a collision.'
 }
 Write-Output 'probe=packaged-readability-ok'

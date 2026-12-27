@@ -21,9 +21,11 @@ priv fn fixture_threads(session:HttpSession,request:HttpsRequest,body:str) -> Ve
     let bytes=std.bytes.of_str(body)
     let n=bytes.len().to_u32()
     bytes.push(0)
-    if Win.option(req,63,[7],4)==0 ||
-        Win.send(req,wide("Content-Type: text/plain;charset=UTF-8\r\n"),0xffffffff,bytes,n,n,0)==0 ||
-        Win.receive(req,0)==0 {fail .Partial}
+    if Win.option(req,63,[7],4)==0 {fail native_http_failure(.Option)}
+    if Win.send(req,wide("Content-Type: text/plain;charset=UTF-8\r\n"),0xffffffff,bytes,n,n,0)==0 {
+        fail native_http_failure(.Send)
+    }
+    if Win.receive(req,0)==0 {fail native_http_failure(.Receive)}
     let length=response_length(req,request.limit)?
     read_content(session,req,request,length)?
 }

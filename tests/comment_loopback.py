@@ -211,7 +211,7 @@ def motion_cases(exe, product, trial, server):
     command = [str(trial / exe.name)] if os.name == "nt" else ["wine64", str(trial / exe.name)]
     for number in [21, 21, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]:
         video = f"sm{number}"
-        profile = trial / f"Motion-{number}-{len(server.posts)}"
+        profile = trial / f"BloodCue{product}Probe-Motion-{number}-{len(server.posts)}"
         folder = str(profile) if os.name == "nt" else f"C:\\{trial.name}\\{profile.name}"
         env = dict(os.environ, BLOOD_TRACE="1", BLOODCUE_PROFILE_STEP="automatic",
                    BLOODCUE_PAST_TRIAL=video, BLOODCUE_COMMENT_PORT=str(server.server_port))
@@ -227,6 +227,8 @@ def motion_cases(exe, product, trial, server):
             if item := re.fullmatch(r"event=past stage=(\d+) ui_us=(\d+)", line):
                 stages[item[1]].append(int(item[2]))
         print(f"{product} {video} UI peak us {dict((k,max(v)) for k,v in stages.items())}", flush=True)
+        if server.errors or result.returncode or "probe=motion-ok" not in lines:
+            print(f"{product} {video} requests {server.posts[index:]} errors {len(server.errors)}")
         require(not server.errors and result.returncode == 0 and "probe=motion-ok" in lines,
                 f"{product} {video} motion trial failed ({result.returncode})")
         calls = server.posts[index:]
@@ -263,7 +265,12 @@ def main():
         thread.start()
         try:
             run(args.exe.resolve(), args.product, Path(trial), server)
-            motion_cases(args.exe.resolve(), args.product, Path(trial), server)
+            # The first Local journey intentionally creates an adjacent
+            # comments file. Never let it shadow these network fixtures.
+            with tempfile.TemporaryDirectory(prefix="BloodCue-Auto-", dir=parent) as clean:
+                for name in (args.exe.name, "sync.mp4", "sm9.mp4"):
+                    shutil.copyfile(Path(trial) / name, Path(clean) / name)
+                motion_cases(args.exe.resolve(), args.product, Path(clean), server)
         finally:
             server.shutdown()
             thread.join()
