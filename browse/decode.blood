@@ -74,12 +74,18 @@ priv fn field(c: std.json.Cursor, key: str, limit: u64) -> str {
 }
 priv fn data_id(c: std.json.Cursor, key: str) -> str {
     let n=c.field(key) ?? return ""
+    id_value(n)
+}
+priv fn id_value(n:std.json.Cursor) -> str {
     if (n.kind() ?? .Null) is .Str {return n.as_str() ?? ""}
     let value=n.as_u64() ?? return ""
     "$value"
 }
 priv fn metric(c: std.json.Cursor, key: str) -> str {
     let m=c.field(key) ?? return ""
+    metric_value(m)
+}
+priv fn metric_value(m:std.json.Cursor) -> str {
     let n=m.as_u64() ?? return ""
     "$n"
 }
@@ -117,53 +123,100 @@ priv fn tags_of(c: std.json.Cursor, mut tags: Vec<str>) fails {std.json.Bad} {
         if tags.len()==24 {break}
     }
 }
-priv fn attributes(mut card: Card,c: std.json.Cursor) {
-    for name in ["tags","tag"] {
-        if (try c.field(name)) is .Ok(value) {
-            // A malformed optional tag set must not leave a partial tag menu.
+// Gather the optional nested objects while walking a video once. The
+// cursors are local views into the validated JSON and never enter a Page.
+priv struct CardInfo {
+    tags: Option<std.json.Cursor> = .None
+    tag: Option<std.json.Cursor> = .None
+    owner: Option<std.json.Cursor> = .None
+    channel: Option<std.json.Cursor> = .None
+}
+
+priv fn attributes(mut card: Card,info: CardInfo) {
+    for set in [info.tags,info.tag] {
+        if set is .Some(value) {
+            // A malformed optional tag set must not leave a partial menu.
             if (try tags_of(value,mut card.tags)) is .Err(_) {card.tags.clear();continue}
             if card.tags.len()>0 {break}
         }
     }
-    if (try c.field("owner")) is .Ok(owner) {
+    if info.owner is .Some(owner) {
         let id=data_id(owner,"id")
         if numeric(id,9) && field(owner,"ownerType",16)!="channel" {card.owner=id}
         card.author=field(owner,"name",128)
         if card.author=="" {card.author=field(owner,"nickname",128)}
     }
-    if card.author=="" && (try c.field("channel")) is .Ok(channel) {
+    if card.author=="" && info.channel is .Some(channel) {
         card.author=field(channel,"name",128)
     }
 }
+
 priv fn card_from(c: std.json.Cursor, id_hint: str, snap: bool) -> Option<Card> fails {std.json.Bad} {
-    if !bloodcue.unique_fields(c)? {return .None}
-    let raw=data_id(c,if snap {"contentId"} else {"id"})
+    let row=Card {route:Route {section:.Watch}}
+    let info=CardInfo {}
+    let raw=""
+    let mask:Option<std.json.Cursor>=.None
+    let fields=c
+    let seen:Set<str>=Set.new()
+    loop {
+        let .Some(entry)=fields.next_field()? else {break}
+        let key=entry.key_str()?
+        let value=entry.value
+        match key {
+            "title" => row.title=printable(value.as_str() ?? "",512)
+            "lastCommentTime" => row.latest=printable(value.as_str() ?? "",48)
+            "requireSensitiveMasking" => mask=.Some(value)
+            "tags" => info.tags=.Some(value)
+            "tag" => info.tag=.Some(value)
+            "owner" => info.owner=.Some(value)
+            "channel" => info.channel=.Some(value)
+            _ => if snap {
+                match key {
+                    "contentId" => raw=id_value(value)
+                    "startTime" => row.date=printable(value.as_str() ?? "",48)
+                    "lengthSeconds" => row.duration=std.num.min(value.as_u64() ?? 0,86400u64)
+                    "viewCounter" => row.views=metric_value(value)
+                    "commentCounter" => row.comments=metric_value(value)
+                    "likeCounter" => row.likes=metric_value(value)
+                    "mylistCounter" => row.lists=metric_value(value)
+                    "userId" => {
+                        let owner=id_value(value)
+                        if numeric(owner,9) {row.owner=owner}
+                    }
+                    _ => {}
+                }
+            } else {
+                match key {
+                    "id" => raw=id_value(value)
+                    "registeredAt" => row.date=printable(value.as_str() ?? "",48)
+                    "duration" => row.duration=std.num.min(value.as_u64() ?? 0,86400u64)
+                    "count" => {
+                        row.views=metric(value,"view")
+                        row.comments=metric(value,"comment")
+                        row.likes=metric(value,"like")
+                        row.lists=metric(value,"mylist")
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !bloodcue.accept_field(mut seen,move key) {return .None}
+    }
     let id=std.text.ascii_lower_str(if raw=="" {id_hint.clone()} else {raw})
     if !watch_id(id) {return .None}
-    let title=field(c,"title",512)
-    let row=Card {route:Route {section:.Watch,key:id.clone()},title:if title=="" {id} else {title}}
-    row.date=field(c,if snap {"startTime"} else {"registeredAt"},48)
-    row.latest=field(c,"lastCommentTime",48)
-    row.duration=std.num.min(optional(c,if snap {"lengthSeconds"} else {"duration"}) ?? 0,86400u64)
-    if c.opt_field("requireSensitiveMasking")? is .Some(mask) {row.masked=mask.as_bool()?}
-    if snap {
-        row.views=metric(c,"viewCounter")
-        row.comments=metric(c,"commentCounter")
-        row.likes=metric(c,"likeCounter")
-        row.lists=metric(c,"mylistCounter")
-        let owner=data_id(c,"userId")
-        if numeric(owner,9) {row.owner=owner}
-    } else if c.opt_field("count")? is .Some(count) {
-        row.views=metric(count,"view")
-        row.comments=metric(count,"comment")
-        row.likes=metric(count,"like")
-        row.lists=metric(count,"mylist")
-    }
-    attributes(mut row,c)
+    if mask is .Some(v) && !(v.kind()? is .Null) {row.masked=v.as_bool()?}
+    if row.title=="" {row.title=id.clone()}
+    row.route.key=move id
+    attributes(mut row,info)
     .Some(move row)
 }
+
 priv fn result_item(item: std.json.Cursor, r: Route, snap: bool) -> Option<Card> fails {std.json.Bad} {
-    if !(item.kind()? is .Object) || !bloodcue.unique_fields(item)? {return .None}
+    if !(item.kind()? is .Object) {return .None}
+    // Search results already are the video object. Validate it once in
+    // card_from. Other routes still check both the envelope and the video.
+    if search(r.section) {return card_from(item,"",snap)?}
+    if !bloodcue.unique_fields(item)? {return .None}
     if r.section is .Lists | .MyLists | .SeriesIndex {
         if !private_page(r.section) && !flag(item,"isPublic",true) {return .None}
         let id=data_id(item,"id")
@@ -174,7 +227,6 @@ priv fn result_item(item: std.json.Cursor, r: Route, snap: bool) -> Option<Card>
         let count=metric(item,"itemsCount")
         return .Some(Card {route:Route {section,key:id},title:label,note:if count=="" {heading(section)} else {"$count 件"}})
     }
-    if search(r.section) {return card_from(item,"",snap)?}
     let .Some(video)=item.opt_field(if r.section==.Videos {"essential"} else {"video"})? else {return .None}
     if !(video.kind()? is .Object) {return .None}
     card_from(video,field(item,"watchId",22),false)?
@@ -204,7 +256,8 @@ priv fn decode_page(r: Route, service: Service, bytes: [u8]) -> Page fails {std.
         let card=move row
         card.route.start=r.start
         card.route.from_zero=r.from_zero
-        attributes(mut card,data)
+        attributes(mut card,CardInfo {tags:data.get_field("tags")?,tag:data.get_field("tag")?,
+            owner:data.get_field("owner")?,channel:data.get_field("channel")?})
         page.title=card.title.clone()
         if data.field("video")?.opt_field("description")? is .Some(summary) {
             describe(mut page,summary.as_str() ?? "")
@@ -225,6 +278,8 @@ priv fn decode_page(r: Route, service: Service, bytes: [u8]) -> Page fails {std.
     let count_key=if r.section is .List | .Mine {"totalItemCount"} else {"totalCount"}
     page.total=optional(info,count_key)
     let list=if snap {data} else {info.field(if r.section is .Lists | .MyLists {"mylists"} else {"items"})?}
+    let size=page_size(r.section)
+    page.items=Vec.with_capacity<Card>(std.num.min(size,page.total ?? size))
     let n=0u64
     loop {
         let .Some(item)=list.next_elem()? else {break}
@@ -240,7 +295,6 @@ priv fn decode_page(r: Route, service: Service, bytes: [u8]) -> Page fails {std.
             }
         }
     }
-    let size=page_size(r.section)
     let more=if page.total is .Some(total) {(r.page+1)*size<total} else {n>=size}
     page.pagination=page.total is .Some(_)
     if info.opt_field("hasNext")? is .Some(has_next) && !(has_next.kind()? is .Null) {

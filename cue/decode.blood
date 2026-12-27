@@ -141,13 +141,19 @@ pub fn parse_raw(item: std.json.Cursor, source: RowSource) -> RawRow fails { std
     RawRow { row, user, anonymous: style.anonymous, comment_id, explicit_id }
 }
 
+/// Apply the same field budget and duplicate policy in readers that
+/// also consume values during validation, including the catalog.
+pub fn accept_field(mut seen:Set<str>,move name:str) -> bool {
+    seen.len()<256 && seen.insert(move name)
+}
+
 pub fn unique_fields(c:std.json.Cursor) -> bool fails {std.json.Bad} {
     let fields=c
     let seen:Set<str> = Set.new()
     loop {
         let field=match fields.next_field()? {.None=>break,.Some(x)=>x}
         let name=field.key_str()?
-        if seen.len() >= 256 || !seen.insert(move name) { return false }
+        if !accept_field(mut seen,move name) { return false }
     }
     true
 }
