@@ -139,6 +139,9 @@ priv fn session_step(mut app:App,stage:str) -> bool needs {Win,Callbacks,Com,std
     if !child_shortcut(mut app,188,SETTINGS) || !child_click(mut app,SETTINGS,TAB_ID+3) {return false}
     if stage=="logout" && (app.m.preferences.keep_audio || app.m.config.volume!=50 || app.m.config.muted) {return false}
     if stage=="verify" {
+        if app.m.config.past_interval_seconds!=197 || !app.m.config.pause_dialogs ||
+            app.m.config.shared_ng!=2 || app.m.config.goal!=0 {return false}
+        log("probe=interval-shared-ng-dialog-pause-restored")
         if !app.m.preferences.keep_audio || app.m.config.volume!=39 || !app.m.config.muted ||
             app.m.start_volume!=50 || !child_click(mut app,SETTINGS,TAB_ID) ||
             !child_click(mut app,SETTINGS,KEEP_AUDIO) || app.m.preferences.keep_audio ||
@@ -229,7 +232,15 @@ priv fn seed_windows(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     if !fixture_window(app.s.hwnd,17) || !advance_test(mut app,60) ||
         !child_shortcut(mut app,188,SETTINGS) || !fixture_window(child_hwnd(app,SETTINGS),37) ||
         !advance_test(mut app,80) || !child_click(mut app,SETTINGS,KEEP_AUDIO) ||
-        !app.m.preferences.keep_audio || !close_child(mut app,SETTINGS) {return false}
+        !app.m.preferences.keep_audio || !child_click(mut app,SETTINGS,PAUSE_DIALOGS) ||
+        !child_click(mut app,SETTINGS,TAB_ID+2) || !child_click(mut app,SETTINGS,SHARED_NG+2) ||
+        !child_click(mut app,SETTINGS,TAB_ID+3) || !child_click(mut app,SETTINGS,INTERVAL_ID) ||
+        app.m.config.past_interval_seconds!=30 || !child_click(mut app,SETTINGS,INTERVAL_ID+3) ||
+        app.m.config.past_interval_seconds!=300 || !child_click(mut app,SETTINGS,INTERVAL_ID+4) ||
+        !child_type(mut app,SETTINGS,"29",true) || app.m.config.past_interval_seconds!=300 ||
+        !child_type(mut app,SETTINGS,"301",true) || app.m.config.past_interval_seconds!=300 ||
+        !child_type(mut app,SETTINGS,"197",true) || app.m.config.past_interval_seconds!=197 ||
+        !close_child(mut app,SETTINGS) {return false}
     set_gain(mut app,39,true)
     save_state(mut app)
     if !app.m.preferences.last_muted || app.m.preferences.last_volume!=39 || app.m.start_volume!=50 {return false}

@@ -54,7 +54,7 @@ priv fn moving_window(mut app:App,id:u64) -> bool needs {Win,Callbacks,Com,Frame
 
 priv fn contract_moving_windows(mut app:App) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
     if !child_shortcut(mut app,188,SETTINGS) || !moving_window(mut app,SETTINGS) ||
-        !moving_caption(mut app) || !close_child(mut app,SETTINGS) {return false}
+        !moving_caption(mut app,false) || !moving_caption(mut app,true) || !close_child(mut app,SETTINGS) {return false}
     if !child_shortcut(mut app,73,TITLE_HINT) || !moving_window(mut app,TITLE_HINT) {return false}
     if !set_rate(mut app,200) || !child_shortcut(mut app,76,COMMENT_LIST) ||
         !moving_window(mut app,COMMENT_LIST) || !close_child(mut app,TITLE_HINT) ||
@@ -64,38 +64,131 @@ priv fn contract_moving_windows(mut app:App) -> bool needs {Win,Callbacks,Com,Fr
     true
 }
 
-// A held nonclient button can put DefWindowProc into its own nested pump.
-// Only address the synthetic test window. Do not inject global input.
+// The normal executable cannot generate mouse input. Only the isolated
+// GitHub-hosted Windows runner drives a real caption and resize grip.
+// Elsewhere send a keyboard Move/Size command to our own test HWND.
+priv extern service DragInput {
+    fn locate(point:u64) -> u64 = "WindowFromPoint"
+    fn point(x:i32,y:i32) -> i32 = "SetCursorPos"
+    fn input(n:u32,@ptr data:[u64],bytes:i32) -> u32 = "SendInput"
+}
+@derive(std.Json)
+priv struct DragTest {h:u64,resize:bool,x:i32,y:i32,hit:u64}
+@derive(std.Json)
+priv struct DragResult {mouse:bool,modal:bool,captured:bool}
+
+priv fn test_button(flags:u64) -> bool needs {DragInput} {
+    DragInput.input(1,[0u64,0,flags<<32,0,0],40)==1
+}
+priv fn own_probe_point(q:DragTest) -> bool needs {Win,DragInput} {
+    q.hit==(if q.resize {17u64} else {2u64}) && q.x>=0 && q.y>=0 && DragInput.locate(pair(q.x.to_u32(),q.y.to_u32()))==q.h &&
+        Win.foreground()==q.h
+}
 @c_fn("bc_release_drag")
 pub fn release_drag(block:u64) -> u32 {
-    provide {std.Unsafe} {provide {Win} {
-        let h=std.json.decode_bytes<u64>(input_copy(block)) ?? return 1u32
-        Win.sleep(460)
+    provide {std.Unsafe} {provide {Win} {provide {DragInput} {
+        let q=std.json.decode_bytes<DragTest>(input_copy(block)) ?? return 1u32
+        let h=q.h
+        let original:[i32;2]=[0;2]
+        let desktop=env("GITHUB_ACTIONS")=="true" && env("RUNNER_ENVIRONMENT")=="github-hosted" &&
+            Win.get_cursor(mut original)!=0 && own_probe_point(q) && DragInput.point(q.x,q.y)!=0
+        Win.sleep(75)
+        let mouse=desktop && own_probe_point(q) && test_button(2)
+        let report=DragResult {mouse,modal:false,captured:false}
+        if !mouse {let _=Win.post(h,0x112,if q.resize {0xf008u64} else {0xf010u64},0)}
+        let tid=Win.window_tid(h,0)
+        for i in 0..14u64 {
+            Win.sleep(46)
+            if i==1 || i==4 || i==9 {
+                if mouse {
+                    let delta=i.to_i32()+12
+                    let _=DragInput.point(q.x-delta,q.y-delta)
+                } else {let _=Win.post(h,0x100,37,1)}
+            }
+            let info:[u64;9]=[72,0,0,0,0,0,0,0,0]
+            if Win.thread_ui(tid,mut info)!=0 {
+                if info[5]==h || (info[0]>>32)&2!=0 {report.modal=true}
+                if info[3]==h {report.captured=true}
+            }
+        }
+        if mouse {let _=test_button(4)}
+        else {let _=Win.post(h,0x100,13,1)}
+        Win.sleep(45)
         let _=Win.post(h,0x202,0,0)
         let _=Win.post(h,0x1f,0,0)
+        if desktop {let _=DragInput.point(original[0],original[1])}
+        publish_result(block,std.json.encode(report))
         0u32
-    }}
+    }}}
 }
-priv fn moving_caption(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+priv fn moving_caption(mut app:App,resize:bool) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     let h=child_hwnd(app,SETTINGS)
     let box:[i32;4]=[0;4]
     if h==0 || Win.window_rect(h,mut box)==0 {return false}
-    let point=((box[0]+70)&65535).to_u64() | (((box[1]+12)&65535).to_u64()<<16)
-    let job=submit(Callbacks.release_drag_fn().raw(),std.json.encode(h))
+    let pad=Win.dpi_for(h).to_i32()
+    let x=if resize {box[2]-5*pad/96} else {box[0]+80*pad/96}
+    let y=if resize {box[3]-5*pad/96} else {box[1]+17*pad/96}
+    let hit=Win.send_msg(h,0x84,0,(x&65535).to_u64() | ((y&65535).to_u64()<<16))
+    let q=DragTest {h,resize,x,y,hit}
+    let job=submit(Callbacks.release_drag_fn().raw(),std.json.encode(q))
     if job.thread==0 {return false}
-    defer {let _=collect(mut job,.Discard)}
+    defer {if job.thread!=0 {let _=collect(mut job,.Discard)}}
     let start=Win.ticks()
     let last=start
     let stall=0u64
     let first=app.p.v.uploaded
-    if Win.post(h,0xa1,2,point)==0 {return false}
-    while Win.ticks()-start<650 {
+    let during=0u64
+    while !ready_job(job) || Win.ticks()-start<900 {
+        let prev=app.p.v.uploaded
         if (player_step(mut app,start) ?? return false) is .Exit {return false}
         let now=Win.ticks()
+        if now-start>160 && now-start<650 {during+=app.p.v.uploaded-prev}
         stall=std.num.max(stall,now-last)
         last=now
+        if now-start>5000 {return false}
     }
     let n=app.p.v.uploaded-first
-    log("probe=caption-frames-$n-max-step-$stall")
-    ready_job(job) && n>0
+    let r=std.json.decode_bytes<DragResult>(collect(mut job,.Receive)) ?? return false
+    let after:[i32;4]=[0;4]
+    let moved=Win.window_rect(h,mut after)!=0 && after!=box
+    log("probe=resize-$resize-hit-$hit-mouse-${r.mouse}-modal-${r.modal}-capture-${r.captured}-moved-$moved-frames-$n-during-$during-max-step-$stall")
+    n>0
+}
+
+priv fn paused_together(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let clock=app.p.t.media
+    let video=app.p.v.pts
+    let cues=app.p.overlay.clock
+    let played=app.p.a.played
+    let queued=app.p.a.count
+    let frames=app.p.v.uploaded
+    if app.p.t.state!=.Paused || app.p.a.running || !advance_test(mut app,225) {return false}
+    app.p.t.state==.Paused && app.p.t.media==clock && app.p.v.pts==video && app.p.overlay.clock==cues &&
+        app.p.a.played==played && app.p.a.count==queued && app.p.v.uploaded==frames && !app.p.a.running
+}
+
+priv fn contract_dialog_pause(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if app.m.config.pause_dialogs || !child_shortcut(mut app,188,SETTINGS) ||
+        !child_click(mut app,SETTINGS,PAUSE_DIALOGS) || !paused_together(mut app) {return false}
+    let clock=app.p.t.media
+    let frames=app.p.v.uploaded
+    if !child_shortcut(mut app,73,TITLE_HINT) || !child_shortcut(mut app,76,COMMENT_LIST) ||
+        !close_child(mut app,SETTINGS) || !close_child(mut app,TITLE_HINT) ||
+        !paused_together(mut app) || app.p.t.media!=clock || !close_child(mut app,COMMENT_LIST) ||
+        app.p.t.state!=.Playing || app.p.t.media<=clock || app.p.v.uploaded<=frames ||
+        (app.p.t.source==.Voice && !app.p.a.running) {return false}
+    log("contract=last-window-resumes-video-audio-cues")
+    if !test_click(mut app,PAUSE) || !child_shortcut(mut app,73,TITLE_HINT) ||
+        !close_child(mut app,TITLE_HINT) || !paused_together(mut app) {return false}
+    if !test_click(mut app,PAUSE) || !child_shortcut(mut app,76,COMMENT_LIST) ||
+        !paused_together(mut app) || !test_click(mut app,PAUSE) || app.p.t.state!=.Playing ||
+        !test_click(mut app,PAUSE) || !close_child(mut app,COMMENT_LIST) || !paused_together(mut app) {return false}
+    // A change of active application alone must never enter the group.
+    if !test_click(mut app,PAUSE) || Win.post(app.s.hwnd,APP_INACTIVE,0,0)==0 ||
+        !advance_test(mut app,120) || app.p.t.state!=.Playing {return false}
+    if !child_shortcut(mut app,188,SETTINGS) || !paused_together(mut app) ||
+        !child_click(mut app,SETTINGS,PAUSE_DIALOGS) || app.p.t.state!=.Playing ||
+        !close_child(mut app,SETTINGS) || !attempt_seek(mut app,0) {return false}
+    log("contract=manual-pause-and-external-focus")
+    true
 }
