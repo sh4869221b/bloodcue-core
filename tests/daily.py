@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 from statistics import quantiles
 import subprocess
 import sys
@@ -18,6 +19,7 @@ import threading
 import time
 import urllib.request
 import zipfile
+import zlib
 
 CORE = Path(__file__).resolve().parents[1]
 VIDEO = CORE / "testdata" / "hd60.mp4"
@@ -29,11 +31,20 @@ VERSIONS = {
 METRICS = ("elapsed_ms media_ms decoded uploaded skipped presents p95_ms peak_us "
            "over25ms peak_lag_ms underruns retained_bytes dsp_us cues visible_max "
            "comment_frames tiles draws").split()
-# Same WIC test image as tests/shared/harness.blood.
-PNG = bytes.fromhex(
-    "89504e470d0a1a0a0000000d49484452000000020000000108020000007b40e8dd"
-    "0000000f49444154789c6330b8ba25b9f327000b54039f5a4aa6530000000049454e44ae426082"
-)
+
+
+def sample_thumbnail():
+    """A 320×180 RGB cache hit for WIC. Keep all fixture work outside playback."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    header = struct.pack(">IIBBBBB", 320, 180, 8, 2, 0, 0, 0)
+    raw = bytearray()
+    for y in range(180):
+        raw.append(0)
+        for x in range(320):
+            raw.extend((x // 2, y, ((x + y) // 8) * 4))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
 def verify(file, sha):
@@ -41,7 +52,7 @@ def verify(file, sha):
         raise ValueError(f"Unexpected digest for {file.name}")
 
 
-def extract(archive, sha, product, destination):
+def extract(archive, sha, product, destination, video):
     verify(archive, sha)
     destination.mkdir()
     exe = destination / f"BloodCue{product}.exe"
@@ -51,11 +62,11 @@ def extract(archive, sha, product, destination):
               z.read("CORE_COMMIT.txt").decode().strip(), sha, flush=True)
     # Stream --demo opens this file relative to its own executable. Neither
     # distribution nor the normal smoke test's directory is modified.
-    shutil.copyfile(VIDEO, destination / "sync.mp4")
+    shutil.copyfile(video, destination / "sync.mp4")
     return exe
 
 
-def folder(root):
+def folder(root, video=VIDEO):
     directory = root / "動画"
     directory.mkdir()
     movies = []
@@ -64,7 +75,7 @@ def folder(root):
         path.touch()
         movies.append(path)
     movie = movies[0]
-    shutil.copyfile(VIDEO, movie)
+    shutil.copyfile(video, movie)
     rows = [{"vposMs": i * 250 + i * 43 % 133,
              "body": "いいね！" if i % 3 == 0 else f"今日も楽しみにしていました {i}",
              "commands": ["ue", "yellow"] if i % 19 == 0 else ["184", "white"]}
@@ -85,8 +96,9 @@ def profile(root, product):
     if local:
         cache = state / "thumbnails"
         cache.mkdir()
+        png = sample_thumbnail()
         for i in range(32):
-            (cache / f"sm{23000000+i}.img").write_bytes(PNG)
+            (cache / f"sm{23000000+i}.img").write_bytes(png)
 
 
 def counters(proc):
@@ -246,12 +258,15 @@ def main():
     ap.add_argument("sha256", help="Expected SHA-256 of the candidate ZIP")
     ap.add_argument("--reference", type=Path, help="Already downloaded release ZIP")
     ap.add_argument("--runs", type=int, default=5)
+    ap.add_argument("--motion", nargs=2, metavar=("CLIP", "SHA256"), help="Alternate fixture from perf/motion.py")
     ap.add_argument("--software", action="store_true", help="Force the CPU path in both players")
     ap.add_argument("--seek", action="store_true", help="After the playback sample, post arrow keys to the test child only")
     a = ap.parse_args()
     if sys.platform != "win32" or ctypes.sizeof(ctypes.c_void_p) != 8 or a.runs < 3:
         ap.error("Run on Windows with 64-bit Python and at least three trials")
-    verify(VIDEO, VIDEO_SHA)
+    video, expected = (Path(a.motion[0]), a.motion[1]) if a.motion else (VIDEO, VIDEO_SHA)
+    verify(video, expected)
+    print("video-sha256", expected, flush=True)
     version, digest = VERSIONS[a.product]
     with tempfile.TemporaryDirectory(prefix="BloodCue-daily-") as temp:
         root = Path(temp)
@@ -262,9 +277,9 @@ def main():
                    f"download/v{version}/{reference.name}")
             with urllib.request.urlopen(url, timeout=45) as src, reference.open("wb") as dst:
                 shutil.copyfileobj(src, dst)
-        players = [extract(reference, digest, a.product, root / "release"),
-                   extract(a.candidate, a.sha256, a.product, root / "pr")]
-        movie = folder(root) if a.product == "Local" else None
+        players = [extract(reference, digest, a.product, root / "release", video),
+                   extract(a.candidate, a.sha256, a.product, root / "pr", video)]
+        movie = folder(root, video) if a.product == "Local" else None
         for exe in players:
             play(exe, a.product, movie, root / f"warm-{exe.parent.name}", 1, a.software)
         for speed in (1, 2):

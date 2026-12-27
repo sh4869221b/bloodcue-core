@@ -63,6 +63,9 @@ class DailyPlayback(unittest.TestCase):
                 settings = json.loads((root / state / "settings.json").read_bytes())
                 self.assertTrue(settings["offline"] and settings["muted"])
                 self.assertEqual(settings["fps"], 60)
+            cache = root / "NiconeonBlood/thumbnails"
+            self.assertEqual(len(list(cache.glob("*.img"))), 32)
+            self.assertEqual((cache / "sm23000000.img").read_bytes()[16:24].hex(), "00000140000000b4")
 
     def test_seek_requires_a_new_picture_and_aligned_comments(self):
         updated = daily.fields("event=seek media_ms=9200 video_ms=9183 comment_ms=9200")
