@@ -1,14 +1,15 @@
 namespace player
 
-priv fn visible_ids(lib:Library,show:bool) -> Vec<str> {
-    let ids:Vec<str>=[]
-    if !show || !lib.prefs.thumbs || !lib.loaded {return ids}
+// Keep the page-sized vector across paints. Recompute IDs from the rows
+// so scrolling, filtering, metadata updates and offline mode cannot go stale.
+priv fn visible_ids(mut ids:Vec<str>,lib:Library,show:bool) {
+    ids.clear()
+    if !show || !lib.prefs.thumbs || !lib.loaded {return}
     for i in lib.top..std.num.min(lib.visible.len(),lib.top+lib.page) {
         let row=at(lib,i)
         if row.dir || !bloodcue.valid_id(row.video) || ids.contains(row.video) {continue}
         ids.push(row.video.clone())
     }
-    move ids
 }
 priv fn pause_thumbnails(mut images:Images) needs {Win} {
     for x in mut images.active {retire(mut images.stale,mut x.job)}
@@ -20,24 +21,24 @@ priv fn stop_thumbnails(mut images:Images) needs {Win,Com,std.Unsafe} {
     reap(mut images.stale, .All)
     clear_images(mut images)
 }
-priv fn update_visible(mut images:Images,move ids:Vec<str>,offline:bool) needs {Win,Com,std.Unsafe} {
+priv fn update_visible(mut images:Images,offline:bool) needs {Win,Com,std.Unsafe} {
     if offline!=images.offline {
         pause_thumbnails(mut images)
         clear_images(mut images)
         images.offline=offline
     }
-    if images.wanted == ids { return }
-    let drop = [id.clone() for id in images.cache.keys_view() if !ids.contains(id)]
+    if images.wanted == images.visible { return }
+    let drop = [id.clone() for id in images.cache.keys_view() if !images.visible.contains(id)]
     for key in drop {
         if images.cache.remove(key) is .Some(t) {release(t.bitmap)}
     }
     let i=0u64
     while i<images.active.len() {
-        if ids.contains(images.active[i].id) {i+=1;continue}
+        if images.visible.contains(images.active[i].id) {i+=1;continue}
         retire(mut images.stale,mut images.active[i].job)
         let _=images.active.try_remove(i)
     }
-    images.wanted=move ids
+    std.mem.swap(mut images.wanted,mut images.visible)
 }
 priv fn image_pending(images:Images,id:str) -> bool {
     std.slice.any(images.active) { item => item.id == id }
@@ -75,10 +76,18 @@ test "only visible unique movie IDs use thumbnail slots" {
         lib.visible.push(lib.rows.len())
         lib.rows.push(Entry {name:"sample.mp4",video:id.clone()})
     }
-    let ids=visible_ids(lib,true)
+    let ids:Vec<str>=[]
+    visible_ids(mut ids,lib,true)
     assert ids.len()==2 && ids[0]=="sm101" && ids[1]=="sm102"
     lib.top=1
-    assert visible_ids(lib,true).len()==3 && visible_ids(lib,false).len()==0
+    visible_ids(mut ids,lib,true)
+    assert ids.len()==3 && ids[2]=="sm103"
+    lib.rows[2].video="sm104"
+    visible_ids(mut ids,lib,true)
+    assert ids.len()==3 && ids[1]=="sm104"
+    visible_ids(mut ids,lib,false)
+    assert ids.len()==0
     lib.prefs.thumbs=false
-    assert visible_ids(lib,true).len()==0
+    visible_ids(mut ids,lib,true)
+    assert ids.len()==0
 }

@@ -74,7 +74,8 @@ priv fn toggle_comments_setting(mut app:App,id:u64) needs {Win,Callbacks,Com,std
             }
             if can_restore(app.m.config) && app.account.phase == .Idle {app.request = .Account(.Restore)}
         }
-        update_visible(mut app.images,[],app.m.config.offline)
+        app.images.visible.clear()
+        update_visible(mut app.images,app.m.config.offline)
         online_changed(mut app)
     }
     else if id==DENSITY {app.m.config.density=!app.m.config.density}

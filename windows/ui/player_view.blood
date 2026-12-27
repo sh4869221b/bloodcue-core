@@ -17,7 +17,8 @@ priv fn draw_main(mut app:App,now:u64) -> bool needs { Win,Com,std.Unsafe } {
         resize_page(mut app.m.lib,size)
         materialize_view(mut app.m.lib)
     }
-    update_visible(mut app.images,visible_ids(app.m.lib,f.library.w>0.0),app.m.config.offline || app.m.demo || app.m.pending_demo)
+    visible_ids(mut app.images.visible,app.m.lib,f.library.w>0.0)
+    update_visible(mut app.images,app.m.config.offline || app.m.demo || app.m.pending_demo)
     if ready && !(app.g.surface.bitmap is .Shared(_)) && (app.g.surface.bitmap is .Empty || app.last_picture!=app.p.v.uploaded) {
         if !standalone_bitmap(mut app.g,app.p.v.cpu.bgra) {return false}
     }

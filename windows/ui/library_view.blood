@@ -11,6 +11,7 @@ priv struct Images {
     cache:Map<str,Thumb>=Map.new()
     epoch:u64=0
     wanted:Vec<str>=[]
+    visible:Vec<str>=[]
     active:Vec<ImageJob>=[]
     stale:Vec<Job>=[]
     offline:bool=false
