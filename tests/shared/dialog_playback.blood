@@ -209,7 +209,7 @@ priv fn moving_caption(mut app:App,id:u64,resize:bool) -> bool needs {Win,Callba
     if voice && (app.p.t.source!=.Voice || app.p.a.played<=played || !app.p.a.running ||
         app.p.a.underruns!=underruns || app.p.t.media!=audio_time(app.p.a)) {return false}
     if hosted && (!r.mouse || !r.captured || !r.modal || !moved || !exposed_movie(app)) {return false}
-    n>=6 && during>=6 && gap<220 && lag<200 && elapsed>400 && frames+120>=elapsed && comments+120>=elapsed &&
+    probe_pcm_progress(app.p) && n>=6 && during>=6 && gap<220 && lag<200 && elapsed>400 && frames+120>=elapsed && comments+120>=elapsed &&
         pixels.len()!=0 && pixels!=movie_pixels(app.g) && (shown==0 || actual>=6)
 }
 
@@ -221,6 +221,8 @@ priv fn paused_together(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe
     let queued=app.p.a.count
     let frames=app.p.v.uploaded
     if app.p.t.state!=.Paused || app.p.a.running || !advance_test(mut app,225) {return false}
+    // Also query the output. A frozen UI count would mask a voice still draining.
+    if app.p.t.source==.Voice {refresh_audio(mut app.p.a)}
     app.p.t.state==.Paused && app.p.t.media==clock && app.p.v.pts==video && app.p.overlay.clock==cues &&
         app.p.a.played==played && app.p.a.count==queued && app.p.v.uploaded==frames && !app.p.a.running
 }
@@ -235,6 +237,7 @@ priv fn contract_dialog_pause(mut app:App) -> bool needs {Win,Callbacks,Com,std.
         !paused_together(mut app) || app.p.t.media!=clock || !close_child(mut app,COMMENT_LIST) ||
         app.p.t.state!=.Playing || app.p.t.media<=clock || app.p.v.uploaded<=frames ||
         (app.p.t.source==.Voice && !app.p.a.running) {return false}
+    if !probe_pcm_progress(app.p) {return false}
     log("contract=last-window-resumes-video-audio-cues")
     if !test_click(mut app,PAUSE) || !child_shortcut(mut app,73,TITLE_HINT) ||
         !close_child(mut app,TITLE_HINT) || !paused_together(mut app) {return false}

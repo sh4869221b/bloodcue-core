@@ -154,6 +154,7 @@ priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Un
     if !contract_live(mut app) {return 42u8}
     if app.p.audio_ok && app.p.t.source==.Voice && app.p.a.voice!=0 {log("contract=voice-active")}
     else {log("contract=voice-unavailable")}
+    if !probe_audio_clock(mut app,q.media) {log("probe=pcm-attach-failed");return 49u8}
     if !contract_moving_windows(mut app) {return 46u8}
     if !contract_dialog_pause(mut app) {return 47u8}
     if !contract_dialog_switch(mut app,q) {return 48u8}

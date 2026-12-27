@@ -61,6 +61,19 @@ def stage(product, work, probe=False):
         symbol, name = entry
         declarations.append(f'    @c_symbol("{symbol}") fn {name}() -> std.ffi.CFn<fn(u64) -> u32>')
     if probe:
+        # Probe-only clocked PCM sink for hosts without an audio endpoint.
+        for name, signature in (
+            ("release", "fn(u64) -> u32"),
+            ("open", "fn(u64,u64,u64,u32,f32,u64,u64,u64) -> i32"),
+            ("volume", "fn(u64,f32,u32) -> i32"),
+            ("destroy", "fn(u64)"),
+            ("start", "fn(u64,u32,u32) -> i32"),
+            ("stop", "fn(u64,u32,u32) -> i32"),
+            ("submit", "fn(u64,u64,u64) -> i32"),
+            ("state", "fn(u64,u64,u32)"),
+        ):
+            bindings.append([f"bc_pcm_{name}"])
+            declarations.append(f'    @c_symbol("bc_pcm_{name}") fn pcm_{name}_fn() -> std.ffi.CFn<{signature}>')
         # Simulate completion/cancellation at the runtime boundary. Do not
         # load an installed WebView2 or send a request from the test build.
         bindings.append(["bc_test_login"])

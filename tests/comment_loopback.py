@@ -226,7 +226,7 @@ def motion_cases(exe, product, trial, server):
         lines = result.stdout.decode("utf-8", errors="replace").splitlines()
         stages = collections.defaultdict(list)
         for line in lines:
-            if re.fullmatch(r"probe=motion-[a-z0-9-]+", line):
+            if re.fullmatch(r"probe=(?:motion|pcm-clock)-[a-z0-9-]+", line):
                 print(f"{product} {line}", flush=True)
             if item := re.fullmatch(r"event=past stage=(\d+) ui_us=(\d+)", line):
                 stages[item[1]].append(int(item[2]))

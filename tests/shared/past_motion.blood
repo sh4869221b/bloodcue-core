@@ -8,6 +8,7 @@ priv fn past_motion_trial(mut app:App,q:Launch,id:str) -> bool needs {Win,Callba
     let before=app.account.revision
     let proof=issued_login(app.account)
     let rate:bloodcue.SpeedPercent=if id=="sm36" {100} else {200}
+    if !probe_audio_clock(mut app,q.media) {log("probe=motion-attach-failed");return false}
     if !attempt_seek(mut app,0) || !set_rate(mut app,rate) {return false}
     app.m.config.goal=if id=="sm31" {1000u64} else {500u64}
     app.m.video_id=id.clone()
@@ -96,6 +97,7 @@ priv fn past_motion_trial(mut app:App,q:Launch,id:str) -> bool needs {Win,Callba
     log("probe=motion-$id-setup-us-$setup-pending-us-$pending-finish-us-$finish")
     let lag=app.p.stats.peak_lag
     log("probe=motion-$id-frames-$n-present-$draws-clock-$delta-video-$v-cues-$c-gap-us-$gap-lag-ms-$lag")
+    if !probe_pcm_progress(app.p) {log("probe=motion-audio-failed");return false}
     if n<4 || draws<4 || delta<300 || v+150<delta || c+120<delta || lag>200 {return false}
     if voice && (app.p.t.source!=.Voice || !app.p.a.running || app.p.a.played<=played ||
         app.p.a.epochs!=epochs || app.p.a.underruns!=underruns || app.p.t.media!=audio_time(app.p.a)) {return false}

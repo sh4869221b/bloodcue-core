@@ -55,7 +55,7 @@ def check_entry(blob, label):
         raise ValueError("Unknown BloodCue product")
     for marker in (b"BLOODCUE_PROFILE_STEP", b"BLOODCUE_CONTRACT", b"BLOODCUE_TEST_DIR",
                    b"synthetic-app-test", b"probe=profile-", b"ExecuteScript",
-                   b"BLOODCUE_PAST_TRIAL", b"SendInput", b"SetCursorPos"):
+                   b"BLOODCUE_PAST_TRIAL", b"SendInput", b"SetCursorPos", b"probe=pcm-clock-"):
         if marker in blob or marker.decode().encode("utf-16-le") in blob:
             raise ValueError("Inspection or scripting feature in application entry")
     folded = blob.lower()
