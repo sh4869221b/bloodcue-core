@@ -14,6 +14,7 @@ priv struct Software {
     source: Vec<u8> = []
     bgra: Vec<u32> = []
     x: Vec<u64> = []
+    direct: bool = false
 }
 
 priv fn configure_software(mut s: Software, t: u64, width: u32, height: u32, area:VideoArea) -> bool needs { Com, std.Unsafe } {
@@ -35,6 +36,7 @@ priv fn apply_crop(mut s:Software,area:VideoArea) {
     s.out_h=size.h.to_u64()
     s.top=area.y.to_u64()
     s.rows=area.h.to_u64()
+    s.direct = area.w == size.w && area.x % 2 == 0
     s.x.clear()
     for x in 0..s.out_w {s.x.push(area.x.to_u64()+(2*x+1)*area.w.to_u64()/(2*s.out_w))}
 }
@@ -45,16 +47,59 @@ priv fn byte_channel(value: i32) -> u32 {
     (value >> 8).to_u32()
 }
 
+/// Eight consecutive Y samples, starting on a chroma pair. The largest
+/// possible sum with the four SDR matrices is below 150,000 in magnitude.
+/// No i32 lane can overflow. Skip the redundant per-lane overflow traps
+/// only for this fixed-size kernel. Indexing and cropping remain checked.
+@overflow(wrap)
+priv fn bgra_eight(c: Coefficients, y: [u8], uv: [u8]) -> simd<u32, 8> {
+    let light = std.simd.i32x8.from_array([
+        y[0].to_i32(), y[1].to_i32(), y[2].to_i32(), y[3].to_i32(),
+        y[4].to_i32(), y[5].to_i32(), y[6].to_i32(), y[7].to_i32()
+    ])
+    let u = std.simd.i32x8.from_array([
+        uv[0].to_i32(), uv[0].to_i32(), uv[2].to_i32(), uv[2].to_i32(),
+        uv[4].to_i32(), uv[4].to_i32(), uv[6].to_i32(), uv[6].to_i32()
+    ]) - std.simd.i32x8.splat(128)
+    let v = std.simd.i32x8.from_array([
+        uv[1].to_i32(), uv[1].to_i32(), uv[3].to_i32(), uv[3].to_i32(),
+        uv[5].to_i32(), uv[5].to_i32(), uv[7].to_i32(), uv[7].to_i32()
+    ]) - std.simd.i32x8.splat(128)
+    let luma = (light - std.simd.i32x8.splat(c.bias)) * std.simd.i32x8.splat(c.scale) + std.simd.i32x8.splat(128)
+    let red = std.simd.i32x8.clamp(luma + v * std.simd.i32x8.splat(c.red_v), 0, 65280)
+    let green = std.simd.i32x8.clamp(luma - u * std.simd.i32x8.splat(c.green_u) - v * std.simd.i32x8.splat(c.green_v), 0, 65280)
+    let blue = std.simd.i32x8.clamp(luma + u * std.simd.i32x8.splat(c.blue_u), 0, 65280)
+    // Keep exactly the same eight fractional bits and bias as bgra_word.
+    let eight = std.simd.i32x8.splat(8)
+    let mask = std.simd.i32x8.splat(0xff00)
+    let rgb = std.simd.i32x8.to_array(((red & mask) << eight) | (green & mask) | (blue >> eight))
+    std.simd.u32x8.splat(0xff000000) | std.simd.u32x8.from_array([
+        rgb[0].to_u32(), rgb[1].to_u32(), rgb[2].to_u32(), rgb[3].to_u32(),
+        rgb[4].to_u32(), rgb[5].to_u32(), rgb[6].to_u32(), rgb[7].to_u32()
+    ])
+}
+
 priv fn convert_nv12(mut s: Software) {
-    let base = s.stride*s.height
+    let base = s.stride * s.height
+    let end = if s.direct { s.out_w / 8 * 8 } else { 0u64 }
     for y in 0..s.out_h {
         let row = source_row(s,y)
-        let luma = row*s.stride
-        let chroma = base + (row/2)*s.stride
-        for x in 0..s.out_w {
-            let col = s.x[x]
+        let luma = row * s.stride
+        let chroma = base + (row/2) * s.stride
+        let start = y * s.out_w
+        let x = 0u64
+        while x < end {
+            let col = s.x[0] + x
+            let pixels = bgra_eight(s.coeff, s.source[luma+col..luma+col+8], s.source[chroma+col..chroma+col+8])
+            std.simd.u32x8.store_slice(pixels, mut s.bgra, start+x)
+            x += 8
+        }
+        // Preserve the original sample coordinates for rescaling, odd
+        // crop origins and the final one to seven pixels in a row.
+        for tail in end..s.out_w {
+            let col = s.x[tail]
             let uv = chroma + (col/2)*2
-            s.bgra[y*s.out_w+x]=bgra_word(s.coeff,s.source[luma+col].to_i32(),
+            s.bgra[start+tail] = bgra_word(s.coeff,s.source[luma+col].to_i32(),
                 s.source[uv].to_i32(),s.source[uv+1].to_i32())
         }
     }
@@ -105,5 +150,36 @@ test "CPU conversion samples valid luma coordinates and leaves chroma at the cod
     assert s.stride*s.height==512*272
     apply_crop(mut s,VideoArea {w:3840,h:2160})
     assert s.out_w==1920 && s.out_h==1080
+    assert !s.direct
     assert s.x[0]==1 && s.x[1919]==3839 && source_row(s,0)==1 && source_row(s,1079)==2159
+}
+
+test "NV12 vector and tail pixels match the original integer conversion for both matrices and ranges" {
+    let s = Software {width:40, height:12, stride:48}
+    s.source = Vec.filled<u8>(s.stride*s.height*3/2,0)
+    for i in 0..s.source.len() {
+        s.source[i] = ((i*107 + i/17*29) % 256).to_u8()
+    }
+    for area in [VideoArea {w:40,h:12}, VideoArea {x:2,y:1,w:35,h:9},
+                 VideoArea {x:1,y:3,w:31,h:7}, VideoArea {x:6,w:7,h:2}] {
+        apply_crop(mut s,area)
+        assert s.direct == (area.x%2 == 0)
+        s.bgra = Vec.filled<u32>(s.out_w*s.out_h,0)
+        for matrix in [1u32,2u32] {
+            for range in [1u32,2u32] {
+                s.coeff = coefficients(VideoColor {matrix,range})
+                convert_nv12(mut s)
+                for y in 0..s.out_h {
+                    let row = y + area.y.to_u64()
+                    for x in 0..s.out_w {
+                        let col = x + area.x.to_u64()
+                        let uv = s.stride*(s.height+row/2) + (col/2)*2
+                        let expected = bgra_word(s.coeff,s.source[row*s.stride+col].to_i32(),
+                            s.source[uv].to_i32(),s.source[uv+1].to_i32())
+                        assert s.bgra[y*s.out_w+x] == expected
+                    }
+                }
+            }
+        }
+    }
 }
