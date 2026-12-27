@@ -79,6 +79,17 @@ class DailyPlayback(unittest.TestCase):
             with self.assertRaises(ValueError):
                 daily.probe_metrics(invalid)
 
+    def test_player_steps_are_separate_from_presentations(self):
+        old = "steps=100 elapsed=1250000000 frames=60 idle=20 idle_ns=250000000 over8=10"
+        fast = "steps=200 elapsed=1250000000 frames=70 idle=0 idle_ns=0 over8=0"
+        data = daily.step_metrics([old, "event=start", fast])
+        self.assertEqual(data["100_nonpresent_pct"], 20)
+        self.assertEqual(data["100_nonpresent_over8_s"], 8)
+        self.assertEqual(data["200_presents_s"], 56)
+        for bad in ([fast], [fast, fast], [old, fast.replace("over8=0", "over8=1")]):
+            with self.assertRaises(ValueError):
+                daily.step_metrics(bad)
+
     def test_seek_requires_a_new_picture_and_aligned_comments(self):
         updated = daily.fields("event=seek media_ms=9200 video_ms=9183 comment_ms=9200")
         self.assertEqual(daily.check_seek(updated, 4200, True), 9200)

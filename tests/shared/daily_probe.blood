@@ -39,6 +39,36 @@ priv fn daily_color(path:str) -> bool needs {Win} {
     true
 }
 
+// Count and time real iterations which did not present. This includes
+// message handling, playback service and the wait, without changing
+// either release's event loop. Keep both short runs out of draw timings.
+priv fn daily_steps(mut app:App,speed:bloodcue.SpeedPercent) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !change_rate(mut app.p,speed) || !advance_test(mut app,150) {return false}
+    let saved=app.p.stats.presents
+    let waits=0u64
+    let ns=0u64
+    let long=0u64
+    let start=std.perf.now_ns()
+    let wall=Win.ticks()
+    let end=start
+    while end-start<1200000000 {
+        let before=app.p.stats.presents
+        let at=std.perf.now_ns()
+        if (player_step(mut app,wall) ?? return false) is .Exit {return false}
+        end=std.perf.now_ns()
+        if before==app.p.stats.presents {
+            waits+=1
+            ns+=end-at
+            if end-at>=8000000 {long+=1}
+        }
+    }
+    let frames=app.p.stats.presents-saved
+    if frames==0 || app.p.t.state!=.Playing || app.p.t.speed!=speed {return false}
+    let percent:u64=speed
+    log("steps=$percent elapsed=${end-start} frames=$frames idle=$waits idle_ns=$ns over8=$long")
+    true
+}
+
 priv fn daily_screen(mut app:App,preview:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     pause(mut app.p,true)
     user_seek(mut app,5*bloodcue.SECOND)
@@ -92,6 +122,7 @@ priv fn probe_daily(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     let app=App {}
     if (try setup(mut app,q)) is .Err(_) {return 155u8}
     defer {cleanup(mut app)}
-    if !wait_playing(mut app) || !daily_screen(mut app,preview) {return 156u8}
+    if !wait_playing(mut app) || !daily_steps(mut app,100) || !daily_steps(mut app,200) ||
+       !change_rate(mut app.p,100) || !daily_screen(mut app,preview) {return 156u8}
     0u8
 }

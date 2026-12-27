@@ -266,6 +266,28 @@ def probe_metrics(lines):
     return result, checks
 
 
+def step_metrics(lines):
+    result = {}
+    for line in lines:
+        if not line.startswith("steps="):
+            continue
+        item = {k: int(v) for k, v in fields(line).items()}
+        speed = item["steps"]
+        prefix = f"{speed}_"
+        elapsed = item["elapsed"]
+        idle, long = item["idle"], item["over8"]
+        if (speed not in (100, 200) or prefix + "presents_s" in result or elapsed < 1200000000
+                or item["frames"] < 1 or not 0 <= long <= idle or not 0 <= item["idle_ns"] <= elapsed):
+            raise ValueError("Invalid playback step sample")
+        result[prefix + "presents_s"] = 1e9 * item["frames"] / elapsed
+        result[prefix + "nonpresent_s"] = 1e9 * idle / elapsed
+        result[prefix + "nonpresent_over8_s"] = 1e9 * long / elapsed
+        result[prefix + "nonpresent_pct"] = 100 * item["idle_ns"] / elapsed
+    if len(result) != 8:
+        raise ValueError("Missing playback step sample")
+    return result
+
+
 def probe_trials(product, binaries, runs, software):
     with tempfile.TemporaryDirectory(prefix="BloodCue-render-") as d:
         root = Path(d)
@@ -290,6 +312,7 @@ def probe_trials(product, binaries, runs, software):
                 trace = subprocess.check_output(command, cwd=exe.parent, env=env, timeout=60,
                                                 text=True, encoding="utf-8", errors="replace")
                 row, checks = probe_metrics(trace.splitlines())
+                row.update(step_metrics(trace.splitlines()))
                 if first is None:
                     first = checks
                     print("probe-checks", checks, flush=True)

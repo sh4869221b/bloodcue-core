@@ -30,6 +30,7 @@ priv struct App {
     next_clock:u64=0
     last_frame:u64=0
     last_picture:u64=0
+    frame_timer:u64=0
     start_pending:bool=false
     restart_at:u64=0
     expected:Identity=Identity {}
@@ -37,6 +38,7 @@ priv struct App {
 }
 
 priv fn cleanup(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
+    if app.frame_timer!=0 {let _=Win.shut(app.frame_timer);app.frame_timer=0}
     finish_picker(mut app.picker,app.s.hwnd)
     cancel_open(mut app)
     shutdown_source(mut app)
@@ -112,6 +114,8 @@ priv fn setup(mut app: App, q: Launch)
     open_account(mut app,q.demo)
     app.m.last_move=Win.ticks()
     app.m.last_save=Win.ticks()
+    // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, SYNCHRONIZE | TIMER_MODIFY_STATE.
+    app.frame_timer=Win.make_timer(0,0,2,0x100002)
 }
 
 @derive(Copy)
@@ -215,7 +219,7 @@ priv fn player_step(mut app: App, began: u64) -> Step
     if active && app.m.config.comments && app.m.rows.len()>0 && std.perf.now_ns()>=app.p.overlay.due {app.s.dirty=true}
     if active && (app.last_picture!=app.p.v.uploaded || now>=app.last_frame+40) {app.s.dirty=true}
     if !app.s.dirty && !app.p.dirty {
-        if active {Win.sleep(1)} else {wait_idle(app)}
+        if active {wait_playback(app)} else {wait_idle(app)}
         return .Running
     }
     if !draw_main(mut app,now) {fail .Render}

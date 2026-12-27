@@ -1,0 +1,40 @@
+namespace player
+
+// All media stamps are 100 ns ticks. Bound the wait so input, workers
+// and audio continue to be serviced even with a low-rate or still video.
+priv fn playback_delay(media:u64,next:u64,speed:bloodcue.SpeedPercent,now:u64,due:u64) -> u64 {
+    if next<=media {return 10000}
+    let delay=std.num.min(40000u64,std.num.min(next-media,80000u64)*100/speed)
+    if due!=0 {
+        if due<=now {return 10000}
+        delay=std.num.min(delay,(due-now)/100)
+    }
+    std.num.max(10000u64,delay)
+}
+
+// A short Sleep can cross an entire refresh on the default Windows
+// clock. Use a one-shot relative timer only when playback has no work.
+// Failed or unavailable high-resolution timers retain the Sleep path.
+priv fn wait_playback(app:App) needs {Win} {
+    if app.frame_timer!=0 {
+        let next=if app.p.v.pending==0 {0u64} else {app.p.v.next_pts}
+        let due=if app.m.config.comments && app.m.rows.len()!=0 {app.p.overlay.due} else {0u64}
+        let delay=playback_delay(app.p.t.media,next,app.p.t.speed,std.perf.now_ns(),due)
+        let interval:[i64;1]=[0i64-delay.to_i64()]
+        if Win.arm_timer(app.frame_timer,interval,0,0,0,0)!=0 {
+            let result=Win.wait(app.frame_timer,10)
+            if result==0 || result==258 {return}
+        }
+    }
+    Win.sleep(1)
+}
+
+test "active waits respect video speed, overlay deadlines and the input polling bound" {
+    assert playback_delay(10000,40000,100,0,0)==30000
+    assert playback_delay(10000,40000,200,0,0)==15000
+    assert playback_delay(10000,40000,50,0,0)==40000
+    assert playback_delay(10000,40000,100,2000000,4200000)==22000
+    assert playback_delay(10000,40000,100,3000000,1800000)==10000
+    assert playback_delay(10000,40000,100,0,500000)==10000
+    assert playback_delay(10000,0,100,0,0)==10000
+}
