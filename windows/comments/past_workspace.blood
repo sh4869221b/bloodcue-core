@@ -14,10 +14,22 @@ priv struct PastWorkspace {
 }
 
 priv const PAST_UNVERIFIED:str="公開コメントの取得範囲を確認できないため、過去分を見送りました"
-priv fn seed_payload(q:CommentQuery,move seed:CommentData) -> str {
-    if !seed.ok && seed.error!="" && seed.error!=PAST_BAD {return move seed.error}
+// Successful replies remain compact CommentQuery documents. Prefix only
+// failures, so an enum carrying a message cannot be mistaken for a snapshot.
+@derive(std.Json)
+priv enum SeedFailure { Wait, Unverified, Stopped(str) }
+
+priv fn seed_error_wire(reason: SeedFailure) -> str { "!${std.json.encode(reason)}" }
+
+priv fn seed_failure(raw: str) -> SeedFailure {
+    if !raw.starts_with("!") { return .Stopped(PAST_BAD) }
+    std.json.decode<SeedFailure>(raw[1..raw.len()]) ?? SeedFailure.Stopped(PAST_BAD)
+}
+
+priv fn seed_payload(q:CommentQuery,move seed:CommentData) -> str fails { SeedFailure } {
+    if !seed.ok && seed.error!="" {fail .Stopped(move seed.error)}
     if !seed.ok || !seed.complete || !seed.matched || !history_valid(seed.rows) || past_boundary(seed.rows)==0 {
-        return PAST_UNVERIFIED
+        fail .Unverified
     }
     std.json.encode(CommentQuery {op:.Store,profile:q.profile.clone(),video:q.video.clone(),rows:move seed.rows})
 }
@@ -86,7 +98,7 @@ test "guest workspaces and signed display replies are distinct even with escaped
     let current=bloodcue.Comment {body:"session",ms:110,posted:102,main:true,origin:std.text.repeat("c",64)}
     let q=PastPayload {action:.Base,profile:"test",video:"sm9"}
     let public=CommentQuery {op:.Load(.Public),profile:"test",video:"sm9",seed_interval:60}
-    let seed=seed_payload(public,CommentData {ok:true,matched:true,complete:true,rows:[a]})
+    let seed=seed_payload(public,CommentData {ok:true,matched:true,complete:true,rows:[a]})?
     assert std.text.split_views("{}\n$seed\n","\n").len()==3
     assert !seed.contains("\n") && !seed.contains("session")
     let w=past_workspace(q,seed).get()?
@@ -97,4 +109,20 @@ test "guest workspaces and signed display replies are distinct even with escaped
     let current_view=past_view(move w,raw)
     assert current_view.rows.len()==2 && current_view.rows[0].score is .Some(-4800)
     assert current_view.rows[1].body=="session" && !std.json.encode(current_view).contains("A\\nB")
+}
+
+test "seed failure routing is independent of localized text and cannot expire a session" {
+    let q = CommentQuery { op: .Load(.Public), video: "sm9", profile: "test", seed_interval: 60 }
+    assert (try seed_payload(q, CommentData {})) is .Err(.Unverified)
+    assert (try seed_payload(q, CommentData { ok: true, matched: true })) is .Err(.Unverified)
+    for text in [PAST_LOGIN, PAST_WAIT, PAST_UNVERIFIED, PAST_NETWORK] {
+        let result = try seed_payload(q, CommentData { error: text.clone() })
+        assert result is .Err(.Stopped(message)) && message == text
+        let wire = seed_error_wire(.Stopped(text.clone()))
+        assert seed_failure(wire) is .Stopped(value) && value == text
+    }
+    assert seed_failure(seed_error_wire(.Wait)) is .Wait
+    assert seed_failure(seed_error_wire(.Unverified)) is .Unverified
+    assert seed_failure("\"login\"") is .Stopped(_)
+    assert seed_failure("!") is .Stopped(_)
 }

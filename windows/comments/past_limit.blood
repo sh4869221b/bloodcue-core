@@ -118,22 +118,32 @@ test "a second movie or application cannot shorten Retry-After by changing the p
 
 // A signed view needs an independent public seed. It observes the same
 // shared cooldown and never uses or invalidates the signed watch proof.
-priv fn past_seed(q:CommentQuery,s:Signing,stop:u64) -> CommentData needs {Win} {
-    let .Some(lease)=past_lease(q.profile,q.seed_interval,.Seed,stop) else {return CommentData {error:PAST_WAIT}}
-    let result=leased_seed(q.video,stop,mut lease.times)
-    if !finish_past_lease(move lease) {return CommentData {error:PAST_STORAGE}}
-    if cancelled(stop) {return CommentData {}}
-    bind_batch(mut result,s,false)
+priv fn past_seed(q: CommentQuery, stop: u64) -> str needs { Win } fails { SeedFailure } {
+    if q.ticket is .Some(_) { fail .Stopped("取得方法を確認してください") }
+    if !bloodcue.valid_id(q.video) { fail .Stopped("動画IDを指定してください") }
+    if q.op != .Load(.Public) || q.playback is .Some(_) { fail .Unverified }
+    let s = signer(q.profile)
+    defer { close_signer(mut s) }
+    let .Some(lease) = past_lease(q.profile, q.seed_interval, .Seed, stop) else { fail .Wait }
+    let result = try leased_seed(q.video, stop, mut lease.times)
+    if !finish_past_lease(move lease) { fail .Stopped(PAST_STORAGE) }
+    if cancelled(stop) { fail .Unverified }
+    let batch = match move result { .Ok(data) => move data, .Err(reason) => fail reason }
+    seed_payload(q, bind_batch(mut batch, s, false))?
 }
-priv fn leased_seed(video:str,stop:u64,mut times:PastTimes) -> bloodcue.Batch needs {Win} {
-    let http=try {open_http(.Comments,stop,Win.ticks())?} catch {
-        err=>{past_penalty(mut times,err,wall_ms());return bloodcue.Batch {error:PAST_NETWORK}}
+
+priv fn leased_seed(video: str, stop: u64, mut times: PastTimes) -> bloodcue.Batch needs { Win } fails { SeedFailure } {
+    let http = try { open_http(.Comments, stop, Win.ticks())? } catch {
+        err => { past_penalty(mut times, err, wall_ms()); fail .Stopped(PAST_NETWORK) }
     }
     defer close_http(move http)
-    let answer=guest_response(http,video)
+    let answer = guest_response(http, video)
     if answer is .Err(.Transport(err)) {
-        past_penalty(mut times,err,wall_ms())
-        return bloodcue.Batch {error:page_error(thread_error(err))}
+        past_penalty(mut times, err, wall_ms())
+        let reason = past_http(.PublicSeed, err)
+        if reason == .Invalid { fail .Unverified }
+        fail .Stopped(page_message(reason))
     }
-    answer.unwrap_or(bloodcue.Batch {error:PAST_BAD})
+    let .Ok(batch) = move answer else { fail .Unverified }
+    move batch
 }

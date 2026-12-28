@@ -46,16 +46,13 @@ priv fn cancel_past(mut app:App,notify:bool) needs {Win,Com,std.Unsafe} {
         refresh_dialogs(mut app)
     }
 }
-priv fn stop_past(mut app:App,message:str,block:bool) needs {Win,Com,std.Unsafe} {
+priv fn stop_past(mut app:App,message:str,policy:PastPolicy) needs {Win,Com,std.Unsafe} {
     cancel_past(mut app,false)
     app.flow.past_summary=message.clone()
-    if block {
-        app.past_guard.stopped=true
-        // A failure on the comment service must not tear down
-        // an independently verified viewing session or a live stream.
-        if message==PAST_LOGIN {
-            expired_login(mut app)
-        } else {tell(mut app.m,message,true)}
+    match policy {
+        .Skip => {}
+        .Stop => {app.past_guard.stopped=true; tell(mut app.m,message,true)}
+        .Expire => {app.past_guard.stopped=true; expired_login(mut app)}
     }
     refresh_dialogs(mut app)
     app.s.dirty=true
@@ -71,7 +68,7 @@ priv fn past_payload(mut app: App, action: PastAction) needs { Win, Callbacks, C
     let extra=""
     if action==.Page {
         let phase=std.mem.replace(mut app.flow.past.phase,PastPhase.Idle)
-        let .Received(page)=move phase else {stop_past(mut app,PAST_BAD,true);return}
+        let .Received(page)=move phase else {stop_past(mut app, PAST_BAD, .Stop);return}
         extra=move page
     } else if action==.View {
         extra=std.mem.replace(mut app.flow.past.signed,"")
@@ -83,7 +80,7 @@ priv fn past_payload(mut app: App, action: PastAction) needs { Win, Callbacks, C
     app.flow.past.job=submit(Callbacks.past_fn().raw(),payload)
     if app.flow.past.job.thread == 0 {
         let message=if action==.View {"表示を更新できませんでした"} else {"過去分を処理できません。履歴は変更していません"}
-        stop_past(mut app,message,false)
+        stop_past(mut app, message, .Skip)
         return
     }
     app.flow.past.phase = .Working(action)
@@ -103,7 +100,7 @@ priv fn finish_past(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
         return
     }
     let w=std.json.decode<PastWorkspace>(app.flow.past.workspace) ?? PastWorkspace {video:""}
-    if w.video!=app.m.video_id || w.rows.len()!=app.flow.past.total {stop_past(mut app,PAST_BAD,false);return}
+    if w.video!=app.m.video_id || w.rows.len()!=app.flow.past.total {stop_past(mut app, PAST_BAD, .Skip);return}
     past_success(mut app,move w.rows)
 }
 priv fn past_success(mut app:App,move rows:Vec<bloodcue.Comment>) needs {Win,Callbacks,std.Unsafe} {
@@ -133,7 +130,7 @@ priv fn next_past(mut app: App, now: u64, action: PastAction) needs { Win, Callb
     if action is .Page {
         if p.staged == 0 {
             let reason = p.reason.clone()
-            stop_past(mut app, reason, false)
+            stop_past(mut app, reason, .Skip)
             return
         }
         if p.reason != "" || p.staged + p.cached >= p.goal || rows == bloodcue.MAX_ROWS || p.page >= PAGE_LIMIT || p.before == 0 {
@@ -162,22 +159,22 @@ priv fn take_past(mut app: App, now: u64, action: PastAction) needs { Win, Callb
         let view=std.json.decode_bytes<PastResponse>(data) ?? PastResponse {error:PAST_BAD}
         if view.error!="" {
             let text="${past_progress(app.flow.past)}   ·   ${view.error}"
-            stop_past(mut app,text,false)
+            stop_past(mut app, text, .Skip)
         } else {past_success(mut app,move view.rows)}
         return
     }
     let raw=std.bytes.to_str(data) ?? ""
     let end=raw.find("\n") ?? raw.len()
     let answer=std.json.decode<PastResponse>(raw[0..end]) ?? PastResponse {error:PAST_BAD,block:action==.Page}
-    if answer.error!="" {stop_past(mut app,answer.error,answer.block);return}
+    if answer.error!="" {stop_past(mut app, answer.error,if answer.block { .Stop } else { .Skip });return}
     if end==raw.len() || answer.total>bloodcue.MAX_ROWS || (action!=.Publish && answer.total==0) {
-        stop_past(mut app,PAST_BAD,true)
+        stop_past(mut app, PAST_BAD, .Stop)
         return
     }
     match action {
         .View=>return
         .Publish => {
-            if answer.count != app.flow.past.total { stop_past(mut app, HISTORY_FAILED, false); return }
+            if answer.count != app.flow.past.total { stop_past(mut app, HISTORY_FAILED, .Skip); return }
             finish_past(mut app)
             return
         }
@@ -204,17 +201,17 @@ priv fn start_past_page(mut flow: CommentFlow, key: str) {
 }
 
 priv fn request_past_page(mut app: App, now: u64) needs { Win, Callbacks, Com, std.Unsafe } {
-    let .Some(proof)=app.account.current else {stop_past(mut app,PAST_LOGIN,false);return}
+    let .Some(proof)=app.account.current else {stop_past(mut app, PAST_LOGIN, .Skip);return}
     let first = app.flow.past.page == 0
     if !first && now < app.past_guard.next { return }
     let message = reserve_past(mut app.past_guard, app.flow.past.id, now, first)
-    if message != "" { stop_past(mut app, message, false); return }
+    if message != "" { stop_past(mut app, message, .Skip); return }
     let request=HistoryRead {profile:app.m.profile.clone(),seconds:app.m.config.past_interval_seconds,
         video:app.flow.past.id.clone(),before:app.flow.past.before,ticket:proof.clone()}
     let key=random_job_key()
-    if key=="" {stop_past(mut app,PAST_NETWORK,true);return}
+    if key=="" {stop_past(mut app, PAST_NETWORK, .Stop);return}
     app.flow.past.job=submit(Callbacks.history_fn().raw(),std.json.encode(request))
-    if app.flow.past.job.thread==0 {stop_past(mut app,PAST_NETWORK,true);return}
+    if app.flow.past.job.thread==0 {stop_past(mut app, PAST_NETWORK, .Stop);return}
     start_past_page(mut app.flow,key)
     app.flow.past.until=now+PAST_JOB_MS
     refresh_dialogs(mut app)
@@ -241,13 +238,13 @@ priv fn service_past(mut app: App) needs { Win, Callbacks, Com, std.Unsafe } {
         refresh_dialogs(mut app)
     }
     if app.flow.past.until != 0 && now >= app.flow.past.until && !(app.flow.past.phase is .Working(.Publish)) {
-        stop_past(mut app, PAST_TIME, true)
+        stop_past(mut app, PAST_TIME, .Stop)
         return
     }
     match app.flow.past.phase {
         .Idle => {}
         .Pending => {
-            if !waiting_for_past(app.account) { stop_past(mut app, PAST_LOGIN, false); return }
+            if !waiting_for_past(app.account) { stop_past(mut app, PAST_LOGIN, .Skip); return }
             if !signed_in(app.account) {return}
             app.flow.past.login=issued_login(app.account)
             if app.flow.source==.Loaded(.Session) {
@@ -256,7 +253,7 @@ priv fn service_past(mut app: App) needs { Win, Callbacks, Com, std.Unsafe } {
                 let q=CommentQuery {op:.Load(.Public),profile:app.m.profile.clone(),video:app.flow.past.id.clone(),
                     seed_interval:app.m.config.past_interval_seconds}
                 app.flow.past.job=send_query(q)
-                if app.flow.past.job.thread==0 {stop_past(mut app,PAST_BAD,false);return}
+                if app.flow.past.job.thread==0 {stop_past(mut app, PAST_BAD, .Skip);return}
                 app.flow.past.phase=.PublicSeed
                 app.flow.past.until=now+PAST_JOB_MS
                 app.flow.past_summary="過去分の起点になる公開コメントを確認中…"
@@ -269,8 +266,11 @@ priv fn service_past(mut app: App) needs { Win, Callbacks, Com, std.Unsafe } {
             if !ready_job(app.flow.past.job) {return}
             let seed=std.bytes.to_str(collect(mut app.flow.past.job,.Receive)) ?? ""
             if !seed.starts_with("{") {
-                let issue=if seed=="" {PAST_BAD} else {seed.clone()}
-                stop_past(mut app,issue,issue!=PAST_WAIT && issue!=PAST_UNVERIFIED)
+                match seed_failure(seed) {
+                    .Wait => stop_past(mut app, PAST_WAIT, .Skip)
+                    .Unverified => stop_past(mut app, PAST_UNVERIFIED, .Skip)
+                    .Stopped(message) => stop_past(mut app, message, .Stop)
+                }
                 return
             }
             app.flow.past.workspace=seed.clone()
@@ -278,17 +278,17 @@ priv fn service_past(mut app: App) needs { Win, Callbacks, Com, std.Unsafe } {
             past_payload(mut app,.Base)
         }
         .Awaiting(key) => {
-            if !signed_in(app.account) {stop_past(mut app,PAST_LOGIN,false);return}
+            if !signed_in(app.account) {stop_past(mut app, PAST_LOGIN, .Skip);return}
             if !ready_job(app.flow.past.job) {return}
             let id=key.clone()
             let data=collect(mut app.flow.past.job,.Receive)
             let raw=std.bytes.to_str(data) ?? "\"invalid\""
-            if !accept_past_result(mut app.flow,app.m.video_id,id,move raw) {stop_past(mut app,PAST_BAD,true)}
+            if !accept_past_result(mut app.flow,app.m.video_id,id,move raw) {stop_past(mut app, PAST_BAD, .Stop)}
         }
         .Received(raw) => {
             if !raw.starts_with("{") {
-                let reason = page_error(raw)
-                stop_past(mut app, reason, reason!=PAST_WAIT)
+                let reason = page_failure(raw)
+                stop_past(mut app, page_message(reason), page_policy(reason))
                 return
             }
             past_payload(mut app, .Page)
