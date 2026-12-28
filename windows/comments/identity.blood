@@ -171,7 +171,7 @@ priv fn merge_fresh_history(old:[bloodcue.Comment],fresh:[bloodcue.Comment]) -> 
     let policy=fresh[0].score_disabled
     for row in mut data.rows {
         row.score_disabled=policy
-        if updates.get_view(row.origin) is .Some(n) {row.score=.Some(n.to_owned())}
+        if updates.get_cloned_str(row.origin) is .Some(n) {row.score=.Some(n)}
     }
     data
 }
