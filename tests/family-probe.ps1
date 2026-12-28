@@ -112,7 +112,7 @@ function Test-Product([string]$label, [string]$sha) {
         if ($step -eq 'comments') { $required += @('probe=signed-comments-no-cache','probe=thread-rejection-kept-login','probe=watch-unauthorized-cleared-signed-comments','probe=timeline-guest-fetch-without-overlay') }
         if ($step -eq 'interactive') { $required += @('probe=visible-only-login-cancel-timeout-callback-offline','probe=unavailable-webview-native-playback-and-list') }
         if ($step -eq 'seed') { $required += @('probe=window-layout-saved','probe=remembered-sound-saved') }
-        if ($step -eq 'verify') { $required += @('probe=account-retained-after-transient-errors','probe=rejected-switch-retained-verified-session','probe=window-layout-restored','probe=remembered-sound-and-fixed-default','probe=interval-shared-ng-dialog-pause-restored') }
+        if ($step -eq 'verify') { $required += @('probe=lease-release-and-cooldown-ok','probe=account-retained-after-transient-errors','probe=rejected-switch-retained-verified-session','probe=window-layout-restored','probe=remembered-sound-and-fixed-default','probe=interval-shared-ng-dialog-pause-restored') }
         if ($label -eq 'Stream' -and $step -eq 'verify') { $required += 'probe=signed-search-lists-watch-native-grant' }
         Invoke-ContractTrial $exe $label $step $shared $required
     }

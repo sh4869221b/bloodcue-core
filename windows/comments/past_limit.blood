@@ -10,7 +10,7 @@ priv struct PastTimes {
     until:u64=0
     restricted:bool=false
 }
-priv struct PastLease {
+priv linear struct PastLease {
     lock:u64
     path:str
     times:PastTimes
@@ -82,9 +82,10 @@ priv fn past_lease(profile:str,seconds:u64,call:PastCall,stop:u64) -> Option<Pas
     retained=true
     .Some(PastLease {lock,path,times})
 }
-priv fn finish_past_lease(lease:PastLease) -> bool needs {Win} {
-    defer {let _=Win.shut(lease.lock)}
-    atomic_write(lease.path,std.json.encode(lease.times),.Replace)
+priv fn finish_past_lease(move lease:PastLease) -> bool needs {Win} {
+    let PastLease {lock,path,times}=move lease
+    defer {let _=Win.shut(lock)}
+    atomic_write(path,std.json.encode(times),.Replace)
 }
 priv fn past_penalty(mut times:PastTimes,err:HttpFailure,now:u64) {
     match err {
@@ -120,7 +121,7 @@ test "a second movie or application cannot shorten Retry-After by changing the p
 priv fn past_seed(q:CommentQuery,s:Signing,stop:u64) -> CommentData needs {Win} {
     let .Some(lease)=past_lease(q.profile,q.seed_interval,.Seed,stop) else {return CommentData {error:PAST_WAIT}}
     let result=leased_seed(q.video,stop,mut lease.times)
-    if !finish_past_lease(lease) {return CommentData {error:PAST_STORAGE}}
+    if !finish_past_lease(move lease) {return CommentData {error:PAST_STORAGE}}
     if cancelled(stop) {return CommentData {}}
     bind_batch(mut result,s,false)
 }

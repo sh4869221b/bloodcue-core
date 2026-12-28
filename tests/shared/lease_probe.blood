@@ -1,0 +1,49 @@
+namespace player
+
+// The test owns fresh subdirectories. A lock can be available even when
+// the time document still prevents new network requests.
+priv fn lease_lock_free(path: str) -> bool needs { Win } {
+    let lock = writer_lock(path)
+    if lock == BAD_HANDLE { return false }
+    Win.shut(lock) != 0
+}
+
+priv fn lease_refused(profile: str, stop: u64) -> bool needs { Win } {
+    let .Some(unexpected) = past_lease(profile, 30, .Page, stop) else { return true }
+    let _ = finish_past_lease(move unexpected)
+    false
+}
+
+priv fn check_lease_release(root: str) -> bool needs { Win } {
+    let stop = Win.create_event(0, 1, 0, 0)
+    if stop == 0 { return false }
+    defer { let _ = Win.shut(stop) }
+    let profile = join_path(join_path(root, "late-response"), "app")
+    let path = past_time_path(profile)
+    if !normal_dir(profile, true) { return false }
+    let .Some(lease) = past_lease(profile, 30, .Page, stop) else { return false }
+    let busy = lease_refused(profile, stop) && !lease_lock_free(path)
+    let received = wall_ms()
+    let signalled = Win.signal(stop) != 0 && cancelled(stop)
+    past_penalty(mut lease.times, .Retry { code: 429, delay: 367000 }, received)
+    if !finish_past_lease(move lease) || !busy || !signalled || !lease_lock_free(path) { return false }
+    let .Some(saved) = past_times(open_doc(path, 1024).raw) else { return false }
+    if !saved.restricted || saved.until != received + 367000 ||
+        remaining_past(saved, saved.until-1, 300000) != 1 || remaining_past(saved, saved.until, 30000) != 0 ||
+        !lease_refused(profile, 0) || !lease_lock_free(path) { return false }
+
+    // Hold the existing document open without FILE_SHARE_DELETE, forcing
+    // final publication to fail. The provisional deadline must survive.
+    let other = join_path(join_path(root, "failed-replace"), "app")
+    let file = past_time_path(other)
+    if !normal_dir(other, true) { return false }
+    let .Some(seed) = past_lease(other, 60, .Seed, 0) else { return false }
+    let pending = open_doc(file, 1024)
+    let h = Win.create_file(wide(file), 0x80000000, 1, 0, 3, 0x80, 0)
+    let published = finish_past_lease(move seed)
+    if h == BAD_HANDLE { return false }
+    let closed = Win.shut(h) != 0
+    let .Some(provisional) = past_times(pending.raw) else { return false }
+    closed && !published && provisional.until > wall_ms() && open_doc(file, 1024).raw == pending.raw &&
+        lease_lock_free(file) && lease_refused(other, 0) && lease_lock_free(file)
+}

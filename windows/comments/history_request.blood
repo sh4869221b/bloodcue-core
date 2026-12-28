@@ -39,7 +39,7 @@ priv fn history_page(q:HistoryRead,cancel:u64) -> str needs {Win} {
     }
     let .Some(lease)=past_lease(q.profile,q.seconds,.Page,cancel) else {return "\"wait\""}
     let result=leased_page(q,cancel,mut lease.times)
-    if !finish_past_lease(lease) {return "\"storage\""}
+    if !finish_past_lease(move lease) {return "\"storage\""}
     result
 }
 /// Keep the private watch document on its worker. The comment server
