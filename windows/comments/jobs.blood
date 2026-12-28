@@ -134,6 +134,16 @@ pub fn worker(p:u64) -> u32 {
         0u32
     }}
 }
+// Only a public snapshot or a public history append can take these rows.
+// Give them back before submission, queue checks or any UI re-entry.
+priv fn public_rows_payload(move q: CommentQuery, mut rows: Vec<bloodcue.Comment>) -> str {
+    if !(q.op is .Store | .Load(.AddHistory)) || q.ticket is .Some(_) || q.playback is .Some(_) { return "" }
+    q.rows = std.mem.take(mut rows)
+    let payload = std.json.encode(q)
+    rows = move q.rows
+    payload
+}
+
 priv fn send_query(q:CommentQuery) -> Job needs {Win,Callbacks,std.Unsafe} {
     submit(Callbacks.worker_fn().raw(),std.json.encode(q))
 }
