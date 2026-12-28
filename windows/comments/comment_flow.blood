@@ -218,9 +218,11 @@ priv fn start_lookup(mut app: App, op: Lookup, file: str) needs { Win, Callbacks
             q.playback=.Some(move p)
         }
     }
-    if op is .AddHistory { q.rows = app.m.all.clone() }
     app.flow.op = .Some(op)
-    app.flow.job = send_query(q)
+    if op is .AddHistory {
+        let payload = public_rows_payload(move q, mut app.m.all)
+        app.flow.job = submit(Callbacks.worker_fn().raw(), payload)
+    } else { app.flow.job = send_query(q) }
     app.flow.detail = lookup_caption(op)
     if app.flow.job.thread==0 {
         app.flow.op = .None
@@ -295,13 +297,14 @@ priv fn install_rows(mut app: App, source: CommentSource, move result: CommentDa
     app.flow.seed = public && complete && history_valid(result.rows)
     app.flow.saved = ""
     app.flow.past_summary = ""
+    let snapshot: Option<str> = if public && complete && !app.m.config.offline {
+        let q = CommentQuery { op: .Store, profile: app.m.profile.clone(), video: app.m.video_id.clone() }
+        .Some(public_rows_payload(move q, mut result.rows))
+    } else { .None }
     app.m.all = move result.rows
     apply_filters(mut app)
     if public || (source is .Loaded(.Session) && complete && history_valid(app.m.all)) {plan_past(mut app)}
-    if public && complete && !app.m.config.offline {
-        let rows=app.m.all.clone()
-        accept_snapshot(mut app,move rows)
-    }
+    if (move snapshot) is .Some(payload) { accept_snapshot(mut app, move payload) }
 }
 
 priv fn resolved_lookup(mut app: App, op: Lookup, move result: CommentData)

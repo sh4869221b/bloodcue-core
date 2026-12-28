@@ -53,8 +53,7 @@ priv fn service_saves(mut app:App,drain:bool) needs {Win,Callbacks,std.Unsafe} {
 }
 /// Always take the independently verified public result. The displayed
 /// rows can belong to a signed session while a past baseline is fetched.
-priv fn accept_snapshot(mut app:App,move rows:Vec<bloodcue.Comment>) needs {Win,Callbacks,std.Unsafe} {
-    let payload=std.json.encode(CommentQuery {op:.Store,profile:app.m.profile.clone(),video:app.m.video_id.clone(),rows:move rows})
+priv fn accept_snapshot(mut app:App,move payload:str) needs {Win,Callbacks,std.Unsafe} {
     if app.flow.past.phase is .Pending && app.flow.source==.Loaded(.Public) {
         app.flow.past.workspace=payload.clone()
     }
@@ -94,4 +93,37 @@ test "cache reader waits only for the same ID and bounds pending payloads" {
     assert saving_id(w,"sm9")
     w.waiting.clear()
     assert !saving_id(w,"sm9")
+}
+
+test "public snapshot and history payloads restore every row before queue or submission failure" {
+    for count in [0u64, 1, 64] {
+        let app = App {}
+        app.m.config.shared_ng = 2
+        app.flow.source = .Loaded(.Public)
+        app.flow.seed = count != 0
+        for i in 0..count {
+            let score: Option<i64> = if i%4 == 0 { .Some(-4800) } else { .None }
+            app.m.all.push(bloodcue.Comment { body: "公開 $i\n二行目", ms: i*250, order: i, score,
+                origin: std.text.repeat("a", 64), main: true, posted: 500+i })
+        }
+        apply_filters(mut app)
+        let original = std.json.encode(app.m.all)
+        let visible = std.json.encode(app.m.rows)
+        let hidden = app.rules.hidden_shared
+        if count > 0 { assert hidden > 0 }
+        let queue = SnapshotWrites { waiting: [QueuedSnapshot {}, QueuedSnapshot {}] }
+        for op in [CommentTask.Store, .Load(.AddHistory)] {
+            let old = CommentQuery { op, profile: "試験", video: "sm9", rows: app.m.all.clone() }
+            let q = CommentQuery { op, profile: "試験", video: "sm9" }
+            let payload = public_rows_payload(move q, mut app.m.all)
+            assert payload == std.json.encode(old) && !save_capacity(queue, payload.len())
+            let decoded = std.json.decode<CommentQuery>(payload)?
+            assert decoded.ticket is .None && decoded.playback is .None && std.json.encode(decoded.rows) == original
+            let rejected = CommentQuery { op, profile: "試験", video: "sm9",
+                ticket: .Some(ProtectedLogin { cipher: "fixture", binding: "test" }) }
+            assert public_rows_payload(move rejected, mut app.m.all) == ""
+            assert std.json.encode(app.m.all) == original && std.json.encode(app.m.rows) == visible
+            assert app.flow.source == .Loaded(.Public) && app.flow.seed == (count != 0) && app.rules.hidden_shared == hidden
+        }
+    }
 }
