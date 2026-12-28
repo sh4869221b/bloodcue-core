@@ -124,3 +124,53 @@ test "only playing clocks advance and voice handoff is continuous at every valid
     advance(mut timeline, 20000000000, 0)
     assert timeline.media == timeline.length
 }
+
+test "clock sequences preserve elapsed media across pauses seeks and source changes" (seed: u64, mut tape: std.Tape) {
+    let clock = Timeline { length: 60 * SECOND }
+    let wall = 1000000 + seed % 1000
+    let expected = 10 * SECOND
+    let rate = 100u64
+    let playing = true
+    let voice = false
+    anchor(mut clock, expected, wall)
+    // A fixed prefix guarantees both directions and a paused seek. The
+    // suffix varies their order, including consecutive ticks on one anchor.
+    let steps: Vec<u64> = [0, 1, 0, 2, 0, 3, 4, 0, 3, 5, 2, 6, 0]
+    for i in 0..16u64 { steps.push(tape.uint_span(0, 6)) }
+    for op in steps {
+        if op == 4 || op == 5 {
+            let forward = op == 4
+            let requested = step_request(clock.media, if forward { .More } else { .Less })
+            let plan = seek_plan(requested, clock.length)
+            if forward { expected = std.num.min(expected + 5*SECOND, 599*SECOND/10) }
+            else if expected < 5*SECOND { expected = 0 }
+            else { expected -= 5*SECOND }
+            anchor(mut clock, plan.position, wall)
+        } else if op != 0 {
+            let current = clock.media
+            anchor(mut clock, current, wall)
+            if op == 1 || op == 6 {
+                rate = if op == 1 { 200u64 } else { tape.uint_span(50, 199) }
+                clock.speed = SpeedPercent.check(rate).get()?
+            } else if op == 2 {
+                voice = !voice
+                clock.source = if voice { .Voice } else { .Wall }
+            } else {
+                playing = !playing
+                clock.state = if playing { .Playing } else { .Paused }
+            }
+        }
+        assert clock.media == expected
+        advance(mut clock, wall, if voice { expected } else { 0u64 })
+        assert clock.media == expected
+
+        // Integral milliseconds give exact 100 ns units at integer percent
+        // rates. No rounding tolerance. Voice and wall intentionally drift.
+        let ms = tape.uint_span(1, 250)
+        wall += (ms + if voice { 37u64 } else { 0u64 }) * 1000000
+        let next = std.num.min(clock.length, expected + ms * rate * 100)
+        advance(mut clock, wall, if voice { next } else { 0u64 })
+        if playing { expected = next }
+        assert clock.media == expected
+    }
+}

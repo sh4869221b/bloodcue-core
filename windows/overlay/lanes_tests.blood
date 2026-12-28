@@ -112,22 +112,26 @@ priv fn reference_visible(cues: [Cue], now: u64) -> Vec<Active> {
     move act
 }
 
+priv fn compare_visible(cues: [Cue], now: u64, mut act: Vec<Active>) {
+    visible_into(cues, now, mut act)
+    let expected = reference_visible(cues, now)
+    assert act.len() == expected.len()
+    for k in 0..act.len() {
+        assert act[k].key == expected[k].key
+        assert act[k].label == expected[k].label
+        assert act[k].x == expected[k].x
+        assert act[k].y == expected[k].y
+        assert act[k].width == expected[k].width
+    }
+}
+
 test "bounded layout equals full scan including backward seeks" {
     let widths: [f32; 8] = [80.0,140.0,230.0,400.0,120.0,250.0,170.0,320.0]
     let cues = prepare(widths, 600u64)
     let act = Vec.with_capacity<Active>(48u64)
     for j in 0..1200u64 {
         let now = ((j * 419u64) % 1250u64) * 50000000u64
-        visible_into(cues, now, mut act)
-        let expected = reference_visible(cues, now)
-        assert act.len() == expected.len()
-        for k in 0..act.len() {
-            assert act[k].key == expected[k].key
-            assert act[k].label == expected[k].label
-            assert act[k].x == expected[k].x
-            assert act[k].y == expected[k].y
-            assert act[k].width == expected[k].width
-        }
+        compare_visible(cues, now, mut act)
     }
 }
 
@@ -146,4 +150,32 @@ test "fixed top and bottom lanes are independent" {
     assert allocate(fixed,1000000,70.0,19)
     assert position(fixed[0],1000000) == 480.0
     assert allocate(fixed,DURATION,70.0,16)
+}
+
+test "visible lanes match a full scan at grouped starts exits and reverse seeks" (seed: u64, mut t: std.Tape) {
+    let cues: Vec<Cue> = []
+    let act: Vec<Active> = []
+    compare_visible(cues, 0, mut act)
+    let group = t.uint_span(1, 6)
+    let spacing = t.uint_span(1, 10) * INTERVAL
+    let count = t.uint_span(6, 24)
+    for i in 0..count {
+        let lane = match (i + seed % 3) % 3 {
+            0 => t.pick(16)
+            1 => 16 + t.pick(3)
+            _ => 19 + t.pick(3)
+        }
+        cues.push(Cue { start: i/group * spacing, lane, label: i % 5, width: t.uint_span(32, 1450).to_f32() })
+    }
+    // Reuse the same output while moving backwards, including an empty tail.
+    for offset in [DURATION, 0u64] {
+        let i = cues.len()
+        while i > 0 {
+            i -= 1
+            let at = cues[i].start + offset
+            compare_visible(cues, at, mut act)
+            if at > 0 { compare_visible(cues, at - 1, mut act) }
+        }
+    }
+    compare_visible(cues, t.uint_span(0, cues[count-1].start + DURATION), mut act)
 }
