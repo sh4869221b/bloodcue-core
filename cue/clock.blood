@@ -174,3 +174,17 @@ test "clock sequences preserve elapsed media across pauses seeks and source chan
         assert clock.media == expected
     }
 }
+
+// A seed-only test runs the same inputs on the VM and the release backend.
+test "seek intent survives clamping within the last tenth of a second" (seed: u64) {
+    let tail = SECOND / 10
+    let offset = seed % 32
+    let length = if offset < 16 { tail - 16 + offset } else { tail + offset - 16 }
+    for requested in [0u64, length - 1, length, length + 1] {
+        let plan = seek_plan(requested, length)
+        assert plan.at_end == (requested >= length)
+        if length <= tail { assert plan.position == 0 }
+        else if requested + tail > length { assert plan.position + tail == length }
+        else { assert plan.position == requested }
+    }
+}
