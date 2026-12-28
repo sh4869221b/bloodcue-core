@@ -150,6 +150,8 @@ priv fn session_step(mut app:App,stage:str) -> bool needs {Win,Callbacks,Com,std
         if !verify_windows(app) {log("probe=window-restore-failed");return false}
         if !child_click(mut app,SETTINGS,CHECK_LOGIN) || !wait_session(mut app) || !signed_in(app.account) {return false}
         let .Some(ticket)=app.account.current.clone() else {return false}
+        if !check_lease_release(app.m.profile) {log("probe=lease-release-failed");return false}
+        log("probe=lease-release-and-cooldown-ok")
         if !check_past_transport(app.m.profile,ticket) {log("probe=past-transport-failed");return false}
         if !close_child(mut app,SETTINGS) || !session_source_probe(mut app) {return false}
         let rev=app.account.revision

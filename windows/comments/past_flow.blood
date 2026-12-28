@@ -220,14 +220,18 @@ priv fn request_past_page(mut app: App, now: u64) needs { Win, Callbacks, Com, s
     refresh_dialogs(mut app)
 }
 
+priv fn past_request_current(flow: CommentFlow, account: Account, video: str) -> bool {
+    video == flow.past.id && past_source(flow) &&
+        holds_login(account, flow.past.login) && holds_login(account, flow.display_login) &&
+        (flow.past.login is .None || signed_in(account))
+}
+
 priv fn service_past(mut app: App) needs { Win, Callbacks, Com, std.Unsafe } {
     if !past_busy(app.flow) {
         return
     }
-    if app.m.config.offline || app.m.config.goal != app.flow.past.goal || app.m.video_id != app.flow.past.id ||
-       !past_source(app.flow) || app.m.media == "" || app.m.demo || app.m.config.clear_login ||
-       !holds_login(app.account,app.flow.past.login) || !holds_login(app.account,app.flow.display_login) ||
-       (app.flow.past.login is .Some(_) && !signed_in(app.account)) {
+    if app.m.config.offline || app.m.config.goal != app.flow.past.goal || app.m.media == "" ||
+       app.m.demo || app.m.config.clear_login || !past_request_current(app.flow, app.account, app.m.video_id) {
         cancel_past(mut app, true)
         return
     }
@@ -335,4 +339,73 @@ priv fn measure_past(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
     service_past(mut app)
     let us=(std.perf.now_ns()-begin)/1000
     if us>=20 {log("event=past stage=$stage ui_us=$us")}
+}
+
+test "retired past requests cannot advance a later video cursor or shorten server waits" (seed: u64, mut t: std.Tape) {
+    let flow = CommentFlow { source: .Loaded(.Public), seed: true }
+    let account = Account { phase: .Active, revision: 1, current: .Some(ProtectedLogin { cipher: "", binding: "" }) }
+    let guard = PastGuard {}
+    let now = 10000 + seed % 5000
+    let times = PastTimes {}
+    let previous = ""
+    let prior_id = ""
+    let server_until = 0u64
+    for i in 0..6u64 {
+        let id = "sm${100+i}"
+        let key = "page-$i"
+        let cursor = t.uint_span(100, 900)
+        let seconds = t.uint_span(30, 300)
+        let _ = pace_past(mut guard, seconds)
+        if i > 0 {
+            let first = std.num.max(times.started + seconds*1000, server_until)
+            assert guard.next == times.started + seconds*1000
+            assert reserve_past(mut guard, id, guard.next-1, true) == PAST_WAIT
+            assert remaining_past(times, first-1, seconds*1000) == 1
+            assert remaining_past(times, first, seconds*1000) == 0
+            now = first + t.pick(3)
+        }
+        assert reserve_past(mut guard, id, now, true) == ""
+        times = PastTimes { started: now }
+        server_until = 0
+        flow.past = PastFetch { id: id.clone(), login: issued_login(account), before: cursor, workspace: "saved-$i" }
+        start_past_page(mut flow, key)
+        assert past_request_current(flow, account, id)
+        if i > 0 {
+            assert !past_request_current(flow, account, prior_id)
+            assert !accept_past_result(mut flow, prior_id, previous, "{}")
+            assert !accept_past_result(mut flow, id, previous, "\"login\"")
+            assert !accept_past_result(mut flow, prior_id, key, "{}")
+        }
+        assert flow.past.phase is .Awaiting(active) && active == key
+        assert flow.past.before == cursor && flow.past.workspace == "saved-$i"
+        let action = if i < 3 { i } else { t.pick(3) }
+        if action == 0 {
+            // The UI retires the request before its worker receives headers.
+            flow.past = PastFetch {}
+            let delay = t.uint_span(367000, 900000)
+            let received = now + t.uint_span(1, 500)
+            server_until = received + delay
+            past_penalty(mut times, .Retry { code: 429, delay }, received)
+            past_penalty(mut times, .Status(503), received)
+            assert times.until == server_until && times.restricted
+            assert !accept_past_result(mut flow, id, key, "{}")
+        } else if action == 1 {
+            account.current = .None
+            assert !past_request_current(flow, account, id)
+            account.revision += 1
+            account.current = .Some(ProtectedLogin { cipher: "", binding: "" })
+            assert !past_request_current(flow, account, id)
+            flow.past = PastFetch {}
+            assert !accept_past_result(mut flow, id, key, "\"login\"")
+        } else {
+            assert accept_past_result(mut flow, id, key, "{}")
+            assert !accept_past_result(mut flow, id, key, "duplicate")
+            assert flow.past.phase is .Received(raw) && raw == "{}"
+            assert flow.past.before == cursor && flow.past.workspace == "saved-$i"
+        }
+        assert reserve_past(mut guard, id, now, true) == PAST_REPEAT
+        assert guard.last == .Some(now) && guard.next == now + seconds*1000
+        previous = move key
+        prior_id = move id
+    }
 }

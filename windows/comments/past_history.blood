@@ -297,3 +297,85 @@ test "three requests remain possible at five minutes and interval edits use the 
     assert pace_past(mut g,60) && wait_deadline(g,first+900000)==first+900000+PAST_JOB_MS
     assert reserve_past(mut g,"sm11",first+900000,true)==PAST_REPEAT
 }
+
+// Use small sequential scans, independent of the worker's set and packed
+// sort keys. Each identity represents a (scope, post number) pair.
+priv fn page_example(scope: u64, number: u64, posted: u64, ms: u64, body: str) -> bloodcue.Comment {
+    let prefix = std.text.repeat("a", 62)
+    let origin = "$prefix$scope$number"
+    bloodcue.Comment { origin, posted, ms, body: body.clone(), main: true }
+}
+
+priv fn in_example(rows: [bloodcue.Comment], id: str) -> bool {
+    for row in rows { if row.origin == id { return true } }
+    false
+}
+
+priv fn expected_page(old: [bloodcue.Comment], page: [bloodcue.Comment], before: u64, need: u64) -> Vec<bloodcue.Comment> {
+    let unique: Vec<bloodcue.Comment> = []
+    for row in old {
+        if !in_example(unique, row.origin) { unique.push(row.clone()) }
+    }
+    let base = unique.len()
+    for row in page {
+        if row.posted < before && !in_example(unique, row.origin) { unique.push(row.clone()) }
+    }
+    let picked: Vec<bloodcue.Comment> = []
+    for i in 0..base { picked.push(unique[i].clone()) }
+    for i in 0..need {
+        let best = unique.len()
+        for j in base..unique.len() {
+            if in_example(picked, unique[j].origin) { continue }
+            if best == unique.len() || unique[j].posted > unique[best].posted { best = j }
+        }
+        if best == unique.len() { break }
+        picked.push(unique[best].clone())
+    }
+    // First minimum wins ties, with retained rows ahead of new arrivals.
+    let ordered: Vec<bloodcue.Comment> = []
+    while ordered.len() < picked.len() {
+        let next = picked.len()
+        for j in 0..picked.len() {
+            if in_example(ordered, picked[j].origin) { continue }
+            if next == picked.len() || picked[j].ms < picked[next].ms { next = j }
+        }
+        ordered.push(picked[next].clone())
+    }
+    move ordered
+}
+
+test "adjacent past pages preserve scoped identities first bodies and stable ties" (seed: u64, mut t: std.Tape) {
+    let old: Vec<bloodcue.Comment> = []
+    let page: Vec<bloodcue.Comment> = []
+    let overlap = t.uint_span(0, 3)
+    for i in 0..3u64 {
+        old.push(page_example(0, i, 102, i*10, "先着"))
+        if i < overlap { page.push(page_example(0, i, 99, 10, "差し替え不可")) }
+    }
+    for scope in [1u64, 2] {
+        page.push(page_example(scope, 0, 99, 10, "同じ本文"))
+        page.push(page_example(scope, 0, 99, 10, "重複"))
+    }
+    page.push(page_example(3, 0, 100, 10, "境界外"))
+    for i in 1..t.uint_span(2, 6) {
+        page.push(page_example(1, i, t.uint_span(95, 99), t.pick(3)*10, "追記 $i"))
+    }
+    // A capped response is terminal. Exercise replay on the complete
+    // response, where every eligible identity has already been admitted.
+    for need in [1 + seed%5, 12u64] {
+        let expected = expected_page(old, page, 100, need)
+        let result = past_increment(old.clone(), page.clone(), 100, need)
+        assert result.error == "" && result.count <= need
+        assert result.rows.len() == expected.len() && result.count + old.len() == result.rows.len()
+        for i in 0..expected.len() {
+            assert result.rows[i].origin == expected[i].origin && result.rows[i].body == expected[i].body
+            assert result.rows[i].ms == expected[i].ms && result.rows[i].order == i
+        }
+        if result.count == need { assert result.next == 0 }
+        else {
+            let replay = past_increment(result.rows.clone(), page.clone(), 100, need - result.count)
+            assert replay.error == "" && replay.count == 0 && replay.reason == PAST_EMPTY
+            assert std.json.encode(replay.rows) == std.json.encode(result.rows)
+        }
+    }
+}

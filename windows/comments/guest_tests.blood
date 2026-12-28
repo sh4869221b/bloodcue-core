@@ -66,3 +66,53 @@ test "an absent header, failed query and elapsed deadline cannot share a success
     assert (try absent_header(.Length, 12153)) is .Err(.Native { step: .Headers, code: 12153 })
     assert (try absent_header(.ContentRange, 12002)) is .Err(.Deadline)
 }
+
+// Stateless VM service. An unexpected call fails the test even if the
+// resulting error could otherwise look like a legitimate transport failure.
+@derive(Copy)
+priv enum GuestAnswer { Forbidden, Valid, Transport(HttpFailure), Status(u32), Malformed }
+
+priv fn guest_answer(answer: GuestAnswer, valid: str) -> Vec<u8> fails { GuestFailure } {
+    match answer {
+        .Forbidden => { assert false; fail .InvalidWatch }
+        .Valid => std.bytes.of_str(valid)
+        .Transport(err) => fail .Transport(err)
+        .Status(code) => std.bytes.of_str("{\"meta\":{\"status\":$code}}")
+        .Malformed => std.bytes.of_str("{")
+    }
+}
+
+priv layer GuestApi.Scripted(first: GuestAnswer, second: GuestAnswer): GuestApi {
+    fn watch(id: str) -> Vec<u8> fails { GuestFailure } {
+        assert id == "sm80"
+        guest_answer(first, r#"{"meta":{"status":200},"data":{"video":{"id":"sm80"},"comment":{"nvComment":{"server":"https://public.nvcomment.nicovideo.jp/","threadKey":"sample","params":{"language":"en-us","targets":[{"id":"20","fork":"main"}]}}}}}"#)?
+    }
+    fn threads(host: bloodcue.ThreadHost, body: str) -> Vec<u8> fails { GuestFailure } {
+        assert host is .Public && body.contains("ja-jp")
+        guest_answer(second, r#"{"meta":{"status":200},"data":{"threads":[{"id":"20","fork":"main","comments":[]}]}}"#)?
+    }
+}
+
+priv fn scripted_guest(id: str, first: GuestAnswer, second: GuestAnswer) -> Result<bloodcue.Batch, GuestFailure> {
+    provide { GuestApi.Scripted(first, second) } { try fetch_guest(id) }
+}
+
+test "guest watch and thread failures preserve cancellation deadlines and Retry-After" {
+    assert scripted_guest("!", .Forbidden, .Forbidden) is .Err(.InvalidWatch)
+    assert scripted_guest("sm80", .Malformed, .Forbidden) is .Err(.InvalidWatch)
+    assert scripted_guest("sm80", .Valid, .Malformed) is .Err(.InvalidThreads)
+    assert scripted_guest("sm80", .Status(429), .Forbidden) is .Err(.Transport(.Status(429)))
+    assert scripted_guest("sm80", .Valid, .Status(503)) is .Err(.Transport(.Status(503)))
+    for (code, delay) in [(429u32, 367000u64), (503u32, 420000u64)] {
+        let failure = GuestAnswer.Transport(.Retry { code, delay })
+        let watch = scripted_guest("sm80", failure, .Forbidden)
+        let threads = scripted_guest("sm80", .Valid, failure)
+        assert watch is .Err(.Transport(.Retry { code: c, delay: d })) && c == code && d == delay
+        assert threads is .Err(.Transport(.Retry { code: c, delay: d })) && c == code && d == delay
+    }
+    assert scripted_guest("sm80", .Transport(.Cancelled), .Forbidden) is .Err(.Transport(.Cancelled))
+    assert scripted_guest("sm80", .Valid, .Transport(.Cancelled)) is .Err(.Transport(.Cancelled))
+    assert scripted_guest("sm80", .Transport(.Deadline), .Forbidden) is .Err(.Transport(.Deadline))
+    assert scripted_guest("sm80", .Valid, .Transport(.Deadline)) is .Err(.Transport(.Deadline))
+    assert scripted_guest("sm80", .Valid, .Valid) is .Ok(batch) && batch.complete
+}
