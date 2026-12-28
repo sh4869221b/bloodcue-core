@@ -73,4 +73,11 @@ $ErrorActionPreference = 'Stop'
 
 Core のリポジトリのルートで新しい `RUNNER_TEMP` と `GITHUB_ENV` を用意し、同じ要領で `tools/ci-toolchain.sh` の出力を読み込み、`tools/test-workspace.sh` と `python3 -m unittest discover -s tests -p 'core_test.py' -v` を実行します。Core の `cue` と `browse` に Windows SDK やネットワーク権限は必要ありません。
 
+### 手動・週次の追加検査
+
+Core の Actions で「BloodCue Core」を手動実行するか、Core のルートで `tools/test-workspace.sh --explore` を実行します。Linux の Native には Clang 16 以降が必要です。毎週水曜 19:17 UTC と手動の実行は同時に 1 本までで、追加ジョブの上限は 20 分です。通常の PR と main への push では従来の VM 検査を実行します。
+
+- `cue` と `browse` の `std.Tape` 付き 8 件を、1 件あたり 3 秒間 VM で探索します。自動検出の上限は 16 件で、どちらかのパッケージが 0 件でも失敗します。失敗時はログのコミットと Blood 0.0.25 を用意し、表示された `blood test --engine vm --replay 'bt1_…'` を同じルートで実行します。
+- 共通の固定例 44 件とシードだけを取る 1 件（0〜31）を、VM と最適化 Native で照合します。Blood 0.0.25 の `--release` は Native 専用です。`std.Tape` とファイバーは VM 専用として名前を記録します。結果キャッシュを使わず、対象名、実行数、シード範囲と成否を検査して所要時間を表示します。
+
 通常の CI は読み取り専用で、Windows 検査用の成果物を 1 日保管します。Core はアプリに静的に組み込まれます。各アプリは公開対象の main と同じコミットを指す新しい版タグでだけ、Windows 検査に合格した ZIP と SHA256SUMS.txt を発行します。書き込み権限は発行ジョブだけにあります。[実機の確認票](NUCBOX.md) と [検証範囲](VERIFICATION.md) を参照してください。

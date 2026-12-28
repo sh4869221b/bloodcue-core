@@ -5,6 +5,12 @@ set -euo pipefail
 export BLOOD_TOOLCHAIN_AUTO=0
 core="$(cd "$(dirname "$0")/.." && pwd)"
 [[ "$("$BLOOD" --version)" == "blood 0.0.25 "* ]]
+if [[ $# -gt 0 ]]; then
+  [[ $# == 1 && "$1" == --explore && "$(pwd -P)" == "$core" ]] || exit 2
+  git rev-parse HEAD
+  "$BLOOD" --version
+  exec python3 -u "$core/tools/portable.py"
+fi
 if [[ "$(pwd -P)" == "$core" ]]; then
   export BLOODCUE_PRODUCT=Core
 else
