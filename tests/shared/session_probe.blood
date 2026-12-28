@@ -168,7 +168,13 @@ priv fn session_step(mut app:App,stage:str) -> bool needs {Win,Callbacks,Com,std
         if other_session(app.account,same) {return false}
         app.account.mode=.Check
         log("probe=rejected-switch-retained-verified-session")
-        stop_past(mut app,PAST_LIMIT,true)
+        // The same notice can be used for an unconfirmed login and an
+        // expired one. A display or storage error has no revocation right.
+        stop_past(mut app, PAST_LOGIN, .Skip)
+        if app.past_guard.stopped || !signed_in(app.account) || app.account.revision!=rev {return false}
+        stop_past(mut app, PAST_LOGIN, .Stop)
+        if !app.past_guard.stopped || !signed_in(app.account) || app.account.revision!=rev {return false}
+        stop_past(mut app, PAST_LIMIT, .Stop)
         if !app.past_guard.stopped || !signed_in(app.account) || !app.m.config.restore_login {return false}
         app.account.candidate=.Some(ticket.clone())
         app.account.phase=.Checking

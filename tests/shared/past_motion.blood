@@ -58,7 +58,7 @@ priv fn past_motion_trial(mut app:App,q:Launch,id:str) -> bool needs {Win,Callba
             if Win.ticks()-start>5500 || !advance_test(mut app,5) {return false}
         }
         let answer=std.bytes.to_str(collect(mut other,.Receive)) ?? return false
-        if answer!=PAST_WAIT || !(app.flow.past.phase is .Awaiting(_)) {return false}
+        if !(seed_failure(answer) is .Wait) || !(app.flow.past.phase is .Awaiting(_)) {return false}
         log("probe=motion-sibling-held-before-response")
     }
     if id!="sm27" && id!="sm28" {

@@ -15,13 +15,33 @@ priv fn random_job_key() -> str needs {Win} {
     std.enc.hex_32(bytes)
 }
 priv const MAX_HISTORY_WIRE:u64=16908288
-priv fn page_error(raw:str) -> str {
-    match raw {
-        "\"login\""=>PAST_LOGIN,"\"limit\""=>PAST_LIMIT,"\"refused\""=>PAST_REFUSED,
-        "\"wait\""=>PAST_WAIT,"\"service\""=>PAST_SERVICE,"\"storage\""=>PAST_STORAGE,
-        "\"timeout\""=>PAST_TIME,"\"network\""=>PAST_NETWORK,_=>PAST_BAD
+@derive(Copy, Eq)
+priv enum PastPolicy { Skip, Stop, Expire }
+
+priv fn page_failure(raw: str) -> PageFailure {
+    // Accept only the worker's exact compact wire spelling. In particular
+    // whitespace and escaped aliases of "login" cannot expire a session.
+    if raw.len() > 9 { return .Invalid }
+    let reason = std.json.decode<PageFailure>(raw) ?? return .Invalid
+    if std.json.encode(reason) == raw { reason } else { .Invalid }
+}
+
+priv fn page_policy(reason: PageFailure) -> PastPolicy {
+    match reason {
+        .Login => .Expire
+        .Wait => .Skip
+        .Refused | .Limit | .Service | .Storage | .Timeout | .Network | .Invalid => .Stop
     }
 }
+
+priv fn page_message(reason: PageFailure) -> str {
+    match reason {
+        .Login => PAST_LOGIN, .Limit => PAST_LIMIT, .Refused => PAST_REFUSED,
+        .Wait => PAST_WAIT, .Service => PAST_SERVICE, .Storage => PAST_STORAGE,
+        .Timeout => PAST_TIME, .Network => PAST_NETWORK, .Invalid => PAST_BAD
+    }
+}
+
 priv fn requested_threads(data:str) -> Vec<bloodcue.ThreadKey> fails {std.json.Bad} {
     let keys:Vec<bloodcue.ThreadKey>=[]
     if data.len()==0 || data.len()>65536 {return []}
@@ -79,4 +99,35 @@ test "history keeps signed scores, disabled policy and unrated sidecar rows when
     assert result.ok && result.rows[0].score is .Some(-10001) && result.rows[0].score_disabled is .Some(true)
     let side=parse_sidecar(r#"[{"body":"X","vposMs":20},{"body":"Y","vposMs":30,"score":-4800}]"#,"sm9","sm9.comments.json")?
     assert side.complete && !bloodcue.shared_ng_hidden(side.rows[0].row,3) && bloodcue.shared_ng_hidden(side.rows[1].row,2)
+}
+
+test "only canonical signed watch failures may expire a current past request" {
+    for (reason, wire, policy) in [
+        (PageFailure.Login, "\"login\"", PastPolicy.Expire), (.Refused, "\"refused\"", .Stop),
+        (.Limit, "\"limit\"", .Stop), (.Wait, "\"wait\"", .Skip),
+        (.Service, "\"service\"", .Stop), (.Storage, "\"storage\"", .Stop),
+        (.Timeout, "\"timeout\"", .Stop), (.Network, "\"network\"", .Stop),
+        (.Invalid, "\"invalid\"", .Stop)
+    ] {
+        assert std.json.encode(reason) == wire && page_failure(wire) == reason
+        assert page_policy(reason) == policy && page_message(reason) != ""
+    }
+    for raw in ["", "login", "unknown", "\"login\" ", " \"login\"", "\"Login\"", "null", "{}", "\"log\\u0069n\""] {
+        assert page_failure(raw) == .Invalid && page_policy(page_failure(raw)) == .Stop
+    }
+    let unauthorized = response_status(r#"{"meta":{"status":401}}"#)?
+    assert unauthorized == 401
+    for endpoint in [PastEndpoint.SignedWatch, .Thread, .PublicSeed] {
+        let reject = if endpoint == .SignedWatch { PageFailure.Login } else { PageFailure.Refused }
+        assert past_http(endpoint, .Status(401)) == reject
+        assert past_http(endpoint, .Status(unauthorized)) == reject
+        assert past_http(endpoint, .SessionUnavailable) == reject
+        assert past_http(endpoint, .Status(403)) == .Refused
+        assert past_http(endpoint, .Retry { code: 429, delay: 367000 }) == .Limit
+        assert past_http(endpoint, .Retry { code: 503, delay: 420000 }) == .Service
+        assert past_http(endpoint, .Status(502)) == .Service
+        assert past_http(endpoint, .Deadline) == .Timeout
+    }
+    let absent = r#"{"meta":{"status":200},"data":{"video":{"id":"sm9"},"viewer":null}}"#
+    assert past_viewer_failure(browse.viewer_problem(absent,"sm9")?.get()?) == .Login
 }
