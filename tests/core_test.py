@@ -12,6 +12,7 @@ sys.path.insert(0, str(CORE / 'tools'))
 from package import check_documents, FILES
 import pin
 import daily
+import portable
 
 
 def git(root, *args):
@@ -47,6 +48,33 @@ class Portable(unittest.TestCase):
         self.assertEqual(lock.count('ref: "refs/tags/v0.0.25"'), 1)
         self.assertIn('commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"', lock)
         self.assertIn('path: "pkg/regex"', lock)
+
+
+class PortableVerdicts(unittest.TestCase):
+    def test_both_backends_must_actually_run_the_same_inputs(self):
+        case = dict(name="browse.sample", first=0, cases=32, cached=False, refusal="",
+                    observation=dict(engine="release", ran=32, stop="Complete"))
+        report = dict(ok=True, failed=0, skipped=0, omitted=0, cached=0, refused=0,
+                      picked=1, executed=1, passed=1, choices=[case])
+        expected = {"browse.sample": 32}
+        portable.verify(report, expected, "release", False)
+        for change in (dict(skipped=1), dict(cached=1), dict(refused=1), dict(executed=0),
+                       dict(choices=[]), dict(choices=[dict(case, first=1)]),
+                       dict(choices=[dict(case, observation=None)])):
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                portable.verify(report | change, expected, "release", False)
+        for names, engine in (({}, "release"), ({"browse.other": 32}, "release"),
+                              (expected, "vm"), ({"browse.sample": 31}, "release")):
+            with self.subTest(names=names, engine=engine), self.assertRaises(SystemExit):
+                portable.verify(report, names, engine, False)
+
+    def test_a_short_fuzz_run_does_not_meet_the_time_budget(self):
+        case = dict(name="bloodcue.sample", cached=False, refusal="",
+                    observation=dict(engine="vm", ran=20, stop="Complete", budget_reached=False))
+        report = dict(ok=True, failed=0, skipped=0, omitted=0, cached=0, refused=0,
+                      picked=1, executed=1, passed=1, choices=[case], search_seconds=portable.FUZZ_SECONDS)
+        with self.assertRaises(SystemExit):
+            portable.verify(report, {"bloodcue.sample": 8}, "vm", True)
 
 
 class DailyPlayback(unittest.TestCase):

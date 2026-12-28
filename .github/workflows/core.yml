@@ -5,12 +5,14 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  schedule:
+    - cron: '17 19 * * 3'
 
 permissions:
   contents: read
 
 concurrency:
-  group: bloodcue-${{ github.workflow }}-${{ github.event.pull_request.head.sha || github.sha }}
+  group: bloodcue-${{ github.workflow }}-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'exploration' || github.event.pull_request.head.sha || github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -42,3 +44,20 @@ jobs:
             if ($errors) { throw ($errors -join [Environment]::NewLine) }
           }
           ./tests/login-storage.test.ps1
+
+  exploration:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    name: Bounded VM search and shared Native release tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify the pinned toolchain and host compiler
+        run: |
+          tools/ci-toolchain.sh
+          clang --version
+      - name: Explore Tape tests and compare shared cases
+        run: tools/test-workspace.sh --explore

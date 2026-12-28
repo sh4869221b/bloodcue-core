@@ -1,0 +1,111 @@
+"""Check the actual Blood 0.0.25 verdicts, including missing or refused cases."""
+import json
+import os
+import shlex
+import subprocess
+import time
+
+
+PACKAGES = {"bloodcue", "browse"}
+FUZZ_SECONDS = 3
+MAX_TARGETS = 16
+
+
+def blood(*args):
+    command = [os.environ["BLOOD"], "test", "--json", *args]
+    start = time.monotonic()
+    result = subprocess.run(command, stdout=subprocess.PIPE, text=True,
+                            env={**os.environ, "BLOOD_NO_VERDICT_CACHE": "1"})
+    elapsed = time.monotonic() - start
+    try:
+        report = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        print(result.stdout)
+        raise
+    if not report.get("ok") or result.returncode:
+        print(f"Failed after {elapsed:.2f}s: {shlex.join(command)}")
+        for test in report.get("choices", []):
+            obs = test.get("observation") or {}
+            if obs.get("stop") == "Complete" and not test.get("refusal"):
+                continue
+            print(test["name"], test.get("refusal"), obs.get("detail"))
+            token = obs.get("reduced") or obs.get("original")
+            if token:
+                print("Replay:", shlex.join(["blood", "test", "--engine", "vm", "--replay", token]))
+            elif obs.get("rerun"):
+                print("Rerun:", obs["rerun"])
+        if not report.get("choices"):
+            print(report)
+        raise SystemExit("Blood failed")
+    return report, elapsed
+
+
+def verify(report, expected, engine, fuzz):
+    size = len(expected)
+    if (not size or not report["ok"] or report["failed"] or report["refused"] or
+            report["skipped"] or report["omitted"] or report["cached"] or
+            any(report[k] != size for k in ("picked", "executed", "passed")) or
+            len(report["choices"]) != size or {c["name"] for c in report["choices"]} != set(expected)):
+        raise SystemExit(f"Missing, skipped or refused {engine} test: {report}")
+    for test in report["choices"]:
+        obs = test["observation"] or {}
+        name = test["name"]
+        if (test["refusal"] or test["cached"] or obs.get("stop") != "Complete" or
+                obs.get("engine") != engine or obs.get("ran", 0) <= 0):
+            raise SystemExit(f"Invalid {engine} result: {test}")
+        if fuzz:
+            if not obs["budget_reached"] or report["search_seconds"] != FUZZ_SECONDS:
+                raise SystemExit(f"Exploration stopped early: {test}")
+        elif test["first"] != 0 or test["cases"] != expected[name] or obs["ran"] != expected[name]:
+            raise SystemExit(f"Different seed range or case count: {test}")
+        print(f'{engine} PASS {name} cases={obs["ran"]}')
+
+
+def run(tests, engine, *args):
+    print(f"{engine}: {len(tests)} targets", *args, flush=True)
+    filters = [item for name in tests for item in ("-k", name)]
+    flags = ["--engine", "native", "--release"] if engine == "release" else ["--engine", "vm"]
+    report, elapsed = blood(*flags, "--exact", *filters, *args)
+    verify(report, tests, engine, "--fuzz" in args)
+    print(f"{engine}: {len(tests)} passed in {elapsed:.2f}s", flush=True)
+
+
+def main():
+    report, _ = blood("--list")
+    fixed, seeded, tape = {}, {}, {}
+    for case in report["choices"]:
+        name = case["name"]
+        if name.partition(".")[0] not in PACKAGES:
+            continue
+        if case["refusal"] or name in fixed or name in seeded or name in tape:
+            raise SystemExit(f"Refused or ambiguous test: {name}")
+        if case["tape"]:
+            print(f"VM only (std.Tape): {name}")
+            tape[name] = case["cases"]
+        elif case["fibers"]:
+            print(f"VM only (fibers): {name}")
+        elif case["cases"] > 1:
+            seeded[name] = 32
+        else:
+            fixed[name] = 1
+    if (not seeded or len(tape) > MAX_TARGETS or
+            any({n.partition(".")[0] for n in group} != PACKAGES for group in (fixed, tape))):
+        raise SystemExit("Expected fixed and Tape tests from both packages, plus shared seeded tests")
+    batches = [(tape, "vm", "--fuzz", f"{FUZZ_SECONDS}s")]
+    # Blood 0.0.25 rejects --release with --engine vm. Check equivalent
+    # inputs against the optimized native engine, without verdict reuse.
+    for engine in ("vm", "release"):
+        batches.extend([(fixed, engine), (seeded, engine, "--seeds", "0:32")])
+    failures = 0
+    for batch in batches:
+        try:
+            run(*batch)
+        except SystemExit as error:
+            print(error, flush=True)
+            failures += 1
+    if failures:
+        raise SystemExit(f"{failures} failed batch(es)")
+
+
+if __name__ == "__main__":
+    main()
