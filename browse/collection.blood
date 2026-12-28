@@ -145,3 +145,35 @@ test "title filtering consumes tagged cards but retains list repeats and first p
         items: [move match_card, move other] })) is .Err(.Incomplete)
     assert (try finish_scan(move st)) is .Err(.Incomplete)
 }
+
+test "splitting a collection never changes visible matches or their order" (seed: u64, mut tape: std.Tape) {
+    let private_list = seed % 2 == 1
+    let service = if private_list { Service.Signed } else { Service.Public }
+    let route = Route { section: if private_list { Section.Mine } else { Section.List }, key: "123" }
+    let state = scan(route, "ä猫")?
+    let count = tape.uint_span(2, 24)
+    let split = tape.uint_span(1, count - 1)
+    let expected: Vec<str> = []
+    let missing = 0u64
+    for page in 0..2u64 {
+        let batch = Page { title: "一覧$page", pagination: true, service, more: page == 0, total: .Some(count) }
+        let start = if page == 0 { 0u64 } else { split }
+        let end = if page == 0 { split } else { count }
+        for i in start..end {
+            // Classify by construction, independently of Unicode folding and title matching.
+            let kind = tape.uint_span(0, 4)
+            let id = tape.uint_span(1, 5)
+            let name = if kind == 1 { "犬 $i" } else { "Ä猫 $i" }
+            if kind == 0 { expected.push(name.clone()) }
+            if kind >= 2 { missing += 1 }
+            batch.items.push(Card { route: Route { section: .Watch, key: if kind == 4 { "" } else { "sm$id" } },
+                title: move name, tags: ["Ä猫"], masked: kind == 2, playable: kind != 3 })
+        }
+        let request = next_batch(state).get()?
+        extend(mut state, request, move batch)?
+    }
+    let result = finish_scan(move state)?
+    assert result.title == "一覧0" && result.service == service && result.unavailable == missing
+    assert result.total == .Some(expected.len()) && result.items.len() == expected.len()
+    for i in 0..expected.len() { assert result.items[i].title == expected[i] }
+}
