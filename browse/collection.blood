@@ -43,18 +43,18 @@ pub fn extend(mut st:CollectionScan,r:Route,move result:Page) fails {Failure} {
     if (signed && result.service!=.Signed) || (!signed && result.service!=.Public) {fail .Invalid}
     if st.next==0 {
         st.total=result.total
-        st.page.title=result.title.clone()
+        st.page.title=move result.title
         st.page.service=result.service
     } else if st.total!=result.total {fail .Incomplete}
     st.count+=result.items.len()
     if st.total is .Some(n) && (st.count>n || (result.more && st.count>=n)) {fail .Incomplete}
-    for item in result.items {
+    for item in move result.items {
         if item.masked || !item.playable || !watch_id(item.route.key) {
             st.page.unavailable+=1
             continue
         }
         if r.section==.Videos && !st.seen.insert(item.route.key.clone()) {fail .Incomplete}
-        if std.text.lower(item.title).contains(st.term) {st.page.items.push(item.clone())}
+        if std.text.lower(item.title).contains(st.term) {st.page.items.push(move item)}
     }
     st.next+=1
     if !result.more {
@@ -107,4 +107,41 @@ test "incomplete or mixed collection pages and out-of-order visits fail closed" 
     let jump=locate(trail,.Forward).get()?
     jump.visit.query="犬"
     assert !arrive(mut trail,jump)
+}
+
+test "title filtering consumes tagged cards but retains list repeats and first page metadata" {
+    let match_card = Card { route: Route { section: .Watch, key: "sm9" }, title: "猫と遊ぶ長い動画の題名",
+        owner: "123", author: "投稿者", tags: ["動物", "日本語", "猫"], duration: 402, views: "128" }
+    let other = Card { route: Route { section: .Watch, key: "sm8" }, title: "別の題名", tags: ["猫"] }
+    let hidden = match_card.clone()
+    hidden.masked = true
+    let unavailable = match_card.clone()
+    unavailable.playable = false
+    for section in [Section.List, .Mine] {
+        let service = if section == .Mine { Service.Signed } else { Service.Public }
+        let route = Route { section, key: "123" }
+        let state = scan(route, "猫")?
+        extend(mut state, route, Page { title: "最初の一覧名", pagination: true, total: .Some(5), service,
+            more: true, items: [match_card.clone(), other.clone(), hidden.clone()] })?
+        let next = next_batch(state).get()?
+        extend(mut state, next, Page { title: "後続の一覧名", pagination: true, total: .Some(5), service,
+            items: [unavailable.clone(), match_card.clone()] })?
+        let result = finish_scan(move state)?
+        assert result.service == service && result.title == "最初の一覧名" && result.unavailable == 2
+        assert result.total == .Some(2) && result.items.len() == 2
+        for item in result.items { assert std.json.encode(item) == std.json.encode(match_card) }
+    }
+    let route = Route { section: .Videos, key: "123" }
+    let empty = scan(route, "猫")?
+    extend(mut empty, route, Page { pagination: true, items: [other.clone()] })?
+    let none = finish_scan(move empty)?
+    assert none.items.len() == 0 && none.total == .Some(0)
+    let st = scan(route, "猫")?
+    extend(mut st, route, Page { pagination: true, more: true, total: .Some(3), items: [other.clone()] })?
+    let next = next_batch(st).get()?
+    assert (try extend(mut st, next, Page { pagination: true, service: .Signed, total: .Some(3) })) is .Err(.Invalid)
+    // Non-matches still own an entry in the cross-page duplicate check.
+    assert (try extend(mut st, next, Page { pagination: true, total: .Some(3),
+        items: [move match_card, move other] })) is .Err(.Incomplete)
+    assert (try finish_scan(move st)) is .Err(.Incomplete)
 }
