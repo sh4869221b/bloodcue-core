@@ -1,0 +1,126 @@
+namespace bloodcue
+
+// These contracts and budgets are intentionally confined to test callers.
+priv fn indexed_rows(rows: [Comment]) -> Track
+    ensures { t => t.cues.len() == rows.len() && t.fixed.len() == rows.len() } {
+    make_track(rows)
+}
+
+priv fn spaced_rows(n: u64, interval: u64, phase: u64) -> Vec<Comment> {
+    let rows = Vec.with_capacity<Comment>(n)
+    for i in 0..n {
+        rows.push(Comment { ms: i * interval, body: "文", mode: (i + phase) % 3 })
+    }
+    move rows
+}
+
+priv fn check_lookahead(track: Track) {
+    for i in 0..track.cues.len() {
+        let next = for j in (i+1)..track.cues.len() {
+            if track.cues[j].mode is .Top | .Bottom { break j }
+        } else { track.cues.len() }
+        assert track.fixed[i] == next
+    }
+}
+
+test "replanning needs a successor and consumes tied exits and gaps together" {
+    for n in [0u64, 191, 192, 193, 384, 385] {
+        let track = indexed_rows(spaced_rows(n, 250, 0))
+        let count = if n <= 192 { 0u64 } else if n <= 384 { 1u64 } else { 2u64 }
+        assert track.cuts.len() == count
+        if count >= 1 { assert track.cuts[0] == 51750 }
+        if count >= 2 { assert track.cuts[1] == 99750 }
+        check_lookahead(track)
+    }
+    let tied = spaced_rows(408, 250, 0)
+    tied[192].ms = tied[191].ms
+    let grouped = indexed_rows(tied)
+    assert grouped.cuts.len() == 2 && grouped.cuts[0] == 51750 && grouped.cuts[1] == 100000
+    let gap = spaced_rows(300, 250, 0)
+    for i in 80..gap.len() { gap[i].ms += 5000 }
+    let separated = indexed_rows(gap)
+    assert separated.cuts.len() == 2 && separated.cuts[0] == 23750 && separated.cuts[1] == 76750
+    check_lookahead(grouped)
+    check_lookahead(separated)
+}
+
+test "two expiration budgets and fixed successors at varied cadence" (seed: u64, mut t: std.Tape) {
+    let interval = t.uint_span(201, 360)
+    let rows = spaced_rows(t.uint_span(385, 415), interval, seed % 3)
+    let track = indexed_rows(rows)
+    assert track.cuts.len() == 2
+    assert track.cuts[0] == 191 * interval + 4000
+    assert track.cuts[1] == 383 * interval + 4000
+    check_lookahead(track)
+}
+
+// Compare open rectangles with integer positions scaled by the duration.
+// On the common half-open interval [gap,4000), strict overlap at the
+// closing limit implies overlap just before it. Contact alone is clear.
+// If the leading edges swap sides, their crossing lies in the interval.
+priv fn overlap_during_scroll(wa: i64, wb: i64, screen: i64, gap: i64, pad: i64) -> bool {
+    if gap >= 4000 { return false }
+    let before = (screen + wa) * gap
+    let after = (screen + wa) * 4000 - (screen + wb) * (4000 - gap)
+    for distance in [before, after] {
+        if distance < (wa + pad) * 4000 && distance > -(wb + pad) * 4000 { return true }
+    }
+    before > 0 && after < 0
+}
+
+priv fn check_scroll(wa: u64, wb: u64, screen: u64, gap: u64, pad: u64) {
+    let a = Entrance { start: 0, end: 4000, row: 0, mode: .Scroll }
+    let b = Entrance { start: gap, end: gap+4000, row: 1, mode: .Scroll }
+    let expected = overlap_during_scroll(wa.to_i64(), wb.to_i64(), screen.to_i64(), gap.to_i64(), pad.to_i64())
+    assert crossing(a, wa.to_f32(), b, wb.to_f32(), screen.to_f32(), pad.to_f32()) == expected
+    assert crossing(b, wb.to_f32(), a, wa.to_f32(), screen.to_f32(), pad.to_f32()) == expected
+}
+
+test "scrolling overlap matches swept rectangles including edge contact" (seed: u64, mut t: std.Tape) {
+    let screen = t.uint_span(320, 1920)
+    let short = t.uint_span(20, 300)
+    let long = t.uint_span(301, 1600)
+    let pad = seed % 9
+    for gap in [0u64, t.uint_span(1, 799)*5, 3999, 4000, 4001] {
+        check_scroll(short, short, screen, gap, pad)
+        check_scroll(short, long, screen, gap, pad)
+        check_scroll(long, short, screen, gap, pad)
+    }
+    // Both the entry and the earlier exit can be the limiting edge.
+    for gap in [999u64, 1000, 1001] {
+        check_scroll(320, 320, 960, gap, 0)
+        check_scroll(320, 160, 960, gap, 0)
+        check_scroll(160, 320, 960, gap, 0)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn lookup_without_allocation(track: Track, at: u64, cut: u64, first: u64) {
+    assert restart_point(track.cuts, at) == cut
+    assert scan_from(track.cues, at) == first
+}
+
+@budget(max_heap_allocs: 0)
+priv fn geometry_without_allocation(a: Entrance, b: Entrance, x: f32, overlaps: bool, bottom: bool) {
+    assert x_at(a, 1000, 200.0, 1000.0) == x
+    assert crossing(a, 200.0, b, 200.0, 1000.0, 0.0) == overlaps
+    let band = band_for(Extent { y: 40.0, h: 24.0 }, 720.0, bottom, 2.0)
+    if bottom { assert band.a == 654.0 && band.b == 682.0 }
+    else { assert band.a == 38.0 && band.b == 66.0 }
+}
+
+test "heap budget for repeated index lookups and caption geometry" {
+    let empty = indexed_rows([])
+    lookup_without_allocation(empty, 5000, 0, 0)
+    let track = indexed_rows([
+        Comment { ms: 0, body: "流" }, Comment { ms: 0, body: "上", mode: 1 },
+        Comment { ms: 6000, body: "下", mode: 2 }
+    ])
+    lookup_without_allocation(track, 0, 0, 0)
+    lookup_without_allocation(track, 4000, 4000, 1)
+    lookup_without_allocation(track, 11000, 4000, 3)
+    lookup_without_allocation(track, 3999, 0, 0)
+    geometry_without_allocation(track.cues[0], track.cues[1], 700.0, true, false)
+    geometry_without_allocation(track.cues[1], track.cues[2], 400.0, false, false)
+    geometry_without_allocation(track.cues[2], track.cues[0], 400.0, false, true)
+}
