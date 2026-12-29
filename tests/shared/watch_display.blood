@@ -1,0 +1,52 @@
+namespace player
+
+priv fn watch_hint(s:Screen,id:u64,state:WatchState) -> bool {
+    for h in s.hits {if h.id==id {return h.hint.starts_with(watch_label(state))}}
+    false
+}
+
+// Exercise the real popup command, the persisted setting and the native
+// row painter (including its tooltip) in both product probe binaries.
+priv fn contract_watch_display(mut app:App) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    toggle_panel(mut app,true)
+    if !advance_test(mut app,95) || app.m.lib.prefs.watch_text ||
+        !click_option(mut app,COLUMNS,WATCH_TEXT) || !app.m.lib.prefs.watch_text {return false}
+    save_state(mut app)
+    let disk=open_doc(app.m.panel_store.path,131072)
+    if !load_panel(mut disk).watch_text || !disk.writable {return false}
+    if !click_option(mut app,COLUMNS,WATCH_TEXT) || app.m.lib.prefs.watch_text {return false}
+
+    if !contract_watch_paint(mut app) {return false}
+    app.s.dirty=true
+    if !advance_test(mut app,95) {return false}
+    log("contract=watch-state-display-setting")
+    true
+}
+priv fn contract_watch_paint(mut app:App) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+    let lib=Library {visible:[0],rows:[Entry {name:"動画のタイトル.mp4",selected:true,
+        title:.Columns(VideoFields {date:"2026-01-01",video:"sm9",author:"投稿者",title:"動画のタイトル",duration:"1:00"})}]}
+    let images=Images {}
+    let row=rect(0.0,140.0,210.0,grid_size(PanelPrefs {size:2}))
+    let s=Screen {scale:app.s.scale,width:app.s.width,height:app.s.height,hot:ROW_ID,focus:LIBRARY}
+    defer {clear_labels(mut s)}
+    app.g.target=.Readback
+    defer {app.g.target=.SwapChain}
+    for palette in [Theme {},light_palette(),contrast_theme(0,0xffffff,0xffff00,0)] {
+        s.palette=palette.clone()
+        for text in [false,true] {
+            s.scale=if text {1.5f32} else {app.s.scale}
+            lib.prefs=PanelPrefs {thumbs:text,watch_text:text,size:2}
+            let frames:Vec<Vec<u8>>=[]
+            for state in [WatchState.Unwatched,.InProgress,.Completed] {
+                begin_screen(mut s,app.g)
+                draw_entry(mut s,lib,0,row,images,Identity {},"",false,.Some(state))
+                if !finish_screen(mut s,app.g) || !watch_hint(s,ROW_ID,state) {return false}
+                let pixels=read_frame(app.g)
+                if pixels.len()==0 {return false}
+                for previous in frames {if pixels==previous {return false}}
+                frames.push(move pixels)
+            }
+        }
+    }
+    true
+}

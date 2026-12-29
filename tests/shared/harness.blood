@@ -147,7 +147,7 @@ priv fn wait_picture(mut app:App,id:str) -> bool needs {Win,Callbacks,Com,std.Un
     let start=Win.ticks()
     while Win.ticks()-start<5000 {
         if !advance_test(mut app,35) {return false}
-        if app.images.cache.get_view(id) is .Some(pic) {return pic.bitmap!=0 && pic.width==2 && pic.height==1}
+        if app.images.cache.get_view(id) is .Some(pic) && pic.bitmap!=0 {return pic.width==2 && pic.height==1}
     }
     false
 }

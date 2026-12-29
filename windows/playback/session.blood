@@ -178,6 +178,7 @@ priv fn advance_player(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
     if app.p.v.decoded!=before && app.p.v.pending==0 && catching_up(app.p.v,app.p.t.media) {return}
     if bloodcue.reached_end(app.p.t,app.p.v.eof,app.p.v.pending!=0) {
         app.p.t.state = .Ended
+        checkpoint_playback(mut app)
         update_title(app.p)
         after_play(mut app,true)
         report(app.p,"end")

@@ -65,6 +65,7 @@ priv fn menu_choices(m: Model, page: MenuPage) -> Vec<Choice> {
             for i in 0..5u64 { item(mut menu,COLUMN_ID+i,col_name(i),"",column_on(m.lib.prefs.columns,i),true) }
             item(mut menu,DEFAULT_WIDTHS,"列幅を初期値に戻す","",false,true)
             item(mut menu,THUMB,"サムネイル","",m.lib.prefs.thumbs,true)
+            item(mut menu,WATCH_TEXT,"視聴状態の文字を表示","",m.lib.prefs.watch_text,true)
             for j in 0..3u64 {
                 let title=match j {0=>"サイズ   小",1=>"サイズ   中",_=>"サイズ   大"}
                 item(mut menu,SIZE_ID+j,title,"",m.lib.prefs.size==j,true)

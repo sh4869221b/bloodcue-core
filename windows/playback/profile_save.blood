@@ -3,7 +3,7 @@ namespace player
 // The history opt-in and its records are ordered together. In particular,
 // an enable must reach disk before a worker may publish its first record.
 @derive(Copy,Eq)
-priv enum ProfilePart { Preferences, Shelf, Recording }
+priv enum ProfilePart { Preferences, Shelf, History, Recording }
 priv struct ProfileSave {
     job:Job=Job {}
     part:ProfilePart=.Preferences
@@ -13,13 +13,14 @@ priv struct ProfileSave {
 priv struct ProfileWrite {
     doc:Document
     value:str=""
+    edits:Vec<HistoryEdit>=[]
     updates:Vec<WatchUpdate>=[]
     permission:Document=Document {}
     stop:u64=0
 }
 
 priv fn profile_pending(app:App) -> bool {
-    app.profile_save.preferences || app.shelf.dirty || app.shelf.pending.len()!=0
+    app.profile_save.preferences || app.shelf.dirty || app.shelf.edits.len()!=0 || app.shelf.pending.len()!=0
 }
 priv fn capture_profile(mut app:App) -> ProfileWrite needs {Win} {
     if app.profile_save.preferences {
@@ -32,38 +33,48 @@ priv fn capture_profile(mut app:App) -> ProfileWrite needs {Win} {
         app.profile_save.part=.Shelf
         return ProfileWrite {doc:app.shelf.store.clone(),value:std.json.encode(app.shelf.data)}
     }
+    let doc=Document {path:app.shelf.history_path.clone()}
+    if app.shelf.edits.len()!=0 {
+        app.profile_save.part=.History
+        return ProfileWrite {doc:move doc,edits:std.mem.replace(mut app.shelf.edits,[])}
+    }
     app.profile_save.part=.Recording
     app.shelf.stop=Win.create_event(0,1,0,0)
     app.shelf.submitted=std.mem.replace(mut app.shelf.pending,[])
-    ProfileWrite {doc:app.shelf.store.clone(),updates:app.shelf.submitted.clone(),
+    // Capture the last committed value only after the previous job has
+    // finished. A second instance may have deleted or completed this video.
+    for update in mut app.shelf.submitted {
+        if app.shelf.index.get_cloned_str(history_key(update.row.locator)) is .Some(i) {
+            update.expected=std.json.encode(app.shelf.records[i])
+        }
+    }
+    ProfileWrite {doc:move doc,updates:app.shelf.submitted.clone(),
         permission:app.preferences.clone(),stop:app.shelf.stop}
 }
 
-priv fn write_profile(move q:ProfileWrite) -> str needs {Win} {
-    if q.updates.len()==0 {
+priv fn write_profile(move q:ProfileWrite) -> str needs {Win,Com} {
+    if q.updates.len()==0 && q.edits.len()==0 {
         if !save_doc(mut q.doc,q.value) {return ""}
-    } else {
+        return move q.doc.raw
+    }
+    let guard=CommitGuard {}
+    if q.updates.len()!=0 {
         if q.stop==0 || cancelled(q.stop) || !read_preferences(mut q.permission).history ||
             !current_document(q.permission) {return ""}
-        let next=shelf_data(mut q.doc)
-        if !q.doc.writable {return ""}
-        apply_watch_updates(mut next,q.updates)
-        if !data_valid(next) {return ""}
-        let guard=CommitGuard {stop:q.stop,permission:.Some(move q.permission)}
-        if !save_guarded(mut q.doc,std.json.encode(next),guard) {return ""}
+        guard=CommitGuard {stop:q.stop,permission:.Some(move q.permission)}
     }
-    move q.doc.raw
+    if write_history(q.doc.path,q.edits,q.updates,guard) {"ok"} else {""}
 }
 @c_fn("bc_profile_save")
 pub fn profile_save_worker(block:u64) -> u32 {
-    provide {Win} {provide {std.Unsafe} {
+    provide {std.Unsafe} {provide {Win,Com} {
         let q=std.json.decode_bytes<ProfileWrite>(input_copy(block)) ?? return 1u32
         publish_result(block,std.bytes.of_str(write_profile(move q)))
         0u32
     }}
 }
 
-priv fn accept_profile(mut app:App,move raw:str) needs {Win} {
+priv fn accept_profile(mut app:App,move raw:str) needs {Win,Com} {
     if app.profile_save.part==.Preferences {
         if raw!="" {app.preferences.raw=move raw;return}
         app.profile_save.preferences=false
@@ -79,45 +90,44 @@ priv fn accept_profile(mut app:App,move raw:str) needs {Win} {
             let _=Win.shut(app.shelf.stop)
             app.shelf.stop=0
         }
-        let saved=raw!=""
-        if saved {app.shelf.store.raw=move raw}
-        // A delete or opt-out can race the last rename. Keep the committed
-        // baseline for the next edit, but never reinsert a removed entry.
-        if stopped {
-            if saved {app.shelf.dirty=true}
-            return
-        }
-        if saved {
+        if stopped {return}
+        if raw!="" {
+            if app.profile_save.part==.Shelf {app.shelf.store.raw=move raw}
             if app.profile_save.part==.Recording {
-                apply_watch_updates(mut app.shelf.data,updates)
-                for update in updates {if update.start {app.shelf.revision+=1;break}}
+                apply_watch_updates(mut app.shelf,updates)
+                app.s.dirty=true
                 refresh_dialogs(mut app)
             }
             return
         }
         stop_tracking_history(mut app.shelf)
-        if app.profile_save.part==.Recording {
-            // Recording can lose permission even when the library is intact.
-            // These rows were never applied. Keep independent bookmark edits.
-            app.m.preferences.history=false
-            tell(mut app.m,"設定または履歴を確認できないため、視聴履歴の記録を停止しました",true)
-        } else {
+        if app.profile_save.part==.Shelf {
             app.shelf.dirty=false
             app.shelf.data=shelf_data(mut app.shelf.store)
             app.shelf.warning=LIBRARY_ERROR
-            app.shelf.undo=.None
-            app.shelf.revision+=1
-            tell(mut app.m,LIBRARY_ERROR,true)
+        } else {
+            app.m.preferences.history=false
+            app.shelf.warning="視聴履歴を保存できません。空き容量と記録設定を確認してください"
+            if app.profile_save.part==.History {app.shelf.edits.clear()}
+            if app.shelf.edits.len()==0 {
+                if read_history(app.shelf.history_path) is .Some(records) {
+                    app.shelf.records=move records
+                    reindex_history(mut app.shelf)
+                } else {app.shelf.store.writable=false}
+            }
         }
+        app.shelf.undo=.None
+        app.shelf.revision+=1
+        tell(mut app.m,app.shelf.warning,true)
     }
     app.s.dirty=true
     refresh_dialogs(mut app)
 }
-priv fn finish_profile(mut app:App) needs {Win,std.Unsafe} {
+priv fn finish_profile(mut app:App) needs {Win,Com,std.Unsafe} {
     let raw=std.bytes.to_str(collect(mut app.profile_save.job,.Receive)) ?? ""
     accept_profile(mut app,move raw)
 }
-priv fn service_profile(mut app:App) needs {Win,Callbacks,std.Unsafe} {
+priv fn service_profile(mut app:App) needs {Win,Com,Callbacks,std.Unsafe} {
     if app.profile_save.job.thread==0 && !profile_pending(app) {return}
     let start=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
     defer {if start!=0 {app.p.stats.cost.save+=std.perf.now_ns()-start}}
@@ -130,7 +140,7 @@ priv fn service_profile(mut app:App) needs {Win,Callbacks,std.Unsafe} {
     app.profile_save.job=submit(Callbacks.profile_save_fn().raw(),std.json.encode(q))
     if app.profile_save.job.thread==0 {accept_profile(mut app,"")}
 }
-priv fn drain_profile(mut app:App) needs {Win,std.Unsafe} {
+priv fn drain_profile(mut app:App) needs {Win,Com,std.Unsafe} {
     if app.profile_save.job.thread!=0 {finish_profile(mut app)}
     while profile_pending(app) {
         let q=capture_profile(mut app)

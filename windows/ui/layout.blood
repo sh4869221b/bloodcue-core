@@ -68,6 +68,7 @@ priv const LOGIN_PREFS:u64=99
 priv const DISMISS_NOTICE: u64 = 901
 priv const TITLE_HINT: u64 = 902
 priv const FILE_HINT:u64=903
+priv const WATCH_TEXT:u64=904
 priv const RATE_ID:u64=100
 priv const ROW_ID:u64=1000000
 priv const THUMB_ID:u64=2000000

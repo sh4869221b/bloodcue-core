@@ -19,7 +19,9 @@ priv fn draw_main(mut app:App,now:u64) -> bool needs { Win,Com,std.Unsafe } {
         materialize_view(mut app.m.lib)
     }
     visible_ids(mut app.images.visible,app.m.lib,f.library.w>0.0)
-    update_visible(mut app.images,app.m.config.offline || app.m.demo || app.m.pending_demo)
+    if app.s.hot>=THUMB_ID && app.s.hot<LIST_ID &&
+        (app.s.rows_drawn!=app.m.lib.revision || f.library.w<=0.0 ||
+        !app.m.lib.prefs.thumbs || modal(app.m) || app.m.popup.kind!=.Closed) {app.s.hot=0}
     if ready && !(app.g.surface.bitmap is .Shared(_)) && (app.g.surface.bitmap is .Empty || app.last_picture!=app.p.v.uploaded) {
         if !standalone_bitmap(mut app.g,app.p.v.cpu.bgra) {return false}
     }
@@ -45,12 +47,15 @@ priv fn draw_main(mut app:App,now:u64) -> bool needs { Win,Com,std.Unsafe } {
     if f.floating {draw_shade(mut app.s)}
     draw_library(mut app.s,app.m,f.library,app.images,app.shelf)
     if f.floating {draw_drawer_edge(mut app.s,f.library,app.m)}
+    let preview=preview_video(app.s,app.m.lib,now)
+    update_visible(mut app.images,app.m.config.offline || app.m.demo || app.m.pending_demo,
+        list_image_width(app.m.lib.prefs.size,app.s.scale),preview)
     if modal(app.m) {draw_confirmation(mut app.s,app.m);tooltip(mut app.s,now)}
     else if app.m.popup.kind != .Closed {
         draw_popup(mut app.s,app.m.popup)
         if app.s.hot==FILE_HINT {tooltip(mut app.s,now)}
     }
-    else if app.s.hot>=THUMB_ID && app.s.hot<LIST_ID {hover_image(app.s,app.m.lib,app.images)}
+    else if preview!="" {hover_image(app.s,preview,app.images)}
     else if app.s.hot!=SEEK {tooltip(mut app.s,now)}
     if !finish_frame(mut app.s,app.g,start,mut app.p.stats.cost) {return false}
     if ready && !app.start_pending { rendered(mut app.p) }

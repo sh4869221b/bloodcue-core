@@ -3,7 +3,7 @@ namespace player
 // Probe-only wire boundary. Profile steps never contact an external API.
 // Replies use invented values. Nothing in this file is packaged.
 priv const PROBE_LOGIN:str="synthetic-app-test"
-priv const PROBE_WATCH:str=r#"{"meta":{"status":200},"data":{"viewer":{"id":"123"},"video":{"id":"sm9","title":"合成テスト"},"comment":{"nvComment":{"threadKey":"mock","server":"https://nvcomment.nicovideo.jp","params":{"targets":[{"id":"105","fork":"main"}]}}},"media":{"domand":{"accessRightKey":"synthetic-access","videos":[{"id":"v1","qualityLevel":1,"isAvailable":true},{"id":"v2","qualityLevel":2,"isAvailable":true}],"audios":[{"id":"a1","qualityLevel":1,"isAvailable":true}]}},"client":{"watchTrackId":"synthetic-track"}}}"#
+priv const PROBE_WATCH:str=r#"{"meta":{"status":200},"data":{"viewer":{"id":"123"},"video":{"id":"sm9","title":"合成テスト","thumbnail":{"url":"https://nicovideo.cdn.nimg.jp/thumbnails/9/9.123.abc","middleUrl":"https://nicovideo.cdn.nimg.jp/thumbnails/9/9.123.abc.M","largeUrl":"https://nicovideo.cdn.nimg.jp/thumbnails/9/9.123.abc.L","player":"https://img.cdn.nimg.jp/s/nicovideo/thumbnails/9/9.123.abc.original/a960x540l.webp?key=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"comment":{"nvComment":{"threadKey":"mock","server":"https://nvcomment.nicovideo.jp","params":{"targets":[{"id":"105","fork":"main"}]}}},"media":{"domand":{"accessRightKey":"synthetic-access","videos":[{"id":"v1","qualityLevel":1,"isAvailable":true},{"id":"v2","qualityLevel":2,"isAvailable":true}],"audios":[{"id":"a1","qualityLevel":1,"isAvailable":true}]}},"client":{"watchTrackId":"synthetic-track"}}}"#
 priv fn probe_guest_watch() -> str {
     PROBE_WATCH.replace("{\"id\":\"123\"}","null").replace("mock","guest")
 }
@@ -28,13 +28,14 @@ priv fn send_https(session:HttpSession,request:HttpsRequest,line:str) -> Vec<u8>
         if request.host=="ext.nicovideo.jp" && request.path=="/api/getthumbinfo/sm9" {
             return std.bytes.of_str(r#"<nicovideo_thumb_response status="ok"><thumb><video_id>sm9</video_id><thumbnail_url>https://nicovideo.cdn.nimg.jp/thumbnails/9/9.123.abc</thumbnail_url></thumb></nicovideo_thumb_response>"#)
         }
-        if request.host==THUMB_CDN && request.path=="/thumbnails/9/9.123.abc" {return std.slice.to_vec(SAMPLE_PNG)}
+        if request.host==THUMB_CDN && (request.path=="/thumbnails/9/9.123.abc" || request.path=="/thumbnails/9/9.123.abc.M" || request.path=="/thumbnails/9/9.123.abc.L") {return std.slice.to_vec(SAMPLE_PNG)}
+        if request.host=="img.cdn.nimg.jp" && request.path=="/s/nicovideo/thumbnails/9/9.123.abc.original/a960x540l.webp?key=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {return std.slice.to_vec(SAMPLE_PNG)}
         if request.host==browse.SNAPSHOT && request.path.contains("q=&fields=contentId,tags&") &&
             request.path.ends_with("=sm9") && !request.path.contains("keyword") {
             return std.bytes.of_str(r#"{"meta":{"status":200},"data":[{"contentId":"sm9","tags":"地元の合図"}]}"#)
         }
         if request.host=="www.nicovideo.jp" && request.path.starts_with("/api/watch/v3_guest/sm9?actionTrackId=") {
-            log("journey=guest-watch")
+            if request.limit==THUMB_META_LIMIT {log("journey=thumbnail-metadata")} else {log("journey=guest-watch")}
             return std.bytes.of_str(probe_guest_watch())
         }
         if request.host=="nvcomment.nicovideo.jp" && request.path=="/v1/threads" && request.post is .Some(body) &&
@@ -196,10 +197,16 @@ priv fn session_step(mut app:App,stage:str) -> bool needs {Win,Callbacks,Com,std
 }
 priv fn session_probe(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     let stage=env("BLOODCUE_PROFILE_STEP")
+    if stage=="history-seed" && !seed_old_history(q.profile) {return 29u8}
     let app=App {}
     let empty=Launch {profile:q.profile.clone(),explicit:true}
     if (try setup(mut app,empty)) is .Err(_) {log("probe=profile-setup-failed");return 20u8}
     defer {cleanup(mut app)}
+    if stage=="history-seed" || stage=="history-reopen" || stage=="history-purged" {
+        if !history_probe(mut app,stage) {log("probe=long-history-failed");return 29u8}
+        log("probe=profile-$stage-ok")
+        return 0u8
+    }
     if stage=="expired-seed" || stage=="expired-restart" {
         if !stored_expiry(mut app,stage) {log("probe=dormant-session-failed");return 26u8}
         log("probe=profile-$stage-ok")

@@ -1,0 +1,155 @@
+namespace player
+
+// Use the Windows system SQLite, never a DLL from the media directory.
+// A connection is confined to one transaction on the thread that opened it.
+priv struct WatchDb {
+    module:u64
+    file:u64
+    db:u64
+    close:u64
+    prepare:u64
+    bind:u64
+    step:u64
+    finalize:u64
+    text:u64
+    bytes:u64
+    changes:u64
+}
+priv const HISTORY_DB:str="watch-history.sqlite3"
+priv const SQL_ROW:i32=100
+priv const SQL_DONE:i32=101
+
+priv fn close_history(db:WatchDb) needs {Win,Com} {
+    let _=Com.sql_run(db.close,db.db)
+    let _=Win.shut(db.file)
+    let _=Win.dll_free(db.module)
+}
+priv fn history_statement(db:WatchDb,sql:str,params:[str]) -> u64 needs {Com} {
+    let out:[u64;1]=[0]
+    if Com.sql_prepare(db.prepare,db.db,sql,sql.len().to_i32(),mut out,0)!=0 {return 0}
+    for i in 0..params.len() {
+        // SQLITE_TRANSIENT copies the UTF-8 bytes before returning.
+        if Com.sql_bind(db.bind,out[0],(i+1).to_i32(),params[i],params[i].len().to_i32(),-1)!=0 {
+            let _=Com.sql_run(db.finalize,out[0])
+            return 0
+        }
+    }
+    out[0]
+}
+priv fn history_exec(db:WatchDb,sql:str,params:[str]) -> bool needs {Com} {
+    let stmt=history_statement(db,sql,params)
+    if stmt==0 {return false}
+    defer {let _=Com.sql_run(db.finalize,stmt)}
+    Com.sql_run(db.step,stmt)==SQL_DONE
+}
+priv fn history_field(db:WatchDb,stmt:u64,k:i32) -> str needs {Win,Com} {
+    let data=Com.sql_column(db.text,stmt,k)
+    let length=Com.sql_size(db.bytes,stmt,k)
+    if data==0 || length<=0 || length>262144 {return ""}
+    let bytes=Vec.filled<u8>(length.to_u64(),0)
+    Win.copy_out(mut bytes,data,length.to_u64())
+    std.bytes.to_str(bytes) ?? ""
+}
+priv fn history_version(db:WatchDb) -> bool needs {Win,Com} {
+    let stmt=history_statement(db,"PRAGMA user_version",[])
+    if stmt==0 {return false}
+    defer {let _=Com.sql_run(db.finalize,stmt)}
+    Com.sql_run(db.step,stmt)==SQL_ROW && history_field(db,stmt,0)=="1"
+}
+
+priv fn open_history(path:str,create:bool) -> Option<WatchDb> needs {Win,Com} {
+    if !normal_dir(parent_dir(path),false) {return .None}
+    // Keep the profile file pinned against replacement for SQLite's lifetime.
+    let file=Win.create_file(wide(path),0xc0000000,3,0,if create {4u32} else {3u32},0x00200000,0)
+    if file==BAD_HANDLE {return .None}
+    let fresh=create && Win.last_error()!=183
+    let module=Win.load_dll(wide("winsqlite3.dll"),0,0x800)
+    if module==0 {let _=Win.shut(file);return .None}
+    let db=WatchDb {module,file,db:0,
+        close:Win.proc_address(module,"sqlite3_close\0"),
+        prepare:Win.proc_address(module,"sqlite3_prepare_v2\0"),
+        bind:Win.proc_address(module,"sqlite3_bind_text\0"),
+        step:Win.proc_address(module,"sqlite3_step\0"),
+        finalize:Win.proc_address(module,"sqlite3_finalize\0"),
+        text:Win.proc_address(module,"sqlite3_column_text\0"),
+        bytes:Win.proc_address(module,"sqlite3_column_bytes\0"),
+        changes:Win.proc_address(module,"sqlite3_changes\0")}
+    let ok=false
+    defer {
+        if !ok {
+            if db.db!=0 {let _=Com.sql_run(db.close,db.db)}
+            let _=Win.dll_free(module)
+            let _=Win.shut(file)
+        }
+    }
+    let open=Win.proc_address(module,"sqlite3_open_v2\0")
+    if open==0 || db.close==0 || db.prepare==0 || db.bind==0 || db.step==0 ||
+        db.finalize==0 || db.text==0 || db.bytes==0 || db.changes==0 {return .None}
+    let info:[u32;13]=[0;13]
+    if Win.file_info(file,mut info)==0 || (info[0]&(DIRECTORY|REPARSE))!=0 || info[10]!=1 {return .None}
+    let out:[u64;1]=[0]
+    let rc=Com.sql_open(open,"$path\0",mut out,2,0)
+    db.db=out[0]
+    if rc!=0 {return .None}
+    if fresh {
+        if !history_exec(db,"BEGIN IMMEDIATE",[]) ||
+            !history_exec(db,"CREATE TABLE history(id TEXT PRIMARY KEY NOT NULL, watched INTEGER NOT NULL, item TEXT NOT NULL)",[]) ||
+            !history_exec(db,"CREATE INDEX by_watch ON history(watched)",[]) ||
+            !history_exec(db,"PRAGMA user_version=1",[]) || !history_exec(db,"COMMIT",[]) {return .None}
+    } else if !history_version(db) {return .None}
+    ok=true
+    .Some(db.clone())
+}
+priv fn read_history(path:str) -> Option<Vec<Saved>> needs {Win,Com} {
+    if Win.attrs_file(wide(path))==BAD_ATTR && Win.last_error()==2 {return .Some([])}
+    let db=open_history(path,false)?
+    defer {close_history(db)}
+    let stmt=history_statement(db,"SELECT id, watched, item FROM history ORDER BY watched, rowid",[])
+    if stmt==0 {return .None}
+    defer {let _=Com.sql_run(db.finalize,stmt)}
+    let records:Vec<Saved>=[]
+    loop {
+        let code=Com.sql_run(db.step,stmt)
+        if code==SQL_DONE {return .Some(move records)}
+        if code!=SQL_ROW {return .None}
+        let item=std.json.decode<Saved>(history_field(db,stmt,2)) ?? return .None
+        if !saved_valid(item,true) || history_key(item.locator)!=history_field(db,stmt,0) ||
+            "${item.watched}"!=history_field(db,stmt,1) {return .None}
+        records.push(move item)
+    }
+}
+
+@derive(std.Json)
+priv enum HistoryEdit { Forget(str), Purge(u64), Restore(Saved) }
+priv fn store_record(db:WatchDb,row:Saved,expected:str) -> bool needs {Com} {
+    if !saved_valid(row,true) {return false}
+    let params:Vec<str>=[history_key(row.locator),"${row.watched}",std.json.encode(row)]
+    if expected=="" {return history_exec(db,"INSERT INTO history(id,watched,item) VALUES(?,?,?)",params)}
+    // Neither a late checkpoint nor a stale replay may recreate deleted
+    // history or replace a newer completion from another player process.
+    params.push(expected.clone())
+    history_exec(db,"UPDATE history SET watched=?2, item=?3 WHERE id=?1 AND item=?4",params) &&
+        Com.sql_run(db.changes,db.db)==1
+}
+priv fn write_history(path:str,edits:[HistoryEdit],updates:[WatchUpdate],guard:CommitGuard) -> bool needs {Win,Com} {
+    let .Some(db)=open_history(path,true) else {return false}
+    defer {close_history(db)}
+    // Closing the connection rolls back on any error or cancellation.
+    if !history_exec(db,"BEGIN IMMEDIATE",[]) {return false}
+    for edit in edits {
+        let ok=match edit {
+            .Forget(id) => history_exec(db,"DELETE FROM history WHERE id=?",[id.clone()])
+            .Purge(since) => history_exec(db,"DELETE FROM history WHERE watched>=?",["$since"])
+            .Restore(row) => store_record(db,row,"")
+        }
+        if !ok {return false}
+    }
+    for u in updates {
+        if (!u.start && u.expected=="") || !store_record(db,u.row,u.expected) {return false}
+    }
+    if guard.permission is .Some(expected) {
+        before_history_commit(updates)
+        if cancelled(guard.stop) || !current_document(expected) {return false}
+    }
+    history_exec(db,"COMMIT",[])
+}

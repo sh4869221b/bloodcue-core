@@ -62,7 +62,7 @@ function Invoke-ContractTrial {
         $lines = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^(?:contract|probe)=[A-Za-z0-9_-]+$' })
         foreach ($line in $lines) { Write-Host "$Name $line" }
         foreach ($line in $trace -split '\r?\n') {
-            if ($line -cmatch '^(?:cost=(?:frame|save|write|document|storage|stored|account|reader|decoder)|event=main_drag) (?:[a-z_]+=(?:\d+|true|false) ?)+$') {
+            if ($line -cmatch '^(?:cost=(?:frame|save|write|document|storage|stored|history|account|reader|decoder)|event=main_drag) (?:[a-z_]+=(?:\d+|true|false) ?)+$') {
                 Write-Host "$Name $line"
             }
         }
@@ -116,7 +116,7 @@ $contract = @(
     'contract=dialog-switch-and-stop-no-resume',
     'contract=audio-rollback','contract=follow-manual-current-resume-seek',
     'contract=read-long-body-return-no-seek','contract=scoped-ng-context-list-density-overlay',
-    'contract=pin-lookup-undo-history-privacy','contract=clipped-preferences-and-volume-edit','contract=passed'
+    'contract=pin-lookup-undo-history-privacy','contract=clipped-preferences-and-volume-edit','contract=watch-state-display-setting','contract=passed'
 )
 function Test-Product([string]$label, [string]$sha) {
     $binary = "BloodCue${label}Probe.exe"
@@ -158,6 +158,9 @@ function Test-Product([string]$label, [string]$sha) {
     foreach ($delay in 700,1400,3000) {
         Write-Host "$label timing case=read-empty delay=$delay"
         Invoke-ContractTrial $exe $label 'stall' "Empty-$delay" @('contract=stall-passed') 'read-empty' $delay
+    }
+    foreach ($step in 'history-seed','history-reopen','history-purged') {
+        Invoke-ContractTrial $exe $label $step 'History' @("probe=profile-$step-ok")
     }
     foreach ($step in 'panels-save','panels-reopen','panels-clear') {
         $required = @("probe=profile-$step-ok")

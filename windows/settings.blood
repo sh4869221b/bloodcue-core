@@ -41,6 +41,7 @@ priv struct PanelPrefs {
     columns: u64 = 28
     weights: Vec<u64> = [60,60,60,100,50]
     thumbs: bool = false
+    watch_text: bool = false
     videos_only: bool = false
     size: u64 = 0
     selected: str = ""
@@ -152,6 +153,16 @@ test "preset edits preserve valid sorted settings across a v1 JSON restart" (see
 
 test "crowded comments are visible by default" {
     assert !Settings {}.avoid_overlap
+}
+
+test "watch text defaults to icons only and survives a panel restart" {
+    let d=Document {raw:r#"{"version":1,"width":515,"thumbs":true}"#,writable:true}
+    let p=load_panel(mut d)
+    assert d.writable && p.width==515 && p.thumbs && !p.watch_text
+    p.watch_text=true
+    d.raw=std.json.encode(p)
+    let restored=load_panel(mut d)
+    assert d.writable && restored.watch_text && restored.thumbs && restored.width==515
 }
 
 test "v1 preferences keep their other settings and the old defaults until changed" {

@@ -3,3 +3,5 @@ namespace player
 priv fn flush_document(h:u64,_path:str,_mode:WriteMode) -> bool needs {Win} {
     Win.flush(h)!=0
 }
+
+priv fn before_history_commit(_updates:[WatchUpdate]) {}

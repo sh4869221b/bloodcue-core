@@ -22,7 +22,6 @@ priv struct LibraryData {
     recent:Vec<Saved>=[]
 }
 priv const MAX_PINS:u64=500
-priv const MAX_RECENT:u64=100
 priv const DAY_MS:u64=86400000
 priv const LIBRARY_LIMIT:u64=8388608
 priv const LIBRARY_ERROR:str="保存内容が壊れているか変更されています。上書きせずに停止しました"
@@ -30,6 +29,12 @@ priv struct UndoEntry {item:Saved, index:u64, history:bool}
 priv struct WatchLibrary {
     store:Document=Document {}
     data:LibraryData=LibraryData {}
+    // The JSON document contains pins and, until migration, legacy history.
+    // Keep the indexed playback data separate from every profile snapshot.
+    history_path:str=""
+    records:Vec<Saved>=[]
+    index:Map<str,u64>=Map.new()
+    edits:Vec<HistoryEdit>=[]
     undo:Option<UndoEntry>=.None
     revision:u64=1
     previous:u64=0
@@ -46,6 +51,16 @@ priv fn locator_key(loc:Locator) -> str {
         .File {path,..} => "path:$path"
         .Service(r) => "route:${browse.link(r)}"
     }
+}
+priv fn history_key(loc:Locator) -> str {
+    match loc {
+        .File {path,id,..} => "${id.volume}:${id.index}:${id.created}:$path"
+        .Service(r) => r.key.clone()
+    }
+}
+priv fn reindex_history(mut shelf:WatchLibrary) {
+    shelf.index=Map.new()
+    for i in 0..shelf.records.len() {shelf.index.insert(history_key(shelf.records[i].locator),i)}
 }
 priv fn same_locator(a:Locator,b:Locator) -> bool {
     match a {
@@ -70,12 +85,12 @@ priv fn saved_valid(e:Saved,history:bool) -> bool {
 priv fn items_valid(entries:[Saved],history:bool) -> bool {
     let keys:Set<str>=Set.new()
     for item in entries {
-        if !saved_valid(item,history) || !keys.insert(locator_key(item.locator)) {return false}
+        if !saved_valid(item,history) || !keys.insert(if history {history_key(item.locator)} else {locator_key(item.locator)}) {return false}
     }
     true
 }
 priv fn data_valid(d:LibraryData) -> bool {
-    d.version==1 && d.pins.len()<=MAX_PINS && d.recent.len()<=MAX_RECENT &&
+    d.version==1 && d.pins.len()<=MAX_PINS &&
         items_valid(d.pins,false) && items_valid(d.recent,true)
 }
 priv fn shelf_data(mut doc:Document) -> LibraryData {
@@ -85,10 +100,39 @@ priv fn shelf_data(mut doc:Document) -> LibraryData {
     doc.writable=false
     LibraryData {}
 }
-priv fn load_shelf(mut app:App) needs {Win} {
+priv fn restore_history(mut shelf:WatchLibrary) -> bool needs {Win,Com} {
+    let .Some(rows)=read_history(shelf.history_path) else {return false}
+    shelf.records=move rows
+    reindex_history(mut shelf)
+    if shelf.index.len()!=shelf.records.len() {return false}
+    let legacy=std.mem.replace(mut shelf.data.recent,[])
+    if legacy.len()==0 {return true}
+    if shelf.records.len()==0 {
+        // The legacy list is newest first. Commit the entire import before
+        // removing anything from the original, revision-checked document.
+        let edits:Vec<HistoryEdit>=[]
+        for i in 0..legacy.len() {edits.push(.Restore(legacy[legacy.len()-1-i].clone()))}
+        if !write_history(shelf.history_path,edits,[],CommitGuard {}) {return false}
+        legacy.sort_by_key {row=>row.watched}
+        shelf.records=move legacy
+        reindex_history(mut shelf)
+    } else {
+        // A crash between the two commits can leave the original intact.
+        // Only finish the migration if it describes the very same records.
+        if shelf.records.len()!=legacy.len() {return false}
+        for item in legacy {
+            let .Some(i)=shelf.index.get_cloned_str(history_key(item.locator)) else {return false}
+            if std.json.encode(item)!=std.json.encode(shelf.records[i]) {return false}
+        }
+    }
+    save_doc(mut shelf.store,std.json.encode(shelf.data))
+}
+priv fn load_shelf(mut app:App) needs {Win,Com} {
     app.shelf.store=open_doc(join_path(app.m.profile,"saved-items.json"),LIBRARY_LIMIT)
     app.shelf.data=shelf_data(mut app.shelf.store)
-    if !app.shelf.store.writable {
+    app.shelf.history_path=join_path(app.m.profile,HISTORY_DB)
+    if !app.shelf.store.writable || !restore_history(mut app.shelf) {
+        app.shelf.store.writable=false
         app.shelf.warning=LIBRARY_ERROR
         tell(mut app.m,LIBRARY_ERROR,true)
     }
@@ -109,9 +153,8 @@ priv fn saved_index(items:[Saved],target:Locator) -> Option<u64> {
     for i in 0..items.len() {if locator_key(items[i].locator)==key {return .Some(i)}}
     .None
 }
-priv fn add_front(mut items:Vec<Saved>,move row:Saved,max:u64) {
+priv fn add_front(mut items:Vec<Saved>,move row:Saved) {
     if saved_index(items,row.locator) is .Some(i) {let _=items.try_remove(i)}
-    if items.len()>=max {let _=items.try_remove(items.len()-1)}
     items.push(move row)
     let pos=items.len()-1
     while pos>0 {items.swap(pos,pos-1);pos-=1}
@@ -125,50 +168,56 @@ priv fn pin_item(mut app:App,row:Saved) -> str needs {Win} {
     let data=app.shelf.data.clone()
     let found=saved_index(data.pins,row.locator) is .Some(_)
     if !found && data.pins.len()>=MAX_PINS {return "登録は 500 件までです"}
-    add_front(mut data.pins,row.clone(),MAX_PINS)
+    add_front(mut data.pins,row.clone())
     if !publish_shelf(mut app.shelf,move data) {return LIBRARY_ERROR}
     app.shelf.undo=.None
     ""
 }
 priv fn remove_item(mut shelf:WatchLibrary,index:u64,history:bool) -> bool needs {Win} {
-    let next=shelf.data.clone()
-    let removed=if history {next.recent.try_remove(index)} else {next.pins.try_remove(index)}
+    if !shelf.store.writable {return false}
+    let removed=if history {shelf.records.try_remove(index)} else {shelf.data.pins.try_remove(index)}
     let .Some(item)=removed else {return false}
-    if !publish_shelf(mut shelf,move next) {return false}
     if history {
+        shelf.edits.push(.Forget(history_key(item.locator)))
+        reindex_history(mut shelf)
         forget_watch_update(mut shelf,item.locator)
         if shelf.active is .Some(row) && same_locator(row.locator,item.locator) {
             shelf.active=.None
             shelf.previous=0
         }
-    }
+    } else {shelf.dirty=true}
+    shelf.revision+=1
     shelf.undo=.Some(UndoEntry {item:move item,index,history})
     true
 }
 priv fn undo_item(mut shelf:WatchLibrary) -> bool needs {Win} {
     let .Some(command)=shelf.undo else {return false}
-    let next=shelf.data.clone()
+    if !shelf.store.writable {return false}
     if command.history {
-        if next.recent.len()>=MAX_RECENT || saved_index(next.recent,command.item.locator) is .Some(_) {return false}
-        next.recent.push(command.item.clone())
-        let i=next.recent.len()-1
-        while i>command.index {next.recent.swap(i,i-1);i-=1}
+        if shelf.index.contains(history_key(command.item.locator)) {return false}
+        shelf.edits.push(.Restore(command.item.clone()))
+        shelf.records.push(command.item.clone())
+        let i=shelf.records.len()-1
+        while i>command.index {shelf.records.swap(i,i-1);i-=1}
+        reindex_history(mut shelf)
     } else {
-        if next.pins.len()>=MAX_PINS || saved_index(next.pins,command.item.locator) is .Some(_) {return false}
-        next.pins.push(command.item.clone())
-        let i=next.pins.len()-1
-        while i>command.index {next.pins.swap(i,i-1);i-=1}
+        if shelf.data.pins.len()>=MAX_PINS || saved_index(shelf.data.pins,command.item.locator) is .Some(_) {return false}
+        shelf.data.pins.push(command.item.clone())
+        let i=shelf.data.pins.len()-1
+        while i>command.index {shelf.data.pins.swap(i,i-1);i-=1}
+        shelf.dirty=true
     }
-    if !publish_shelf(mut shelf,move next) {return false}
+    shelf.revision+=1
     shelf.undo=.None
     true
 }
 priv fn purge_recent(mut shelf:WatchLibrary,days:u64,now:u64) -> bool needs {Win} {
-    if !(days==0 || days==1 || days==7 || days==30) {return false}
+    if !shelf.store.writable || !(days==0 || days==1 || days==7 || days==30) {return false}
     let earliest=if days==0 || now<days*DAY_MS {0u64} else {now-days*DAY_MS}
-    let next=shelf.data.clone()
-    next.recent.retain {item=>item.watched<earliest}
-    if !publish_shelf(mut shelf,move next) {return false}
+    shelf.edits.push(.Purge(earliest))
+    shelf.records.retain {item=>item.watched<earliest}
+    reindex_history(mut shelf)
+    shelf.revision+=1
     shelf.undo=.None
     shelf.previous=0
     stop_tracking_history(mut shelf)
@@ -187,22 +236,15 @@ priv fn search_entries(items:[Saved],text:str) -> Vec<u64> {
     move result
 }
 
-test "bookmarks preserve query sort, bound history and never retain opaque URLs" {
+test "bookmarks preserve query sort and never retain opaque URLs" {
     let pins:Vec<Saved>=[]
     let r=browse.Route {section:.Search,key:"空 青",order:.Views}
     let saved=make_pin(.Service(move r),"A sample")
     assert saved_valid(saved,false)==!ACCEPT_FILES
     assert !saved_valid(saved,true)
-    add_front(mut pins,saved.clone(),MAX_PINS)
-    add_front(mut pins,saved.clone(),MAX_PINS)
+    add_front(mut pins,saved.clone())
+    add_front(mut pins,saved.clone())
     assert pins.len()==1 && search_entries(pins,"a　SAMPLE").len()==1
-    let recent:Vec<Saved>=[]
-    for i in 1..103u64 {
-        let watched=Saved {locator:.Service(browse.Route {section:.Watch,key:"sm$i"}),title:"$i",watched:i}
-        add_front(mut recent,move watched,MAX_RECENT)
-    }
-    assert recent.len()==100 && recent[0].title=="102" && recent[99].title=="3"
-    assert items_valid(recent,true)
     assert !locator_valid(.Service(browse.Route {section:.Watch,key:"https://example.invalid"}),false)
     assert !locator_valid(.File {path:r"\\server\outside.mp4",id:Identity {index:1},folder:false},true)
 }

@@ -144,6 +144,10 @@ priv fn contract_comments(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsa
 priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
     if !q.demo || !q.explicit || basename(q.media)!="sync.mp4" {return 31u8}
     if !probe_pcm_storage() {return 45u8}
+    if env("BLOODCUE_STALL_CASE")=="history" {
+        let shelf=WatchLibrary {history_path:join_path(q.profile,HISTORY_DB)}
+        if !add_history_sample(mut shelf,1,1101) {return 50u8}
+    }
     let defaults=Settings {offline:true}
     if !atomic_write(join_path(q.profile,"settings.json"),std.json.encode(defaults),.Create) {return 32u8}
     let app=App {}
@@ -175,6 +179,8 @@ priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Un
     if !contract_dialog_pause(mut app) {return 47u8}
     if !contract_dialog_switch(mut app,q) {return 48u8}
     if !contract_transport(mut app) {return 35u8}
+    if !preview_playback(mut app) {log("probe=preview-playback-failed");return 52u8}
+    if !contract_watch_display(mut app) {return 51u8}
     if !contract_windows(mut app) {return 40u8}
     if !contract_audio_failure(mut app) {return 36u8}
     if !contract_list(mut app) {return 37u8}
@@ -191,29 +197,33 @@ priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Un
 }
 
 priv fn contract_shelf(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
-    if app.shelf.data.recent.len()!=0 || app.m.preferences.history {return false}
+    if app.shelf.records.len()!=0 || app.m.preferences.history {return false}
     if !child_shortcut(mut app,72,SAVED_WINDOW) {return false}
     if !child_click(mut app,SAVED_WINDOW,TAB_ID+2) || !child_click(mut app,SAVED_WINDOW,SAVED_RECORD) ||
-        !app.m.preferences.history || app.shelf.data.recent.len()!=0 {return false}
+        !app.m.preferences.history || app.shelf.records.len()!=0 {return false}
     let route=browse.Route {section:.Watch,key:browse.DEMO_ID}
     let e=make_pin(.Service(route.clone()),"合成のお気に入り")
     if pin_item(mut app,e)!="" {return false}
     record_view(mut app,e,false)
-    if !advance_test(mut app,70) || app.shelf.data.pins.len()!=1 || app.shelf.data.recent.len()!=1 {return false}
+    if !settle_profile(mut app) || app.shelf.data.pins.len()!=1 || app.shelf.records.len()!=1 {return false}
     if !child_click(mut app,SAVED_WINDOW,TAB_ID) || !child_type(mut app,SAVED_WINDOW,"合成",true) {return false}
     let i=child_index(app,SAVED_WINDOW)
     if i>=app.windows.len() || app.windows[i].count!=1 {return false}
-    if !child_click(mut app,SAVED_WINDOW,SAVED_DROP) || app.shelf.data.pins.len()!=0 || app.shelf.data.recent.len()!=1 ||
+    if !watch_hint(app.windows[i].s,LIST_ID,.InProgress) ||
+        !child_click(mut app,SAVED_WINDOW,TAB_ID+1) || !watch_hint(app.windows[i].s,LIST_ID,.InProgress) ||
+        !child_click(mut app,SAVED_WINDOW,TAB_ID) {return false}
+    if !child_click(mut app,SAVED_WINDOW,SAVED_DROP) || app.shelf.data.pins.len()!=0 || app.shelf.records.len()!=1 ||
         !child_click(mut app,SAVED_WINDOW,SAVED_UNDO) || app.shelf.data.pins.len()!=1 {return false}
     if !child_click(mut app,SAVED_WINDOW,TAB_ID+2) || !child_click(mut app,SAVED_WINDOW,SAVED_PURGE) ||
-        !child_click(mut app,SAVED_WINDOW,CANCEL) || app.shelf.data.recent.len()!=1 {return false}
+        !child_click(mut app,SAVED_WINDOW,CANCEL) || app.shelf.records.len()!=1 {return false}
     if !child_click(mut app,SAVED_WINDOW,SAVED_DAYS+3) || !child_click(mut app,SAVED_WINDOW,SAVED_PURGE) ||
         !child_click(mut app,SAVED_WINDOW,ACCEPT) || !child_click(mut app,SAVED_WINDOW,SAVED_RECORD) ||
         app.m.preferences.history || !close_child(mut app,SAVED_WINDOW) {return false}
     record_view(mut app,e,false)
     let doc=open_doc(app.shelf.store.path,LIBRARY_LIMIT)
     let disk=shelf_data(mut doc)
-    if !doc.writable || disk.pins.len()!=1 || disk.recent.len()!=0 || app.shelf.data.recent.len()!=0 {return false}
+    let recent=read_history(app.shelf.history_path) ?? return false
+    if !doc.writable || disk.pins.len()!=1 || disk.recent.len()!=0 || recent.len()!=0 || app.shelf.records.len()!=0 {return false}
     log("contract=pin-lookup-undo-history-privacy")
     true
 }

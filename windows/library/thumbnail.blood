@@ -4,13 +4,45 @@ priv const THUMB_LIMIT:u64=1048576
 priv const THUMB_META_LIMIT:u64=131072
 priv const THUMB_CDN:str="nicovideo.cdn.nimg.jp"
 priv const IMAGE_SLOTS:u64=3
+priv const PLAYER_CDN:str="img.cdn.nimg.jp"
+priv const IMAGE_HEADER:u64=4
 priv const CLSID_WIC:Guid=Guid {a:0x46159370cacaf262,b:0x0a4cda39559f3ba1}
 priv const IID_WIC:Guid=Guid {a:0x4314c395ec5ec8a9,b:0x70ff35a9d754779c}
 priv const WIC_PBGRA:Guid=Guid {a:0x4bfe4e036fddc324,b:0x10c98d76773d85b1}
+@derive(Copy,Eq,std.Json)
+priv enum ImageSize { Normal, Middle, Large, Player }
+
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
-priv struct ImageQuery {id:str,profile:str,offline:bool}
-priv struct ImageJob {id:str,job:Job}
+priv struct ImageQuery {id:str,profile:str,size:ImageSize,network:bool}
+priv struct ImageJob {id:str,size:ImageSize,network:bool,job:Job}
+priv struct ImageLink {size:ImageSize,host:str,path:str}
+
+priv fn list_image_width(size:u64,scale:f32) -> ImageSize {
+    let width=(44.0+22.0*size.to_f32())*scale
+    if width<=130.0 { .Normal }
+    else if width<=320.0 { .Middle }
+    else { .Large }
+}
+priv fn image_bound(size:ImageSize) -> u32 {
+    match size {.Normal=>130,.Middle=>320,.Large=>360,.Player=>960}
+}
+priv fn image_order(size:ImageSize) -> Vec<ImageSize> {
+    match size {
+        .Normal=>[.Normal,.Middle,.Large]
+        .Middle=>[.Middle,.Large,.Normal]
+        .Large=>[.Large,.Middle,.Normal]
+        .Player=>[.Player,.Large,.Middle,.Normal]
+    }
+}
+priv fn image_filename(id:str,size:ImageSize) -> str {
+    // The original cache key remains the normal thumbnail.
+    let suffix=match size {.Normal=>"",.Middle=>".middle",.Large=>".large",.Player=>".player"}
+    "$id$suffix.img"
+}
+priv fn adequate(found:ImageSize,wanted:ImageSize) -> bool {
+    image_bound(found)>=image_bound(wanted)
+}
 /// Read only the two scalar fields we need. The returned view borrows
 /// the XML, never the tag or the local delimiter strings.
 priv fn field_text(xml: str, tag: str) -> Option<view str> from { xml } {
@@ -65,6 +97,53 @@ priv fn metadata_path(xml: str, id: str) -> Option<str> {
         thumb[7..thumb.len()].contains("<thumb>") || field_text(thumb, "video_id")? != id { return .None }
     cdn_path(field_text(thumb, "thumbnail_url")?, id)
 }
+/// Only explicitly advertised image URLs are used. Pin each host and
+/// directory and restrict the player CDN to its observed transformation.
+priv fn player_path(url:str,id:str) -> Option<str> {
+    if !bloodcue.valid_id(id) || url.len()>512 {return .None}
+    let dir="/s/nicovideo/thumbnails/${id[2..id.len()]}/"
+    let prefix="https://$PLAYER_CDN$dir"
+    if !url.starts_with(prefix) {return .None}
+    let rest=url[prefix.len()..url.len()]
+    let marker="/a960x540l.webp?key="
+    let pos=rest.find(marker) ?? return .None
+    let key=rest[0..pos]
+    if !revision_key(key) || !key.ends_with(".original") ||
+        !key.starts_with("${id[2..id.len()]}.") {return .None}
+    let token=rest[pos+marker.len()..rest.len()]
+    if token.len()!=64 {return .None}
+    for i in 0..token.len() {
+        let c=token.byte(i)
+        if !bloodcue.digit(c) && !(c>='a' && c<='f') {return .None}
+    }
+    .Some("$dir$rest")
+}
+priv fn watch_images(bytes:[u8],id:str,size:ImageSize) -> Vec<ImageLink> fails {std.json.Bad} {
+    let stream=std.json.Cursor.new(bytes)
+    let root=stream.next_doc()? ?? return []
+    let meta=root.field("meta")?
+    let data=root.field("data")?
+    let video=data.field("video")?
+    let thumb=video.field("thumbnail")?
+    if !bloodcue.unique_fields(root)? || !bloodcue.unique_fields(meta)? ||
+        !bloodcue.unique_fields(data)? || !bloodcue.unique_fields(video)? ||
+        thumb.kind()? is .Null || !bloodcue.unique_fields(thumb)? ||
+        meta.field("status")?.as_u64()?!=200 || video.field("id")?.as_str()?!=id {return []}
+    let result:Vec<ImageLink>=[]
+    for kind in image_order(size) {
+        let name=match kind {.Normal=>"url",.Middle=>"middleUrl",.Large=>"largeUrl",.Player=>"player"}
+        let field=thumb.opt_field(name)? ?? continue
+        if field.kind()? is .Null {continue}
+        let url=field.as_str() ?? continue
+        let host=if kind is .Player {PLAYER_CDN} else {THUMB_CDN}
+        let path=if kind is .Player {player_path(url,id)} else {cdn_path(url,id)}
+        if path is .Some(key) && !(std.slice.any(result) { link => link.host==host && link.path==key }) {
+            result.push(ImageLink {size:kind,host:host.clone(),path:move key})
+        }
+    }
+    move result
+}
+
 priv fn thumbnail_header(data:[u8]) -> bool {
     if data.len()<12 || data.len()>THUMB_LIMIT {return false}
     if data[0]==255 && data[1]==216 && data[2]==255 {return true}
@@ -72,13 +151,13 @@ priv fn thumbnail_header(data:[u8]) -> bool {
     data[0]==82 && data[1]==73 && data[2]==70 && data[3]==70 && data[8]==87 && data[9]==69 && data[10]==66 && data[11]==80
 }
 priv fn allowed_size(w:u64,h:u64) -> bool {w>0 && h>0 && w<=2048 && h<=2048 && w*h<=2097152}
-priv fn scaled_side(value:u32,largest:u32) -> u32 {
-    if largest<=640 {value} else {std.num.max(1u32,(value*640+largest/2)/largest)}
+priv fn scaled_side(value:u32,largest:u32,limit:u32) -> u32 {
+    if largest<=limit {value} else {std.num.max(1u32,(value*limit+largest/2)/largest)}
 }
 
 /// WIC remains entirely on the worker MTA. Copy the bounded first frame,
 /// never move a stream or a decoder into the UI apartment.
-priv fn decode_image(data:[u8]) -> Vec<u8> needs {Win,Com,std.Unsafe} {
+priv fn decode_image_at(data:[u8],limit:u32) -> Vec<u8> needs {Win,Com,std.Unsafe} {
     if !thumbnail_header(data) {return []}
     let stream=Win.mem_stream(data,data.len().to_u32())
     if stream==0 {return []}
@@ -97,11 +176,11 @@ priv fn decode_image(data:[u8]) -> Vec<u8> needs {Win,Com,std.Unsafe} {
     let height:[u32;1]=[0]
     if Com.wic_size(slot(frame,3),frame,mut width,mut height)<0 || !allowed_size(width[0].to_u64(),height[0].to_u64()) {return []}
     let max_side=std.num.max(width[0],height[0])
-    let w=scaled_side(width[0],max_side)
-    let h=scaled_side(height[0],max_side)
+    let w=scaled_side(width[0],max_side,limit)
+    let h=scaled_side(height[0],max_side,limit)
     let resized=0u64
     defer {release(resized)}
-    if max_side>640 {
+    if max_side>limit {
         if Com.out(slot(factory,11),factory,mut out)<0 || out[0]==0 {return []}
         resized=out[0]
         if Com.wic_resize(slot(resized,8),resized,frame,w,h,2)<0 {return []}
@@ -113,59 +192,111 @@ priv fn decode_image(data:[u8]) -> Vec<u8> needs {Win,Com,std.Unsafe} {
     if Com.wic_convert(slot(converter,8),converter,source,WIC_PBGRA,0,0,0.0,0)<0 {return []}
     let n=w*h*4
     // WIC can fill the pixel portion of the worker reply directly.
-    let end = 4 + n.to_u64()
+    let end = IMAGE_HEADER + n.to_u64()
     let result = Vec.filled<u8>(end,0)
     std.bytes.store_u16_le_slice(mut result,0,w.to_u16())
     std.bytes.store_u16_le_slice(mut result,2,h.to_u16())
-    if Com.wic_pixels(slot(converter,7),converter,0,4*w,n,mut result[4..end])<0 {return []}
+    if Com.wic_pixels(slot(converter,7),converter,0,4*w,n,mut result[IMAGE_HEADER..end])<0 {return []}
     move result
 }
 
+priv fn decode_image(data:[u8]) -> Vec<u8> needs {Win,Com,std.Unsafe} {
+    decode_image_at(data,640)
+}
 priv fn thumbnail_size(data: [u8]) -> Option<(u64, u64)> {
-    if data.len() < 8 { return .None }
+    if data.len() < IMAGE_HEADER+4 { return .None }
     let w = std.bytes.load_u16_le(data, 0).to_u64()
     let h = std.bytes.load_u16_le(data, 2).to_u64()
-    if !allowed_size(w, h) || w > 640 || h > 640 || data.len() != 4 + 4*w*h { return .None }
+    if !allowed_size(w, h) || w > 960 || h > 960 || data.len() != IMAGE_HEADER + 4*w*h { return .None }
     .Some((w, h))
 }
-priv fn get_preview(q:ImageQuery,stop:u64,gate:u64) -> Vec<u8> needs {Win,Com,std.Unsafe} {
-    if !bloodcue.valid_id(q.id) || cancelled(stop) {return []}
-    let start=Win.ticks()
-    let dir=join_path(q.profile,"thumbnails")
-    let path=join_path(dir,"${q.id}.img")
-    let exists=normal_dir(dir,false)
-    let saved: Result<Vec<u8>, ReadFailure> = if exists {
-        try read_bytes(path, THUMB_LIMIT, .Profile)
-    } else { .Err(.Missing) }
-    let update: Option<WriteMode> = match move saved {
-        .Ok(bytes) => {
-            let result = decode_image(bytes)
-            if result.len() > 0 { return result }
-            .Some(.Replace)
+priv fn cached_image(dir:str,id:str,source:ImageSize,target:ImageSize) -> Vec<u8> needs {Win,Com,std.Unsafe} {
+    let path=join_path(dir,image_filename(id,source))
+    let saved=try read_bytes(path,THUMB_LIMIT,.Profile)
+    if saved is .Ok(bytes) {return decode_image_at(bytes,image_bound(target))}
+    []
+}
+priv fn cache_preview(q:ImageQuery,dir:str,stop:u64) -> Vec<u8> needs {Win,Com,std.Unsafe} {
+    if !normal_dir(dir,false) {return []}
+    let candidates=image_order(q.size)
+    // A previously acquired player image can serve as a local list
+    // fallback. It is never requested from the network by a list.
+    if !(q.size is .Player) {candidates.push(.Player)}
+    for kind in candidates {
+        if cancelled(stop) {return []}
+        let pixels=cached_image(dir,q.id,kind,q.size)
+        if pixels.len()>0 {
+            pixels.push(if adequate(kind,q.size) {1} else {0})
+            return move pixels
         }
-        .Err(.Missing) => .Some(.Create)
-        .Err(_) => .None
     }
-    if q.offline || cancelled(stop) {return []}
-    let session = open_http(.Thumbnail, stop, start) ?? return []
+    []
+}
+
+priv fn advertised_images(session:HttpSession,q:ImageQuery) -> Vec<ImageLink> needs {Win} fails {HttpFailure} {
+    if !(q.size is .Normal) {
+        let ms=wall_ms()
+        let query=HttpsRequest {host:"www.nicovideo.jp",path:"/api/watch/v3_guest/${q.id}?actionTrackId=AAAAAAAAAA_$ms",limit:THUMB_META_LIMIT}
+        let bytes=try {request_bytes(session,query)?} catch {
+            problem => match problem {
+                .Status(403) | .Status(404) | .Status(410) => []
+                _ => fail problem
+            }
+        }
+        let variants=watch_images(bytes,q.id,q.size) ?? []
+        if variants.len()>0 {return move variants}
+    }
+    let query=HttpsRequest {host:"ext.nicovideo.jp",path:"/api/getthumbinfo/${q.id}",limit:THUMB_META_LIMIT}
+    let meta=request_bytes(session,query)?
+    let key=metadata_path(std.bytes.to_str(meta) ?? return [],q.id) ?? return []
+    [ImageLink {size:.Normal,host:THUMB_CDN.clone(),path:move key}]
+}
+
+priv fn get_preview(q:ImageQuery,stop:u64,gate:u64) -> Vec<u8> needs {Win,Com,std.Unsafe} fails {HttpFailure} {
+    if !bloodcue.valid_id(q.id) || cancelled(stop) {return []}
+    let dir=join_path(q.profile,"thumbnails")
+    if !q.network {return cache_preview(q,dir,stop)}
+    let start=Win.ticks()
+    let session=open_http(.Thumbnail,stop,start)?
     defer close_http(move session)
-    let query = HttpsRequest {
-        host: "ext.nicovideo.jp"
-        path: "/api/getthumbinfo/${q.id}"
-        limit: THUMB_META_LIMIT
+    let links=advertised_images(session,q)?
+    for link in links {
+        if cancelled(stop) || Win.ticks()-start>=10000 {return []}
+        let path=join_path(dir,image_filename(q.id,link.size))
+        let saved:Result<Vec<u8>,ReadFailure>=if normal_dir(dir,false) {
+            try read_bytes(path,THUMB_LIMIT,.Profile)
+        } else { .Err(.Missing) }
+        let update:Option<WriteMode>=match move saved {
+            .Ok(bytes)=>{
+                let pixels=decode_image_at(bytes,image_bound(q.size))
+                if pixels.len()>0 {
+                    pixels.push(if adequate(link.size,q.size) {1} else {0})
+                    return move pixels
+                }
+                .Some(.Replace)
+            }
+            .Err(.Missing)=>.Some(.Create)
+            .Err(_)=>.None
+        }
+        let image=HttpsRequest {host:link.host.clone(),path:link.path.clone(),limit:THUMB_LIMIT,content:.Binary}
+        let body=try {request_bytes(session,image)?} catch {
+            problem => match problem {
+                // An advertised variant may be missing. Try at most
+                // the remaining advertised URLs. Back off on 429/5xx.
+                .Status(403) | .Status(404) | .Status(410) | .TooLarge | .Partial | .Truncated | .Empty => []
+                _ => fail problem
+            }
+        }
+        if cancelled(stop) || Win.ticks()-start>=10000 {return []}
+        let pixels=decode_image_at(body,image_bound(q.size))
+        if pixels.len()==0 {continue}
+        pixels.push(if adequate(link.size,q.size) {1} else {0})
+        if normal_dir(dir,true) && update is .Some(mode) {
+            write_guarded(path,body,mode,CommitGuard {stop,gate}) ?? return move pixels
+        }
+        return move pixels
     }
-    let meta = try { request_bytes(session, query)? } catch { error => { report_http(error); return [] } }
-    let .Some(key) = metadata_path(std.bytes.to_str(meta) ?? return [], q.id) else { return [] }
-    if cancelled(stop) || Win.ticks() - start >= 10000 { return [] }
-    let image = HttpsRequest { host: THUMB_CDN, path: move key, limit: THUMB_LIMIT, content: .Binary }
-    let body = try { request_bytes(session, image)? } catch { error => { report_http(error); return [] } }
-    if cancelled(stop) || Win.ticks() - start >= 10000 { return [] }
-    let pixels=decode_image(body)
-    if pixels.len() > 0 && !cancelled(stop) && normal_dir(dir, true) && update is .Some(mode) {
-        // A thumbnail cache miss must not hide a successfully decoded image.
-        write_guarded(path, body, mode, CommitGuard { stop, gate }) ?? return move pixels
-    }
-    move pixels
+    []
 }
 @c_fn("bn_thumbnail")
 pub fn image_worker(block:u64) -> u32 {
@@ -174,17 +305,23 @@ pub fn image_worker(block:u64) -> u32 {
         let stop=std.ffi.Ptr.from_raw<u64>(block).read()
         if cancelled(stop) || Win.co(0,0)<0 {return 1u32}
         defer {Win.unco()}
-        let pixels=get_preview(q,stop,block+COMMIT_LOCK)
+        let pixels=try {get_preview(q,stop,block+COMMIT_LOCK)?} catch {
+            error=>{
+                report_http(error)
+                if error is .Retry {delay,..} {std.bytes.of_str("r${delay}")}
+                else {[]}
+            }
+        }
         publish_result(block,pixels)
         0u32
     }}
 }
 priv fn as_bitmap(rt:u64,data:[u8]) -> Thumb needs {Com,std.Unsafe} {
-    let bad=Thumb {failed:true}
+    let bad=Thumb {}
     let .Some((w, h)) = thumbnail_size(data) else { return bad }
     let out:[u64;1]=[0]
     let props:[u32;4]=[87,1,0x42c00000,0x42c00000]
-    if Com.image_bytes(slot(rt,4),rt,pair(w.to_u32(),h.to_u32()),data[4..data.len()],(w*4).to_u32(),props,mut out)<0 {return bad}
+    if Com.image_bytes(slot(rt,4),rt,pair(w.to_u32(),h.to_u32()),data[IMAGE_HEADER..data.len()],(w*4).to_u32(),props,mut out)<0 {return bad}
     Thumb {bitmap:out[0],width:w,height:h}
 }
 test "thumbnail metadata can only supply this video's public CDN key" {
@@ -214,9 +351,45 @@ test "bitmap metadata bounded before copying or scaling pixels" {
     let pixels = [1u8, 0, 1, 0, 3, 4, 5, 255]
     assert thumbnail_size(pixels) is .Some((1, 1))
     assert thumbnail_size(pixels[0..7]) is .None
-    assert thumbnail_size([1u8, 0, 0, 1, 3, 4, 5, 255]) is .None
+    assert thumbnail_size([1u8, 0, 0, 0, 3, 4, 5, 255]) is .None
     assert thumbnail_size([1u8, 0, 1, 0, 3, 4, 5, 255, 0]) is .None
     assert !thumbnail_header([1,2,3]) && !thumbnail_header([71,73,70,56,57,97,0,0,0,0,0,0])
     assert allowed_size(2048,1024) && !allowed_size(2048,1025) && !allowed_size(2049,1) && !allowed_size(0,3)
-    assert scaled_side(1,2000)==1 && scaled_side(1280,1280)==640 && scaled_side(360,1280)==180
+    assert scaled_side(1,2000,130)==1 && scaled_side(1280,1280,960)==960 && scaled_side(360,1280,320)==90
+}
+
+test "list chooses the smallest available advertised image and never prefetches the player image" {
+    let prefix="https://nicovideo.cdn.nimg.jp/thumbnails/9/9.123"
+    let token="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let player="https://img.cdn.nimg.jp/s/nicovideo/thumbnails/9/9.123.original/a960x540l.webp?key=$token"
+    let raw="{\"meta\":{\"status\":200},\"data\":{\"video\":{\"id\":\"sm9\",\"thumbnail\":{\"url\":\"$prefix\",\"middleUrl\":\"${prefix}.M\",\"largeUrl\":\"${prefix}.L\",\"player\":\"$player\"}}}}"
+    assert list_image_width(0,1.0)==.Normal
+    assert list_image_width(2,1.5)==.Middle
+    assert list_image_width(2,4.0)==.Large
+    let middle=watch_images(std.bytes.of_str(raw),"sm9",.Middle)?
+    assert middle.len()==3 && middle[0].size==.Middle && middle[0].path=="/thumbnails/9/9.123.M"
+    assert middle[1].size==.Large && middle[2].size==.Normal
+    let large=watch_images(std.bytes.of_str(raw),"sm9",.Large)?
+    assert large.len()==3 && large[0].size==.Large
+    let preview=watch_images(std.bytes.of_str(raw),"sm9",.Player)?
+    assert preview.len()==4 && preview[0].size==.Player && preview[0].host==PLAYER_CDN
+    assert preview[0].path=="/s/nicovideo/thumbnails/9/9.123.original/a960x540l.webp?key=$token"
+    let small=raw.replace("\"${prefix}.M\"","null").replace("\"${prefix}.L\"","null")
+    let fallback=watch_images(std.bytes.of_str(small),"sm9",.Large)?
+    assert fallback.len()==1 && fallback[0].size==.Normal
+    let absent=small.replace("\"$player\"","null")
+    let hover=watch_images(std.bytes.of_str(absent),"sm9",.Player)?
+    assert hover.len()==1 && hover[0].size==.Normal
+    assert watch_images(std.bytes.of_str(raw),"sm10",.Player)?.len()==0
+    assert player_path(player.replace("img.cdn.nimg.jp","other.example"),"sm9") is .None
+    assert player_path(player.replace("/9/","/19/"),"sm9") is .None
+    assert player_path(player.replace("a960x540l","a2048x2048l"),"sm9") is .None
+    assert player_path("$player&other=1","sm9") is .None
+}
+test "thumbnail variants preserve old cache and use separate keys" {
+    assert image_filename("sm9",.Normal)=="sm9.img"
+    assert image_filename("sm9",.Middle)=="sm9.middle.img"
+    assert image_filename("sm9",.Large)=="sm9.large.img"
+    assert image_filename("sm9",.Player)=="sm9.player.img"
+    assert !adequate(.Normal,.Middle) && adequate(.Large,.Middle)
 }

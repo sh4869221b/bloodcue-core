@@ -1,28 +1,5 @@
 namespace player
 
-@derive(Copy)
-priv struct Thumb {
-    bitmap:u64=0
-    width:u64=0
-    height:u64=0
-    failed:bool=false
-}
-priv struct Images {
-    cache:Map<str,Thumb>=Map.new()
-    epoch:u64=0
-    wanted:Vec<str>=[]
-    visible:Vec<str>=[]
-    active:Vec<ImageJob>=[]
-    stale:Vec<Job>=[]
-    offline:bool=false
-}
-priv fn clear_images(mut images:Images) needs { Com,std.Unsafe } {
-    for k in images.cache.keys_view() {
-        if images.cache.get_view(k) is .Some(t) { release(t.bitmap) }
-    }
-    images.cache=Map.new()
-    images.epoch+=1
-}
 priv fn thumb_rect(prefs:PanelPrefs,row:Rect) -> Rect {
     let width=minf(44.0+22.0*prefs.size.to_f32(),maxf(32.0,(row.w-124.0)*0.7))
     rect(row.x+9.0,cy(row)-width*0.31,width,width*0.62)
@@ -39,29 +16,55 @@ priv fn render_thumb(s:Screen,row:Rect,prefs:PanelPrefs,e:Entry,images:Images) n
     else if e.video!="" || video_name(e.name) { play_mark(s.paint,cx(r),cy(r),7.0,t.muted) }
     else { outline(s.paint,rect(cx(r)-5.0,cy(r)-6.0,10.0,12.0),1.5,1.3,t.muted) }
 }
-priv fn hover_image(s:Screen,lib:Library,images:Images) needs { Com,std.Unsafe } {
-    if !s.active || !lib.prefs.thumbs || s.hot<THUMB_ID || s.hot>=THUMB_ID+lib.visible.len() { return }
-    let row=at(lib,s.hot-THUMB_ID)
-    if images.cache.get_view(row.video) is .Some(pic) && pic.bitmap!=0 {
-        let w=minf(360.0,s.width-50.0)
-        let h=minf(250.0,s.height-70.0)
-        let r=fit_aspect(rect(0.0,0.0,w,h),pic.width.to_f32(),pic.height.to_f32())
-        let area=rect(minf(s.width-r.w-16.0,s.x+32.0),boundf(s.y-r.h/2.0,16.0,s.height-r.h-16.0),r.w,r.h)
+priv const PREVIEW_DELAY:u64=300
+priv fn preview_video(s:Screen,lib:Library,now:u64) -> str {
+    if !s.active || s.down!=0 || !lib.loaded || !lib.prefs.thumbs || now<s.since+PREVIEW_DELAY ||
+        s.hot<THUMB_ID || s.hot>=LIST_ID || locate(s,s.x,s.y)!=s.hot {return ""}
+    let pos=s.hot-THUMB_ID
+    if pos<lib.top || pos>=lib.top+lib.page || pos>=lib.visible.len() {return ""}
+    let row=at(lib,pos)
+    if row.dir || !bloodcue.valid_id(row.video) {return ""}
+    row.video.clone()
+}
+priv fn preview_area(s:Screen,w:f32,h:f32) -> Rect {
+    let left=s.x>s.width*0.5
+    let space=if left {s.x} else {s.width-s.x}
+    let width=minf(960.0/s.scale,maxf(0.0,space-40.0))
+    let height=minf(540.0/s.scale,maxf(0.0,s.height-32.0))
+    let r=fit_aspect(rect(0.0,0.0,width,height),w,h)
+    let x=if left {s.x-24.0-r.w} else {s.x+24.0}
+    rect(x,boundf(s.y-r.h/2.0,16.0,s.height-r.h-16.0),r.w,r.h)
+}
+priv fn hover_image(s:Screen,id:str,images:Images) needs { Com,std.Unsafe } {
+    if hover_thumbnail(images,id) is .Some(pic) && pic.bitmap!=0 {
+        let area=preview_area(s,pic.width.to_f32(),pic.height.to_f32())
+        if area.w<1.0 || area.h<1.0 {return}
         if !s.palette.opaque {shade(s.paint,inset(area,-9.0),9.0,0x000000,0.52)}
         pill(s.paint,inset(area,-5.0),6.0,s.palette.raised)
         if s.palette.opaque {outline(s.paint,inset(area,-5.0),6.0,1.5,s.palette.line)}
         image(s.paint,pic.bitmap,area)
     }
 }
+priv fn entry_text_x(p:PanelPrefs,r:Rect) -> f32 {
+    let row=inset(r,4.0)
+    if p.thumbs {right(thumb_rect(p,row))+8.0} else {14.0}
+}
+priv fn watch_cell_width(p:PanelPrefs) -> f32 {
+    if p.watch_text {60.0} else {18.0}
+}
 priv fn column_cells(p:PanelPrefs,r:Rect) -> [Rect;5] {
     let row=inset(r,4.0)
-    let x=if p.thumbs {right(thumb_rect(p,row))+8.0} else {14.0f32}
-    let w=maxf(30.0,right(row)-x-9.0)
+    let x=entry_text_x(p,r)
+    let state=watch_cell_width(p)
+    let title=column_on(p.columns,3)
+    let w=maxf(0.0,right(row)-x-9.0-state)
+    if !title {x+=state}
     let total:u64=0
     for i in 0..5u64 { if column_on(p.columns,i) { total+=p.weights[i] } }
     let out:[Rect;5]=[Rect {};5]
     for i in 0..5u64 {
         if !column_on(p.columns,i) { continue }
+        if i==3 {x+=state}
         let width=w*p.weights[i].to_f32()/total.to_f32()
         out[i]=rect(x,row.y,width,row.h)
         x+=width
@@ -73,7 +76,15 @@ priv fn draw_columns(mut s:Screen,prefs:PanelPrefs,r:Rect) needs { Com,std.Unsaf
     box(s.paint,r,t.bg)
     hit(mut s,COLUMNS,r,"列を選択 · 境界をドラッグして調整",false)
     let cells=column_cells(prefs,r)
-    if prefs.columns==0 { label(mut s,rect(14.0,r.y,r.w-28.0,r.h),if ACCEPT_FILES {"ファイル名"} else {"名前"},11.5,t.muted) }
+    if prefs.watch_text {
+        let width=watch_cell_width(prefs)
+        let x=if column_on(prefs.columns,3) {cells[3].x-width} else {entry_text_x(prefs,r)}
+        label(mut s,rect(x,r.y,width-3.0,r.h),"視聴状態",11.5,t.muted)
+    }
+    if prefs.columns==0 {
+        let x=entry_text_x(prefs,r)+watch_cell_width(prefs)
+        label(mut s,rect(x,r.y,r.w-x-14.0,r.h),if ACCEPT_FILES {"ファイル名"} else {"名前"},11.5,t.muted)
+    }
     let visible=visible_cols(prefs.columns)
     for j in 0..visible.len() {
         let i=visible[j]
@@ -85,6 +96,40 @@ priv fn draw_columns(mut s:Screen,prefs:PanelPrefs,r:Rect) needs { Com,std.Unsaf
             line(s.paint,x,r.y+7.0,x,bottom(r)-7.0,if s.hot==id {2.5f32} else {1.0f32},if s.hot==id {t.accent} else {t.line})
             hit(mut s,id,rect(x-4.0,r.y,8.0,r.h),"列幅を調整",false)
         }
+    }
+}
+
+@derive(Copy, Eq)
+priv enum WatchState { Unwatched, InProgress, Completed }
+
+priv fn watch_state(record:Option<Saved>) -> WatchState {
+    if record is .Some(row) && row.watched!=0 {
+        if row.completed {.Completed} else {.InProgress}
+    } else {.Unwatched}
+}
+priv fn watchable_row(row:Entry) -> bool {
+    !row.dir && (if ACCEPT_FILES {movie_extension(sort_key(row))} else {browse.watch_id(row.video)})
+}
+priv fn watch_label(state:WatchState) -> str {
+    match state { .Unwatched => "未視聴", .InProgress => "途中", .Completed => "視聴済" }
+}
+priv fn draw_watch_state(mut s:Screen,state:WatchState,r:Rect,show_text:bool,color:u32) needs { Com,std.Unsafe } {
+    let p=s.paint
+    let x=r.x+6.0
+    let y=cy(r)
+    if state==.Completed {
+        line(p,x-5.0,y,x-1.3,y+3.5,1.7,color)
+        line(p,x-1.3,y+3.5,x+5.0,y-3.5,1.7,color)
+    } else {
+        ring(p,x,y,5.3,1.4,color)
+        if state==.InProgress {
+            clip(p,rect(x,y-5.0,6.0,10.0))
+            circle(p,x,y,4.8,color)
+            unclip(p)
+        }
+    }
+    if show_text {
+        label(mut s,rect(r.x+17.0,r.y,r.w-19.0,r.h),watch_label(state),12.0,color)
     }
 }
 // Preserve a legible name and time even with a large thumbnail at
@@ -104,7 +149,7 @@ priv fn entry_details(mut s:Screen,r:Rect,time:str,bytes:u64,folder:bool,color:u
     }
     fit_label(mut s,rect(r.x,r.y,room,r.h),stamp,10.5,color,false)
 }
-priv fn draw_entry(mut s:Screen,lib:Library,pos:u64,r:Rect,images:Images,playing:Identity,previous:str,current:bool) needs { Win,Com,std.Unsafe } {
+priv fn draw_entry(mut s:Screen,lib:Library,pos:u64,r:Rect,images:Images,playing:Identity,previous:str,current:bool,state:Option<WatchState>) needs { Win,Com,std.Unsafe } {
     let t=s.palette
     let row=at(lib,pos)
     let active=s.active && s.focus==LIBRARY
@@ -122,21 +167,22 @@ priv fn draw_entry(mut s:Screen,lib:Library,pos:u64,r:Rect,images:Images,playing
     let hint=""
     if s.hot==ROW_ID+pos {
         hint=if row.subtitle!="" {"${row.name}   ·   ${row.subtitle}"} else if row.dir {"${row.name}   ·   $modified"} else {"${row.name}   ·   $modified   ·   ${row.bytes} バイト"}
+        if state is .Some(status) {hint="${watch_label(status)}   ·   $hint"}
         if previous!="" {hint.push("   ·   前回視聴 $previous")}
     }
     hit(mut s,ROW_ID+pos,r,hint,false)
     let prefs=lib.prefs
-    let x=14.0f32
+    let x=entry_text_x(prefs,r)
     if prefs.thumbs {
         let area=inset(r,4.0)
         let thumb=thumb_rect(prefs,area)
         render_thumb(s,area,prefs,row,images)
         hit(mut s,THUMB_ID+pos,thumb,row.name,false)
-        x=right(thumb)+8.0
     }
     let fs=13.0+prefs.size.to_f32()*2.5
     let height=fs+7.0
     let y=cy(r)-(height+16.0)*0.5
+    let state_width=watch_cell_width(prefs)
     if row.dir {
         if !prefs.thumbs { icon(s.paint,rect(11.0,r.y,24.0,r.h),FOLDER,false,if active && row.selected {foreground} else {marker}); x=43.0 }
         fit_label(mut s,rect(x,y,r.w-x-47.0,height),row.name,fs,foreground,false)
@@ -152,6 +198,10 @@ priv fn draw_entry(mut s:Screen,lib:Library,pos:u64,r:Rect,images:Images,playing
         chevron(s.paint,cx(arrow),cy(arrow),4.0,0.0,foreground)
     } else if prefs.columns != 0 && row.title is .Columns(fields) {
         let cells=column_cells(prefs,r)
+        if state is .Some(status) {
+            let start=if column_on(prefs.columns,3) {cells[3].x-state_width} else {x}
+            draw_watch_state(mut s,status,rect(start,y,state_width,height),prefs.watch_text,foreground)
+        }
         for i in 0..5u64 {
             if cells[i].w<=0.0 { continue }
             let area=rect(cells[i].x,y,cells[i].w-6.0,height)
@@ -159,6 +209,10 @@ priv fn draw_entry(mut s:Screen,lib:Library,pos:u64,r:Rect,images:Images,playing
             fit_label(mut s,area,column_text(fields, i),if i==3 {fs} else {12.0f32},color,i==3)
         }
     } else {
+        if state is .Some(status) {
+            draw_watch_state(mut s,status,rect(x,y,state_width,height),prefs.watch_text,foreground)
+            x+=state_width
+        }
         fit_label(mut s,rect(x,y,r.w-x-18.0,height),row.name,fs,foreground,false)
     }
     let info=rect(x,y+height,r.w-x-if row.dir {47.0f32} else {18.0f32},16.0)
@@ -219,9 +273,11 @@ priv fn draw_library(mut s:Screen,m:Model,r:Rect,images:Images,shelf:WatchLibrar
     let end=std.num.min(lib.top+lib.page,n)
     for i in lib.top..end {
         let area=rect(0.0,list.y+(i-lib.top).to_f32()*row_h,r.w,row_h)
-        let stamp=previous_date(row_watched(shelf,m,i))
+        let record=row_watch_record(shelf,m,i)
+        let stamp=previous_date(watched_stamp(shelf,m,record))
         let current=!ACCEPT_FILES && m.watch_id!="" && at(lib,i).video==m.watch_id
-        draw_entry(mut s,lib,i,area,images,m.active_id,stamp,current)
+        let state:Option<WatchState>=if watchable_row(at(lib,i)) {.Some(watch_state(record))} else {.None}
+        draw_entry(mut s,lib,i,area,images,m.active_id,stamp,current,state)
     }
     if n>lib.page {
         let height=maxf(26.0,list.h*lib.page.to_f32()/n.to_f32())
@@ -237,4 +293,90 @@ priv fn draw_library(mut s:Screen,m:Model,r:Rect,images:Images,shelf:WatchLibrar
     box(p,rect(r.w-1.0,0.0,if strong {2.0f32} else {1.0f32},r.h),if strong {t.accent} else {t.line})
     if s.width<NARROW_WINDOW {return}
     hit(mut s,SPLIT,rect(r.w-4.0,0.0,8.0,r.h),"ライブラリの幅を変更",true)
+}
+
+test "watch state uses explicit completion and supports legacy history with unknown duration" {
+    assert watch_state(.None)==.Unwatched
+    let item=make_pin(.Service(browse.Route {section:.Watch,key:"sm9"}),"test")
+    assert watch_state(.Some(item.clone()))==.Unwatched
+    item.watched=1
+    assert watch_state(.Some(item.clone()))==.InProgress
+    item.duration=100
+    item.position=99
+    assert watch_state(.Some(item.clone()))==.InProgress
+    item.completed=true
+    assert watch_state(.Some(move item))==.Completed
+}
+
+test "watch state skips folders and unavailable or non-video rows" {
+    assert watchable_row(Entry {name:"MOVIE.MP4",folded:"movie.mp4",video:"sm9"})
+    assert !watchable_row(Entry {name:"movie.mp4",dir:true,video:"sm9"})
+    assert !watchable_row(Entry {name:"notes.txt"})
+}
+
+test "watch status belongs to the saved video and not a replacement or a copy" {
+    let stamp=Identity {volume:1,index:42,created:112}
+    let m=Model {}
+    m.lib.prefs.folder="C:\\"
+    m.lib.rows=[
+        Entry {name:"clip.mp4",video:"sm9",id:stamp},
+        Entry {name:"clip.mp4",video:"sm12",id:Identity {volume:1,index:43,created:112}},
+        Entry {name:"copy.mp4",video:"sm9",id:Identity {volume:1,index:44,created:112}}
+    ]
+    m.lib.visible=[0,1,2]
+    let locator=if ACCEPT_FILES {Locator.File {path:"C:\\clip.mp4",id:stamp,folder:false}}
+        else {Locator.Service(browse.Route {section:.Watch,key:"sm9"})}
+    let item=make_pin(locator,"test")
+    item.watched=123
+    item.completed=true
+    let shelf=WatchLibrary {}
+    shelf.records=[move item]
+    reindex_history(mut shelf)
+    assert watch_state(row_watch_record(shelf,m,0))==.Completed
+    assert watch_state(row_watch_record(shelf,m,1))==.Unwatched
+    assert watch_state(row_watch_record(shelf,m,2))==(if ACCEPT_FILES {.Unwatched} else {.Completed})
+}
+
+test "watch text reserves space before the title at the minimum panel width" {
+    let row=rect(0.0,140.0,210.0,28.0)
+    for thumbs in [false,true] {
+        let p=PanelPrefs {thumbs,size:2}
+        let icons=column_cells(p,row)
+        let icon_width=watch_cell_width(p)
+        p.watch_text=true
+        let words=column_cells(p,row)
+        let word_width=watch_cell_width(p)
+        assert words[3].w>6.0 && words[3].w<icons[3].w
+        assert words[3].x-word_width>=right(words[2])-0.01
+        assert icons[3].x-icon_width>=right(icons[2])-0.01
+    }
+}
+
+test "thumbnail preview waits for a visible video and closes on departure" {
+    let lib=Library {loaded:true,rows:[Entry {name:"sm9.mp4",video:"sm9"}],visible:[0]}
+    lib.prefs.thumbs=true
+    let s=Screen {hot:THUMB_ID,x:25.0,y:200.0,since:10}
+    hit(mut s,THUMB_ID,rect(12.0,180.0,44.0,32.0),"",false)
+    assert preview_video(s,lib,309)==""
+    assert preview_video(s,lib,310)=="sm9"
+    lib.top=1
+    assert preview_video(s,lib,311)==""
+    lib.top=0
+    lib.rows[0].dir=true
+    assert preview_video(s,lib,312)==""
+    lib.rows[0].dir=false
+    s.active=false
+    assert preview_video(s,lib,313)==""
+    s.active=true
+    s.x=80.0
+    assert preview_video(s,lib,314)==""
+}
+test "thumbnail preview fits beside the pointer at narrow widths and high DPI" {
+    let s=Screen {width:320.0,height:240.0,x:26.0,y:235.0,scale:1.5}
+    let r=preview_area(s,960.0,540.0)
+    assert r.x>s.x && right(r)<=304.0 && bottom(r)<=224.0 && r.w*9.0>=r.h*16.0-0.01 && r.w*9.0<=r.h*16.0+0.01
+    s.x=290.0
+    s.y=2.0
+    let other=preview_area(s,130.0,100.0)
+    assert right(other)<s.x && other.x>=15.99 && other.y>=16.0
 }

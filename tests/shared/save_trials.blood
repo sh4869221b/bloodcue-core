@@ -18,6 +18,13 @@ priv fn flush_document(h:u64,path:str,mode:WriteMode) -> bool needs {Win} {
     Win.flush(h)!=0
 }
 
+priv fn before_history_commit(updates:[WatchUpdate]) needs {Win} {
+    let kind=env("BLOODCUE_STALL_CASE")
+    if (kind=="history" || kind=="profile-order") && env("BLOODCUE_STALL_MS")=="300" {
+        for u in updates {if !u.start {Win.sleep(300);return}}
+    }
+}
+
 priv fn settle_profile(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     let start=Win.ticks()
     while app.profile_save.job.thread!=0 || profile_pending(app) || app.autosave.job.thread!=0 {
@@ -38,12 +45,12 @@ priv fn probe_profile_order(mut app:App) -> bool needs {Win,Callbacks,Com,std.Un
     let d=Dialog {}
     privacy_action(mut app,mut d,SAVED_RECORD)
     save_state(mut app)
-    if !advance_test(mut app,180) || app.shelf.data.recent.len()!=1 {return false}
-    let original=app.shelf.store.raw.clone()
+    if !advance_test(mut app,180) || app.shelf.records.len()!=1 {return false}
+    let original=std.json.encode(app.shelf.records)
     if !pending_checkpoint(mut app) {return false}
     privacy_action(mut app,mut d,SAVED_RECORD)
     if app.shelf.active is .Some(_) || !settle_profile(mut app) ||
-        open_doc(app.shelf.store.path,LIBRARY_LIMIT).raw!=original {return false}
+        std.json.encode(read_history(app.shelf.history_path) ?? return false)!=original {return false}
     log("probe=history-opt-out-during-checkpoint")
 
     // A later edit must survive the preceding worker even at shutdown.
@@ -63,11 +70,11 @@ priv fn probe_profile_order(mut app:App) -> bool needs {Win,Callbacks,Com,std.Un
     log("probe=latest-sound-follow-source-at-exit")
 
     privacy_action(mut app,mut d,SAVED_RECORD)
-    if !settle_profile(mut app) || app.shelf.data.recent.len()==0 {return false}
+    if !settle_profile(mut app) || app.shelf.records.len()==0 {return false}
     let at=app.p.t.media
     checkpoint_playback(mut app)
     start_record(mut app)
-    if !settle_profile(mut app) || app.shelf.data.recent[0].position!=at {return false}
+    if !settle_profile(mut app) || app.shelf.records[0].position!=at {return false}
     log("probe=reopen-kept-last-position")
     // Removing one row must leave the next video's queued start intact.
     let other_video=make_pin(.Service(browse.Route {section:.Watch,key:"sm99"}),"別の動画")
@@ -78,28 +85,26 @@ priv fn probe_profile_order(mut app:App) -> bool needs {Win,Callbacks,Com,std.Un
         !remove_item(mut app.shelf,0,true) || !settle_profile(mut app) {return false}
     checkpoint_playback(mut app)
     if !settle_profile(mut app) {return false}
-    let remaining=open_doc(app.shelf.store.path,LIBRARY_LIMIT)
-    let records=shelf_data(mut remaining)
-    if records.recent.len()==0 || !same_locator(records.recent[0].locator,other_video.locator) ||
-        records.recent[0].position==0 {return false}
+    let records=read_history(app.shelf.history_path) ?? return false
+    if records.len()==0 || !same_locator(records[0].locator,other_video.locator) ||
+        records[0].position==0 {return false}
     log("probe=unrelated-recording-survives-removal")
     if !pending_checkpoint(mut app) ||
         !purge_recent(mut app.shelf,0,wall_ms()) || !settle_profile(mut app) {return false}
-    let disk=open_doc(app.shelf.store.path,LIBRARY_LIMIT)
-    if !disk.writable || disk.raw=="" || shelf_data(mut disk).recent.len()!=0 ||
-        app.shelf.data.recent.len()!=0 || app.shelf.active is .Some(_) {return false}
+    let disk=read_history(app.shelf.history_path) ?? return false
+    if disk.len()!=0 || app.shelf.records.len()!=0 || app.shelf.active is .Some(_) {return false}
     log("probe=history-purge-wins")
 
     // A second instance can opt out after this one submitted its write.
     start_record(mut app)
     if !settle_profile(mut app) || !pending_checkpoint(mut app) {return false}
-    let previous=app.shelf.store.raw.clone()
+    let previous=std.json.encode(app.shelf.records)
     let other=open_doc(app.preferences.path,app.preferences.limit)
     let next=read_preferences(mut other)
     next.history=false
     if !save_doc(mut other,std.json.encode(next)) || !settle_profile(mut app) ||
         app.shelf.active is .Some(_) || app.m.preferences.history ||
-        open_doc(app.shelf.store.path,LIBRARY_LIMIT).raw!=previous {return false}
+        std.json.encode(read_history(app.shelf.history_path) ?? return false)!=previous {return false}
     log("probe=external-opt-out-wins")
     if pin_item(mut app,other_video)!="" || !settle_profile(mut app) ||
         !remove_item(mut app.shelf,0,false) || !settle_profile(mut app) ||
@@ -112,19 +117,19 @@ priv fn probe_profile_order(mut app:App) -> bool needs {Win,Callbacks,Com,std.Un
     true
 }
 
-priv fn trial_records(app:App,history:bool,resume:bool,gain:bool) -> bool needs {Win} {
+priv fn trial_records(app:App,history:bool,resume:bool,gain:bool) -> bool needs {Win,Com} {
     let shelf=open_doc(app.shelf.store.path,LIBRARY_LIMIT)
-    let data=shelf_data(mut shelf)
+    let data=read_history(app.shelf.history_path) ?? return false
     let prefs=open_doc(app.preferences.path,app.preferences.limit)
     let p=read_preferences(mut prefs)
-    let position=if data.recent.len()==1 {data.recent[0].position} else {0u64}
+    let position=if data.len()>0 {data[data.len()-1].position} else {0u64}
     let saved=if resume {trial_resume(app)} else {0u64}
     let wrote=(!history || position>0) && (!resume || saved>0) &&
         (!gain || (p.last_volume==31 && p.last_muted))
     log("cost=stored history_ms=${position/10000} resume_ms=${saved/10000} gain=${p.last_volume} muted=${p.last_muted} wrote=$wrote")
     wrote && shelf.writable && prefs.writable && shelf.raw==app.shelf.store.raw &&
         prefs.raw==app.preferences.raw && p.history==history && p.keep_audio==gain &&
-        (history || data.recent.len()==0)
+        (history || data.len()==0)
 }
 
 priv fn probe_save_trial(mut app:App,kind:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {

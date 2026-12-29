@@ -220,7 +220,8 @@ priv fn player_step(mut app: App, began: u64) -> Step
     finish_placement(mut app.s,now)
     if (app.s.dirty || app.p.dirty) && !refresh_player_size(mut app) {fail .Render}
     if poll_images(mut app.images,app.g.rt,app.m.profile) {app.s.dirty=true}
-    if app.s.hot!=0 && app.s.since+450<=now && app.last_frame<app.s.since+450 {app.s.dirty=true}
+    let hint_at=app.s.since+if app.s.hot>=THUMB_ID && app.s.hot<LIST_ID {PREVIEW_DELAY} else {450u64}
+    if app.s.hot!=0 && hint_at<=now && app.last_frame<hint_at {app.s.dirty=true}
     let active=app.m.media!="" && app.p.t.state == .Playing
     if active && !app.s.dirty && !app.p.dirty && app.p.v.pending==0 &&
         !app.p.v.waiting && catching_up(app.p.v,app.p.t.media) && now<app.last_frame+100 {return .Running}

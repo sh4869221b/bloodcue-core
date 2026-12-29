@@ -224,6 +224,12 @@ priv extern service Win {
     fn shut(arg0: u64) -> i32 = "CloseHandle"
 }
 priv extern service Com {
+    @indirect fn sql_open(fp:u64,@ptr path:[u8],@ptr mut db:[u64],flags:i32,vfs:u64) -> i32
+    @indirect fn sql_prepare(fp:u64,db:u64,@ptr sql:[u8],size:i32,@ptr mut stmt:[u64],tail:u64) -> i32
+    @indirect fn sql_bind(fp:u64,stmt:u64,index:i32,@ptr value:[u8],size:i32,copy:i64) -> i32
+    @indirect fn sql_run(fp:u64,handle:u64) -> i32
+    @indirect fn sql_column(fp:u64,stmt:u64,index:i32) -> u64
+    @indirect fn sql_size(fp:u64,stmt:u64,index:i32) -> i32
     @indirect fn output_color(arg0: u64, arg1: u64, arg2: u64, @ptr arg3: [u32])
     @indirect fn stream_color(arg0: u64, arg1: u64, arg2: u64, arg3: u32, @ptr arg4: [u32])
     @indirect fn native_type(arg0: u64, arg1: u64, arg2: u32, arg3: u32, @ptr mut arg4: [u64]) -> i32

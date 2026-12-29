@@ -342,8 +342,9 @@ priv fn row_ui_sample() -> str {
         let r=Locator.File {path:row_path(m.lib,9+i*3),id:row.id,folder:false}
         let item=make_pin(r,row.name)
         item.watched=1700000000+i
-        shelf.data.recent.push(move item)
+        shelf.records.push(move item)
     }
+    reindex_history(mut shelf)
     let count=12000u64
     let sum=0u64
     let span=std.perf.Span.begin()

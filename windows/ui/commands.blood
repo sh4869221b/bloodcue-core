@@ -75,7 +75,7 @@ priv fn toggle_comments_setting(mut app:App,id:u64) needs {Win,Callbacks,Com,std
             if can_restore(app.m.config) && app.account.phase == .Idle {app.request = .Account(.Restore)}
         }
         app.images.visible.clear()
-        update_visible(mut app.images,app.m.config.offline)
+        update_visible(mut app.images,app.m.config.offline,list_image_width(app.m.lib.prefs.size,app.s.scale),"")
         online_changed(mut app)
     }
     else if id==DENSITY {app.m.config.density=!app.m.config.density}
@@ -162,6 +162,7 @@ priv fn run_command(mut app:App,id:u64) needs {Win,Callbacks,Com,std.Unsafe} {
         app.m.lib.prefs.columns=app.m.lib.prefs.columns ^ (1u64<<(id-COLUMN_ID))
     } else if id==DEFAULT_WIDTHS {app.m.lib.prefs.weights=PanelPrefs {}.weights}
     else if id==THUMB {app.m.lib.prefs.thumbs=!app.m.lib.prefs.thumbs}
+    else if id==WATCH_TEXT {app.m.lib.prefs.watch_text=!app.m.lib.prefs.watch_text}
     else if id>=SIZE_ID && id<SIZE_ID+3 {app.m.lib.prefs.size=id-SIZE_ID}
     else if id==TOGGLE_COMMENTS || id==OFFLINE || id==DENSITY {toggle_comments_setting(mut app,id)}
     else if id==DISMISS_NOTICE {app.m.notice="";return}
