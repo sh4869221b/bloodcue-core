@@ -74,20 +74,21 @@ priv fn probe_profile_order(mut app:App) -> bool needs {Win,Callbacks,Com,std.Un
     let at=app.p.t.media
     checkpoint_playback(mut app)
     start_record(mut app)
-    if !settle_profile(mut app) || app.shelf.records[0].position!=at {return false}
+    if !settle_profile(mut app) || app.shelf.records[app.shelf.records.len()-1].position!=at {return false}
     log("probe=reopen-kept-last-position")
     // Removing one row must leave the next video's queued start intact.
     let other_video=make_pin(.Service(browse.Route {section:.Watch,key:"sm99"}),"別の動画")
     checkpoint_playback(mut app)
     record_view(mut app,other_video,true)
     service_profile(mut app)
+    let latest=app.shelf.records.len()-1
     if !advance_test(mut app,50) || app.shelf.stop==0 ||
-        !remove_item(mut app.shelf,0,true) || !settle_profile(mut app) {return false}
+        !remove_item(mut app.shelf,latest,true) || !settle_profile(mut app) {return false}
     checkpoint_playback(mut app)
     if !settle_profile(mut app) {return false}
     let records=read_history(app.shelf.history_path) ?? return false
-    if records.len()==0 || !same_locator(records[0].locator,other_video.locator) ||
-        records[0].position==0 {return false}
+    if records.len()==0 || !same_locator(records[records.len()-1].locator,other_video.locator) ||
+        records[records.len()-1].position==0 {return false}
     log("probe=unrelated-recording-survives-removal")
     if !pending_checkpoint(mut app) ||
         !purge_recent(mut app.shelf,0,wall_ms()) || !settle_profile(mut app) {return false}
