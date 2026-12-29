@@ -16,6 +16,7 @@ priv struct Account {
     candidate:Option<ProtectedLogin>=.None
     current:Option<ProtectedLogin>=.None
     checking:Job=Job {}
+    save:AccountSave=AccountSave {}
     stale:Vec<Job>=[]
     expires:u64=0
     check_wall_at:u64=0
@@ -77,28 +78,6 @@ priv fn set_session_preference(mut settings:Settings,choice:SessionPreference) {
     settings.restore_login=choice is .Restore
     settings.clear_login=choice is .PendingClear
 }
-priv fn save_account(mut app:App,choice:SessionPreference) -> bool needs {Win,std.Unsafe} {
-    // Login changes commit to the same settings document as the playback rate.
-    let start=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
-    finish_autosave(mut app)
-    let ready=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
-    set_session_preference(mut app.m.config,choice)
-    let ok=save_doc(mut app.m.store,stored_settings(app.m))
-    if app.p.stats.trace {
-        let now=std.perf.now_ns()
-        log("cost=account ui=1 at_us=${now/1000} prior_us=${(ready-start)/1000} settings_us=${(now-ready)/1000}")
-    }
-    ok
-}
-priv fn save_session_file(mut app:App,value:str) -> bool needs {Win} {
-    let start=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
-    let ok=save_doc(mut app.account.store,value)
-    if app.p.stats.trace {
-        let now=std.perf.now_ns()
-        log("cost=account ui=1 at_us=${now/1000} session_us=${(now-start)/1000}")
-    }
-    ok
-}
 priv fn open_account(mut app:App,demo:bool) needs {Win} {
     let profile=app.m.profile
     app.account.binding=login_binding(profile)
@@ -155,6 +134,7 @@ priv fn login_close_request(mut app:App,mut d:Dialog) needs {Win,Com,std.Unsafe}
     if d.s.hwnd==app.web.hwnd {cancel_login(mut app)}
 }
 priv fn close_all_accounts(mut app:App) needs {Win,Com,std.Unsafe} {
+    drain_account_save(mut app)
     release_browser(mut app.web)
     stop_check(mut app.account)
     reap(mut app.account.stale,.All)
@@ -167,21 +147,19 @@ priv fn begin_logout(mut app:App) needs {Win,Com,std.Unsafe} {
     forget_source_session(mut app)
     revoke(mut app.account)
     app.account.legacy=false
-    if !save_account(mut app,.PendingClear) {
-        account_status(mut app,"ログアウト予約を記録できません。保存先を確認してください",true)
-        return
-    }
+    set_session_preference(mut app.m.config,.PendingClear)
+    queue_account_save(mut app,.Logout)
     app.account.phase=.Clearing
     account_status(mut app,"保存済みセッションを消去しています",false)
 }
-priv fn finish_logout(mut app:App) needs {Win,std.Unsafe} {
+priv fn finish_logout(mut app:App,reserved:bool,ok:bool) {
     app.account.phase=.Idle
-    if !save_session_file(mut app,"{}") {account_status(mut app,WEB_PURGE_ERROR,true);return}
-    if !save_account(mut app,.Forget) {
-        set_session_preference(mut app.m.config,.PendingClear)
-        account_status(mut app,WEB_PURGE_ERROR,true)
+    if !reserved {
+        account_status(mut app,"ログアウト予約を記録できません。保存先を確認してください",true)
         return
     }
+    if !ok {account_status(mut app,WEB_PURGE_ERROR,true);return}
+    set_session_preference(mut app.m.config,.Forget)
     app.past_guard.stopped=false
     account_status(mut app,"このアプリからログアウトしました",false)
 }
@@ -209,10 +187,11 @@ priv fn start_check(mut app:App,move candidate:ProtectedLogin) needs {Win,Callba
     account_status(mut app,"ログイン状態を確認中…",false)
 }
 priv fn expired_login(mut app:App) needs {Win,Com,std.Unsafe} {
+    if clearing_account(app.account) {return}
     cancel_past(mut app,true)
-    let _=save_account(mut app,.Forget)
-    if app.account.store.raw!="" {let _=save_session_file(mut app,"{}")}
+    set_session_preference(mut app.m.config,.Forget)
     close_account(mut app,WEB_EXPIRED,false)
+    queue_account_save(mut app,.Expire)
     tell(mut app.m,WEB_EXPIRED,false)
 }
 /// A temporary failure is not fresh evidence that an already
@@ -245,28 +224,34 @@ priv fn finished_check(mut app:App,result:LoginCheck) needs {Win,Com,std.Unsafe}
     match result {
         .Ready=>{
             let .Ok(value)=move inspected else {uncertain_check(mut app,WEB_VERIFY_ERROR);return}
-            let persistent=value.expires!=0
-            let stored=save_session_file(mut app,if persistent {proof.cipher} else {"{}"})
-            let ok=save_account(mut app,if stored && persistent {.Restore} else {.Forget})
-            app.account.expires=value.expires
-            app.account.check_wall_at=0
-            let same=app.account.current is .Some(old) && proof.cipher==old.cipher
-            if !same {
-                if app.account.current is .Some(_) {forget_source_session(mut app)}
-                app.account.revision+=1
-            }
-            app.account.current=.Some(move proof)
-            app.account.phase=.Active
-            app.account.legacy=false
-            let warning=!ok || !stored
-            let message=if warning {"ログイン済みです。再開設定を保存できません"}
-                else if persistent {"ログインを確認しました"} else {"ログイン済みです。この起動中のみ有効です"}
-            account_status(mut app,message,warning)
+            app.account.candidate=.Some(move proof)
+            app.account.save.expires=value.expires
+            queue_account_save(mut app,.Confirm)
         }
         .RateLimited=>{app.past_guard.stopped=true;uncertain_check(mut app,PAST_LIMIT)}
         .Expired=>reject_proof(mut app,proof)
         .Invalid=>uncertain_check(mut app,WEB_VERIFY_ERROR)
     }
+}
+priv fn activate_login(mut app:App,restore:bool,ok:bool) needs {Win,Com,std.Unsafe} {
+    let .Some(proof)=app.account.candidate.take() else {return}
+    if app.m.config.offline || app.request is .Account(.Logout) {return}
+    let expires=app.account.save.expires
+    if expires!=0 && wall_ms()/1000>=expires {expired_login(mut app);return}
+    set_session_preference(mut app.m.config,if restore {.Restore} else {.Forget})
+    app.account.expires=expires
+    app.account.check_wall_at=0
+    let same=app.account.current is .Some(old) && proof.cipher==old.cipher
+    if !same {
+        if app.account.current is .Some(_) {forget_source_session(mut app)}
+        app.account.revision+=1
+    }
+    app.account.current=.Some(move proof)
+    app.account.phase=.Active
+    app.account.legacy=false
+    let message=if !ok {"ログイン済みです。再開設定を保存できません"}
+        else if restore {"ログインを確認しました"} else {"ログイン済みです。この起動中のみ有効です"}
+    account_status(mut app,message,!ok)
 }
 priv fn account_request(mut app:App,mode:AccountMode) needs {Win,Callbacks,Com,std.Unsafe} {
     if clearing_account(app.account) {return}
@@ -283,7 +268,7 @@ priv fn account_request(mut app:App,mode:AccountMode) needs {Win,Callbacks,Com,s
         }
         return
     }
-    if loading_account(app.account) || past_busy(app.flow) {
+    if loading_account(app.account) || saving_account(app.account) || past_busy(app.flow) {
         account_status(mut app,"通信の完了後にもう一度お試しください",false)
         return
     }
@@ -300,7 +285,6 @@ priv fn account_request(mut app:App,mode:AccountMode) needs {Win,Callbacks,Com,s
 }
 priv fn service_account(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
     reap(mut app.account.stale,.Ready)
-    if clearing_account(app.account) {finish_logout(mut app)}
     if app.request is .Account(request) {
         app.request=.Idle
         account_request(mut app,request)
@@ -321,6 +305,7 @@ priv fn service_account(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
         app.account.check_wall_at=Win.ticks()+5000
         if wall_ms()/1000>=app.account.expires {expired_login(mut app)}
     }
+    service_account_save(mut app)
     forget_account_comments(mut app)
     if app.close_after_clear && !clearing_account(app.account) {
         app.close_after_clear=false

@@ -1,0 +1,127 @@
+namespace player
+
+// The history opt-in and its records are ordered together. In particular,
+// an enable must reach disk before a worker may publish its first record.
+@derive(Copy,Eq)
+priv enum ProfilePart { Preferences, Shelf, Recording }
+priv struct ProfileSave {
+    job:Job=Job {}
+    part:ProfilePart=.Preferences
+    preferences:bool=false
+    submitted:Vec<WatchUpdate>=[]
+}
+@derive(std.Json)
+priv struct ProfileWrite {
+    doc:Document
+    value:str=""
+    updates:Vec<WatchUpdate>=[]
+    permission:Document=Document {}
+    stop:u64=0
+}
+
+priv fn profile_pending(app:App) -> bool {
+    app.profile_save.preferences || app.shelf.dirty || app.shelf.pending.len()!=0
+}
+priv fn capture_profile(mut app:App) -> ProfileWrite needs {Win} {
+    if app.profile_save.preferences {
+        app.profile_save.preferences=false
+        app.profile_save.part=.Preferences
+        return ProfileWrite {doc:app.preferences.clone(),value:std.json.encode(app.m.preferences)}
+    }
+    if app.shelf.dirty {
+        app.shelf.dirty=false
+        app.profile_save.part=.Shelf
+        return ProfileWrite {doc:app.shelf.store.clone(),value:std.json.encode(app.shelf.data)}
+    }
+    app.profile_save.part=.Recording
+    app.shelf.stop=Win.create_event(0,1,0,0)
+    app.profile_save.submitted=std.mem.replace(mut app.shelf.pending,[])
+    ProfileWrite {doc:app.shelf.store.clone(),updates:app.profile_save.submitted.clone(),
+        permission:app.preferences.clone(),stop:app.shelf.stop}
+}
+
+priv fn write_profile(move q:ProfileWrite) -> str needs {Win} {
+    if q.updates.len()==0 {
+        if !save_doc(mut q.doc,q.value) {return ""}
+    } else {
+        if q.stop==0 || cancelled(q.stop) || !read_preferences(mut q.permission).history {return ""}
+        let next=shelf_data(mut q.doc)
+        if !q.doc.writable {return ""}
+        apply_watch_updates(mut next,q.updates)
+        if !data_valid(next) {return ""}
+        let guard=CommitGuard {stop:q.stop,permission:.Some(move q.permission)}
+        if !save_guarded(mut q.doc,std.json.encode(next),guard) {return ""}
+    }
+    move q.doc.raw
+}
+@c_fn("bc_profile_save")
+pub fn profile_save_worker(block:u64) -> u32 {
+    provide {Win} {provide {std.Unsafe} {
+        let q=std.json.decode_bytes<ProfileWrite>(input_copy(block)) ?? return 1u32
+        publish_result(block,std.bytes.of_str(write_profile(move q)))
+        0u32
+    }}
+}
+
+priv fn accept_profile(mut app:App,move raw:str) needs {Win} {
+    if app.profile_save.part==.Preferences {
+        if raw!="" {app.preferences.raw=move raw;return}
+        app.profile_save.preferences=false
+        app.m.preferences=read_preferences(mut app.preferences)
+        app.m.preferences.history=false
+        app.preferences.writable=false
+        stop_tracking_history(mut app.shelf)
+        tell(mut app.m,"プレーヤー設定を保存できません。今回は履歴の記録を停止しました",true)
+    } else {
+        let updates=std.mem.replace(mut app.profile_save.submitted,[])
+        let stopped=cancelled(app.shelf.stop)
+        if app.shelf.stop!=0 {
+            let _=Win.shut(app.shelf.stop)
+            app.shelf.stop=0
+        }
+        let saved=raw!=""
+        if saved {app.shelf.store.raw=move raw}
+        // A delete or opt-out can race the last rename. Keep the committed
+        // baseline for the next edit, but never reinsert a removed entry.
+        if stopped {return}
+        if saved {
+            if app.profile_save.part==.Recording {
+                apply_watch_updates(mut app.shelf.data,updates)
+                for update in updates {if update.start {app.shelf.revision+=1;break}}
+                refresh_dialogs(mut app)
+            }
+            return
+        }
+        stop_tracking_history(mut app.shelf)
+        app.shelf.dirty=false
+        app.shelf.data=shelf_data(mut app.shelf.store)
+        app.shelf.store.writable=false
+        app.shelf.warning=LIBRARY_ERROR
+        app.shelf.undo=.None
+        app.shelf.revision+=1
+        tell(mut app.m,LIBRARY_ERROR,true)
+    }
+    app.s.dirty=true
+    refresh_dialogs(mut app)
+}
+priv fn finish_profile(mut app:App) needs {Win,std.Unsafe} {
+    let raw=std.bytes.to_str(collect(mut app.profile_save.job,.Receive)) ?? ""
+    accept_profile(mut app,move raw)
+}
+priv fn service_profile(mut app:App) needs {Win,Callbacks,std.Unsafe} {
+    if app.profile_save.job.thread!=0 {
+        if !ready_job(app.profile_save.job) {return}
+        finish_profile(mut app)
+    }
+    if !profile_pending(app) {return}
+    let q=capture_profile(mut app)
+    app.profile_save.job=submit(Callbacks.profile_save_fn().raw(),std.json.encode(q))
+    if app.profile_save.job.thread==0 {accept_profile(mut app,"")}
+}
+priv fn drain_profile(mut app:App) needs {Win,std.Unsafe} {
+    if app.profile_save.job.thread!=0 {finish_profile(mut app)}
+    while profile_pending(app) {
+        let q=capture_profile(mut app)
+        accept_profile(mut app,write_profile(move q))
+    }
+}

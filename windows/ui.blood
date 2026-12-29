@@ -215,6 +215,16 @@ priv fn refresh_size(mut s:Screen,mut g:Graphics) -> bool needs { Win,Com,std.Un
     s.height=y.to_f32()/scale
     resize_graphics(mut g,x,y)
 }
+priv fn refresh_player_size(mut app:App) -> bool needs {Win,Com,std.Unsafe} {
+    let old_w=app.g.px
+    let old_h=app.g.py
+    if !refresh_size(mut app.s,mut app.g) {return false}
+    if app.g.px!=old_w || app.g.py!=old_h {
+        clear_images(mut app.images)
+        clear_overlay(mut app.p.overlay)
+    }
+    true
+}
 priv fn end_screen(mut s:Screen) needs { Win,Com,std.Unsafe } {
     clear_labels(mut s)
     if s.hwnd!=0 && Win.is_window(s.hwnd)!=0 { let _=Win.destroy(s.hwnd) }

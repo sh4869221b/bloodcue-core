@@ -1,0 +1,252 @@
+namespace player
+
+// One producer per source reader. The first word of the native block is
+// the zero-initialized SRW lock, followed by the header and a bounded ring.
+// No Blood-owned allocation, graphics context or voice crosses threads.
+@derive(Copy)
+priv struct DecodedPacket {
+    ptr:u64
+    info:SampleInfo
+    start:u64
+    finish:u64
+    depth:u64
+}
+@derive(Copy)
+priv struct SampleQueue {
+    reader:u64
+    stream:MediaStream
+    adaptive:bool
+    clock:ReadClock
+    slots:u64
+    limit:u64
+    wake:u64
+    idle:u64
+    serial:u64=0
+    head:u64=0
+    count:u64=0
+    reading:bool=false
+    held:bool=false
+    stop:bool=false
+    failed:bool=false
+    end:bool=false
+    changed:bool=false
+    format:bool=false
+}
+
+// The software decoder can retain up to 400 ms at 60 fps. Avoid a large
+// queue at high resolutions and return scarce DXVA surfaces promptly.
+priv fn picture_reserve(v:Video) -> u64 {
+    if v.path is .Hardware || v.cpu.source.len()==0 {return 1}
+    std.num.max(1u64,std.num.min(24u64,67108864u64/v.cpu.source.len()))
+}
+
+priv fn decode_packet(reader:u64,stream:MediaStream,clock:ReadClock,index:u64,depth:u64) -> DecodedPacket
+    needs {Win,Com,std.Unsafe} fails {SampleFailure}
+{
+    let start=sample_begin(clock,index)
+    let sample=read_sample(reader,stream)?
+    let finish=if start!=0 {std.perf.now_ns()} else {0u64}
+    let info=sample.info
+    DecodedPacket {ptr:take_buffer(move sample),info,start,finish,depth}
+}
+
+priv fn release_packets(q:SampleQueue) needs {Com,std.Unsafe} {
+    let slots=std.ffi.Ptr.from_raw<DecodedPacket>(q.slots)
+    for i in 0..q.count {release(slots.read_at((q.head+i)%q.limit).ptr)}
+}
+
+priv fn queue_packet(mut q:SampleQueue,packet:DecodedPacket) needs {std.Unsafe} {
+    let stored=packet
+    if q.stream is .Video {
+        // A format change can precede its first picture by empty ticks.
+        // Do not read beyond that picture until the UI queries its type.
+        q.changed=q.changed || packet.info.changed
+        stored.info.changed=q.changed && packet.ptr!=0
+        if stored.info.changed {q.changed=false}
+    }
+    q.format=stored.info.changed
+    q.end=stored.info.end
+    std.ffi.MutPtr.from_raw<DecodedPacket>(q.slots).write_at((q.head+q.count)%q.limit,stored)
+    q.count+=1
+}
+
+@c_fn("bc_read_samples")
+pub fn read_samples(block:u64) -> u32 {
+    provide {std.Unsafe} {provide {Win,Com} {
+        let ptr=std.ffi.MutPtr.from_raw<SampleQueue>(block+8)
+        if Win.co(0,0)<0 {
+            Win.srw_lock(block)
+            let q=ptr.read()
+            q.failed=true
+            ptr.write(q)
+            Win.srw_unlock(block)
+            return 1u32
+        }
+        defer {Win.unco()}
+        loop {
+            Win.srw_lock(block)
+            let q=ptr.read()
+            if q.stop {
+                let reader=q.reader
+                q.reader=0
+                ptr.write(q)
+                Win.srw_unlock(block)
+                release_packets(q)
+                if q.adaptive {flush_stream(reader)}
+                release(reader)
+                return 0u32
+            }
+            if q.held || q.count==q.limit || q.end || q.failed || q.format {
+                Win.srw_unlock(block)
+                if Win.wait(q.wake,0xffffffff)!=0 {return 1u32}
+                continue
+            }
+            q.reading=true
+            q.serial+=1
+            ptr.write(q)
+            Win.srw_unlock(block)
+            let result=try decode_packet(q.reader,q.stream,q.clock,q.serial-1,q.count)
+            Win.srw_lock(block)
+            let out=ptr.read()
+            out.reading=false
+            match result {
+                .Err(_) => out.failed=true
+                .Ok(packet) => queue_packet(mut out,packet)
+            }
+            ptr.write(out)
+            if out.held {let _=Win.signal(out.idle)}
+            Win.srw_unlock(block)
+        }
+        0u32
+    }}
+}
+
+priv fn start_reads(reader:u64,stream:MediaStream,adaptive:bool,limit:u64,clock:ReadClock) -> Job
+    needs {Win,Callbacks,std.Unsafe} fails {WorkerFailure}
+{
+    let wake=Win.create_event(0,0,0,0)
+    if wake==0 {fail .Event}
+    errdefer {let _=Win.shut(wake)}
+    let offset=8+std.mem.size_of<SampleQueue>()
+    let work=work_block(offset+limit*std.mem.size_of<DecodedPacket>())?
+    let q=SampleQueue {reader,stream,adaptive,clock,limit,slots:work.block+offset,wake,idle:work.cancel}
+    std.ffi.MutPtr.from_raw<SampleQueue>(work.block+8).write(q)
+    let job=start_worker(move work,Callbacks.read_samples_fn().raw(),0)?
+    job.notice=wake
+    job
+}
+
+// Explicit seeks keep the old queue until SetCurrentPosition succeeds.
+// Only that command can park a reader. In particular the playback pump,
+// pause, stop and source replacement never join a blocked ReadSample.
+priv fn hold_reads(job:Job) -> bool needs {Win,std.Unsafe} {
+    if job.thread==0 {return true}
+    let ptr=std.ffi.MutPtr.from_raw<SampleQueue>(job.block+8)
+    Win.srw_lock(job.block)
+    let q=ptr.read()
+    q.held=true
+    let valid=!q.reading || Win.reset_event(q.idle)!=0
+    ptr.write(q)
+    Win.srw_unlock(job.block)
+    valid && (!q.reading || Win.wait(q.idle,80)==0)
+}
+priv fn resume_reads(job:Job) needs {Win,std.Unsafe} {
+    if job.thread==0 {return}
+    let ptr=std.ffi.MutPtr.from_raw<SampleQueue>(job.block+8)
+    Win.srw_lock(job.block)
+    let q=ptr.read()
+    q.held=false
+    ptr.write(q)
+    Win.srw_unlock(job.block)
+    let _=Win.signal(job.notice)
+}
+
+// A retiring producer may still be inside a native read waiting for a
+// free surface. Hand every queued surface back before asking it to exit.
+// The outstanding read, if any, owns the slot just past the old tail.
+priv fn discard_reads(job:Job) needs {Win,Com,std.Unsafe} {
+    if job.thread==0 {return}
+    let ptr=std.ffi.MutPtr.from_raw<SampleQueue>(job.block+8)
+    Win.srw_lock(job.block)
+    let old=ptr.read()
+    let q=old
+    q.held=true
+    q.head=(old.head+old.count)%old.limit
+    q.count=0
+    q.end=false
+    q.failed=false
+    q.changed=false
+    q.format=false
+    ptr.write(q)
+    Win.srw_unlock(job.block)
+    release_packets(old)
+}
+
+priv fn retire_reader(mut old:Vec<Job>,mut job:Job,mut reader:u64) needs {Win,Com,std.Unsafe} {
+    if job.thread==0 {return}
+    discard_reads(job)
+    let ptr=std.ffi.MutPtr.from_raw<SampleQueue>(job.block+8)
+    Win.srw_lock(job.block)
+    let q=ptr.read()
+    q.stop=true
+    reader=0
+    ptr.write(q)
+    Win.srw_unlock(job.block)
+    let _=Win.signal(job.notice)
+    old.push(std.mem.replace(mut job,Job {}))
+}
+
+priv fn reap_readers(mut old:Vec<Job>,mode:Drain) needs {Win,Com,std.Unsafe} {
+    for job in mut old {
+        if mode is .Ready && !ready_job(job) {continue}
+        let block=join_worker(mut job,.Receive) ?? continue
+        // A worker which could not enter its COM apartment never took
+        // ownership of the final reference.
+        let q=std.ffi.Ptr.from_raw<SampleQueue>(block+8).read()
+        release(q.reader)
+        let _=Win.free(block)
+    }
+    old.retain { job => job.thread!=0 }
+}
+
+priv fn next_packet(job:Job,reader:u64,stream:MediaStream,mut cost:ReadCost) -> Option<DecodedPacket>
+    needs {Win,Com,std.Unsafe} fails {SampleFailure}
+{
+    if job.thread!=0 {
+        let ptr=std.ffi.MutPtr.from_raw<SampleQueue>(job.block+8)
+        Win.srw_lock(job.block)
+        let q=ptr.read()
+        if !q.held {
+            if q.count==0 {
+                Win.srw_unlock(job.block)
+                if q.failed || ready_job(job) {fail .Stream}
+                return .None
+            }
+            let packet=std.ffi.Ptr.from_raw<DecodedPacket>(q.slots).read_at(q.head)
+            q.head=(q.head+1)%q.limit
+            q.count-=1
+            ptr.write(q)
+            Win.srw_unlock(job.block)
+            if q.count+1==q.limit {let _=Win.signal(q.wake)}
+            if packet.start!=0 {observed_read(mut cost,packet,true)}
+            return .Some(packet)
+        }
+        Win.srw_unlock(job.block)
+    }
+    // Initial preroll or an explicitly accepted seek with the worker held.
+    let packet=decode_packet(reader,stream,cost.clock,cost.count,0)?
+    if packet.start!=0 {observed_read(mut cost,packet,false)}
+    .Some(packet)
+}
+
+priv fn accept_format(job:Job,limit:u64) needs {Win,std.Unsafe} {
+    if job.thread==0 {return}
+    let ptr=std.ffi.MutPtr.from_raw<SampleQueue>(job.block+8)
+    Win.srw_lock(job.block)
+    let q=ptr.read()
+    q.format=false
+    if limit<q.limit {q.limit=limit;q.head=0}
+    ptr.write(q)
+    Win.srw_unlock(job.block)
+    let _=Win.signal(job.notice)
+}

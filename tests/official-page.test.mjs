@@ -56,7 +56,8 @@ test('lifetime is bounded and the reusable session is protected by Windows',()=>
   assert.match(source('account/web_session'),/release\(web\.controller\)[\s\S]*release\(web\.env\)/);
   assert.match(source('account/protection'),/Win\.protect\(input,0,entropy,0,0,1,mut result\)/);
   assert.match(source('account/protection'),/Win\.unprotect\(input,0,entropy,0,0,1,mut result\)/);
-  assert.match(source('account'),/let persistent=value\.expires!=0/);
+  assert.match(source('account'),/app\.account\.save\.expires=value\.expires/);
+  assert.match(source('account/save'),/if expires!=0 \{q\.cipher=proof\.cipher\.clone\(\)\}/);
 });
 test('no login capability in public, thumbnail, or fragment requests',()=>{
   assert.deepEqual(used(/\bCookie: user_session=/),['bloodcue-core/windows/account/native_api.blood']);

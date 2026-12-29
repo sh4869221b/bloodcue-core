@@ -1,0 +1,147 @@
+namespace player
+
+@derive(Copy,Eq,std.Json)
+priv enum AccountChange { Confirm, Expire, Logout }
+
+// A logout can supersede a confirmation already writing to disk. Keep the
+// writer for its disk baselines, but never activate that candidate again.
+priv struct AccountSave {
+    requested:Option<AccountChange>=.None
+    issued:AccountChange=.Confirm
+    job:Job=Job {}
+    expires:u64=0
+    queued:u64=0
+}
+@derive(std.Json)
+priv struct AccountWrite {
+    change:AccountChange
+    settings:Document
+    session:Document
+    config:Settings
+    cipher:str=""
+    trace:bool
+}
+@derive(std.Json)
+priv struct AccountResult {
+    settings:str=""
+    session:str=""
+    reserved:bool=false
+    restore:bool=false
+    ok:bool=false
+}
+priv fn saving_account(a:Account) -> bool {a.save.requested is .Some(_)}
+priv fn queue_account_save(mut app:App,change:AccountChange) {
+    app.account.save.requested=.Some(change)
+    app.account.save.queued=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
+}
+priv fn login_settings(mut q:AccountWrite,preference:SessionPreference) -> bool needs {Win} {
+    set_session_preference(mut q.config,preference)
+    let start=if q.trace {std.perf.now_ns()} else {0u64}
+    let ok=save_doc(mut q.settings,std.json.encode(q.config))
+    if q.trace {
+        let now=std.perf.now_ns()
+        log("cost=account ui=${Win.is_gui_thread(0)!=0} at_us=${now/1000} settings_us=${(now-start)/1000}")
+    }
+    ok
+}
+priv fn login_document(mut q:AccountWrite) -> bool needs {Win} {
+    let start=if q.trace {std.perf.now_ns()} else {0u64}
+    let ok=save_doc(mut q.session,if q.cipher=="" {"{}"} else {q.cipher})
+    if q.trace {
+        let now=std.perf.now_ns()
+        log("cost=account ui=${Win.is_gui_thread(0)!=0} at_us=${now/1000} session_us=${(now-start)/1000}")
+    }
+    ok
+}
+priv fn write_account(move q:AccountWrite) -> AccountResult needs {Win} {
+    let result=AccountResult {}
+    match q.change {
+        .Confirm=>{
+            let stored=login_document(mut q)
+            result.restore=stored && q.cipher!=""
+            result.ok=login_settings(mut q,if result.restore {.Restore} else {.Forget}) && stored
+        }
+        .Expire=>{
+            let disabled=login_settings(mut q,.Forget)
+            result.ok=(q.session.raw=="" || login_document(mut q)) && disabled
+        }
+        .Logout=>{
+            // A crash after the first commit must leave restoration disabled.
+            result.reserved=login_settings(mut q,.PendingClear)
+            result.ok=result.reserved && login_document(mut q) && login_settings(mut q,.Forget)
+        }
+    }
+    result.settings=move q.settings.raw
+    result.session=move q.session.raw
+    move result
+}
+@c_fn("bc_account_save")
+pub fn account_save_worker(block:u64) -> u32 {
+    provide {Win} {provide {std.Unsafe} {
+        let q=std.json.decode_bytes<AccountWrite>(input_copy(block)) ?? return 1u32
+        publish_result(block,std.json.encode(write_account(move q)))
+        0u32
+    }}
+}
+priv fn accept_account_save(mut app:App,move result:AccountResult) needs {Win,Com,std.Unsafe} {
+    if result.settings!="" {app.m.store.raw=move result.settings}
+    if result.session!="" {app.account.store.raw=move result.session}
+    let change=app.account.save.issued
+    if app.account.save.requested!=.Some(change) {return}
+    app.account.save.requested=.None
+    match change {
+        .Confirm=>activate_login(mut app,result.restore,result.ok)
+        .Logout=>finish_logout(mut app,result.reserved,result.ok)
+        .Expire=>{if !result.ok {settings_error(mut app)}}
+    }
+}
+priv fn collect_account_save(mut app:App) needs {Win,Com,std.Unsafe} {
+    let bytes=collect(mut app.account.save.job,.Receive)
+    let result=std.json.decode_bytes<AccountResult>(bytes) ?? AccountResult {}
+    accept_account_save(mut app,move result)
+}
+priv fn capture_account_save(mut app:App) -> Option<AccountWrite> needs {Win,Com,std.Unsafe} {
+    let .Some(change)=app.account.save.requested else {return .None}
+    let q=AccountWrite {change,settings:app.m.store.clone(),session:app.account.store.clone(),
+        config:saved_config(app.m),trace:app.p.stats.trace}
+    if change==.Confirm {
+        let expires=app.account.save.expires
+        if expires!=0 && wall_ms()/1000>=expires {
+            app.account.save.requested=.None
+            if app.account.candidate.take() is .Some(proof) {reject_proof(mut app,proof)}
+            return .None
+        }
+        let .Some(proof)=app.account.candidate else {app.account.save.requested=.None;return .None}
+        if expires!=0 {q.cipher=proof.cipher.clone()}
+    }
+    if q.trace && app.account.save.queued!=0 {
+        let now=std.perf.now_ns()
+        log("cost=account ui=true at_us=${now/1000} queued_us=${(now-app.account.save.queued)/1000}")
+    }
+    app.account.save.issued=change
+    .Some(move q)
+}
+priv fn service_account_save(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
+    if !saving_account(app.account) {return}
+    if app.account.save.job.thread!=0 {
+        if !ready_job(app.account.save.job) {return}
+        collect_account_save(mut app)
+    }
+    if app.autosave.job.thread!=0 {
+        if !ready_job(app.autosave.job) {return}
+        finish_autosave(mut app)
+    }
+    let .Some(q)=capture_account_save(mut app) else {return}
+    app.account.save.job=submit(Callbacks.account_save_fn().raw(),std.json.encode(q))
+    if app.account.save.job.thread==0 {accept_account_save(mut app,AccountResult {})}
+}
+// Only explicit save/stop and application shutdown may wait for writers.
+priv fn drain_account_save(mut app:App) needs {Win,Com,std.Unsafe} {
+    if !saving_account(app.account) {return}
+    finish_autosave(mut app)
+    if app.account.save.job.thread!=0 {collect_account_save(mut app)}
+    while saving_account(app.account) {
+        let .Some(q)=capture_account_save(mut app) else {continue}
+        accept_account_save(mut app,write_account(move q))
+    }
+}

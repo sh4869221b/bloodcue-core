@@ -97,7 +97,7 @@ priv fn ime_owns_key(h:u64,key:u64) -> bool needs {Win} {
     defer {let _=Win.ime_release(h,ctx)}
     Win.ime_composition(ctx,8,0,0)>0
 }
-priv fn pump(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
+priv fn pump(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } fails {PlaybackFailure} {
     let msg:[u64;6]=[0;6]
     for i in 0..128u64 {
         if Win.peek(mut msg,0,0,0,1)==0 {break}
@@ -135,7 +135,7 @@ priv fn pump(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
             }
             if key==65 && Win.key(17)<0 {let _=Win.send_msg(h,0xb1,0,BAD_HANDLE);continue}
         }
-        if moving_message(id,key) && dispatch_child_drag(mut app,msg) {continue}
+        if moving_message(id,key) && dispatch_window_drag(mut app,msg)? {continue}
         if h!=0 && h!=app.s.hwnd && h!=app.s.edit && route_dialog(mut app,h,id,key,l) {
             if app.request is .Account(.Logout) {return}
             continue

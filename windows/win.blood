@@ -217,6 +217,7 @@ priv extern service Win {
     fn close(arg0: u64) -> i32 = "WinHttpCloseHandle"
     fn create_event(a: u64, manual: i32, initial: i32, name: u64) -> u64 = "CreateEventW"
     fn signal(h: u64) -> i32 = "SetEvent"
+    fn reset_event(h:u64) -> i32 = "ResetEvent"
     fn last_error() -> u32 = "GetLastError"
     fn thread(arg0: u64, arg1: u64, arg2: u64, arg3: u64, arg4: u32, arg5: u64) -> u64 = "CreateThread"
     fn wait(arg0: u64, arg1: u32) -> u32 = "WaitForSingleObject"
@@ -325,6 +326,8 @@ priv extern service Com {
 }
 priv extern service Callbacks {
     @c_symbol("bc_autosave") fn autosave_fn() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("bc_profile_save") fn profile_save_fn() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("bc_account_save") fn account_save_fn() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("bc_modal") fn modal_fn() -> std.ffi.CFn<fn(u64)>
     @c_symbol("bn_picker") fn picker_fn() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("bc_catalog") fn catalog_fn() -> std.ffi.CFn<fn(u64) -> u32>
@@ -337,6 +340,7 @@ priv extern service Callbacks {
     @c_symbol("bn_web_query") fn web_query() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
     @c_symbol("bn_thumbnail") fn thumbnail_fn() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("bn_open") fn open_fn() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("bc_read_samples") fn read_samples_fn() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("bc_live_window") fn live_window_fn() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>
     @c_symbol("bc_live_query") fn live_query_fn() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
     @c_symbol("bc_live_add") fn live_add_fn() -> std.ffi.CFn<fn(u64) -> u32>

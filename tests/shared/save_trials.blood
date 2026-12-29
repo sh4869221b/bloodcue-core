@@ -65,7 +65,8 @@ priv fn probe_save_trial(mut app:App,kind:str) -> bool needs {Win,Callbacks,Com,
     let last=app.p.stats.last
     let picture_gap=0u64
     let minimum=app.p.a.count
-    while Win.ticks()-start<duration || app.autosave.job.thread!=0 {
+    while Win.ticks()-start<duration || app.autosave.job.thread!=0 ||
+        app.profile_save.job.thread!=0 || profile_pending(app) {
         let previous=app.p.v.uploaded
         if (player_step(mut app,start) ?? return false) is .Exit || Win.ticks()-start>duration+4000 {return false}
         if app.p.v.uploaded!=previous {

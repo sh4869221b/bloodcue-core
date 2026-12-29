@@ -20,6 +20,45 @@ priv fn sample_begin(clock:ReadClock,index:u64) -> u64 needs {Win} {
     start
 }
 
+priv fn arm_reader(job:Job,clock:ReadClock) needs {Win,std.Unsafe} {
+    if job.thread==0 {return}
+    let ptr=std.ffi.MutPtr.from_raw<SampleQueue>(job.block+8)
+    Win.srw_lock(job.block)
+    let q=ptr.read()
+    q.clock=clock
+    q.serial=0
+    ptr.write(q)
+    Win.srw_unlock(job.block)
+}
+
+// Stop while a real source reader is outstanding. Retiring the voice
+// must not destroy a pending sample or join its worker in the UI pump.
+priv fn stop_during_read(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let muted=app.m.config.muted
+    let worker=app.p.a.queue.thread
+    let begin=Win.ticks()
+    arm_reader(app.p.a.queue,ReadClock {trace:true,hwnd:app.s.hwnd,delay:700})
+    while muted==app.m.config.muted {
+        if !advance_test(mut app,0) || Win.ticks()-begin>2000 {return false}
+    }
+    let voice=app.p.a.voice
+    let at=std.perf.now_ns()
+    if attempt_seek(mut app,0) || app.p.a.voice!=voice || app.p.t.state!=.Playing {return false}
+    let stop=std.perf.now_ns()
+    control_playback(mut app,.Stop)
+    let took=(std.perf.now_ns()-stop)/1000
+    let seek=(stop-at)/1000
+    let pending=for job in app.p.retired {
+        if job.thread==worker {break !ready_job(job)}
+    } else {false}
+    log("probe=reader-seek-refused-us-$seek-stop-us-$took-retired-$pending")
+    if !pending || seek>=220000 || took>=220000 || app.m.media!="" || app.p.a.voice!=0 {return false}
+    while app.p.retired.len()!=0 {
+        if !advance_test(mut app,5) || Win.ticks()-begin>4000 {return false}
+    }
+    true
+}
+
 priv fn probe_reader_trial(mut app:App,kind:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     let delay=std.text.parse_u64(env("BLOODCUE_STALL_MS")) ?? 0u64
     let starve=kind=="read-empty" && delay!=0
@@ -35,10 +74,12 @@ priv fn probe_reader_trial(mut app:App,kind:str) -> bool needs {Win,Callbacks,Co
     app.p.stats.peak_us=0
     app.p.stats.peak_lag=0
     app.p.stats.cost=FrameCost {}
-    app.p.a.reads=ReadCost {}
-    app.p.v.reads=ReadCost {}
+    app.p.a.reads=ReadCost {clock:ReadClock {trace:true}}
+    app.p.v.reads=ReadCost {clock:ReadClock {trace:true}}
     let clock=ReadClock {trace:true,hwnd:app.s.hwnd,delay:delay.to_u32(),index:if video {60u64} else {24u64}}
     if video {app.p.v.reads.clock=clock} else {app.p.a.reads.clock=clock}
+    arm_reader(app.p.v.queue,app.p.v.reads.clock)
+    arm_reader(app.p.a.queue,app.p.a.reads.clock)
     let began=std.perf.now_ns()
     let input=0u64
     let low=app.p.a.count
@@ -78,11 +119,14 @@ priv fn probe_reader_trial(mut app:App,kind:str) -> bool needs {Win,Callbacks,Co
     let costs=app.p.stats.peak_cost
     let lag=app.p.stats.peak_lag
     let presents=app.p.stats.presents-first
-    log("cost=reader delay_ms=$delay worker=false video=$video read_start_us=${slow.begin/1000} read_end_us=${end/1000} audio_us=${a.elapsed/1000} video_us=${v.elapsed/1000} pcm_us=${a.process/1000} convert_us=${v.process/1000} upload_us=${v.upload/1000} audio_reads=${a.count} video_reads=${v.count} peak_at_us=${app.p.stats.peak_at/1000} peak_audio_us=${costs.audio/1000} peak_video_us=${costs.video/1000} gap_us=$peak movie_gap_us=${gap/1000} input_ok=$sent input_us=$response frames=${frames.len()} during=$during after=$after presents=$presents low=$low underruns=$stalls refill=$refill lag_ms=$lag clock_ms=${app.p.t.media/10000} video_ms=${pts/10000} comment_ms=${app.p.stats.comment_ms}")
-    if !sent || response>=220000 || peak>=220000 || a.count==0 || v.count==0 ||
+    let worker=slow.worker
+    log("cost=reader delay_ms=$delay worker=$worker video=$video read_start_us=${slow.begin/1000} read_end_us=${end/1000} reserve=${slow.depth} audio_us=${a.elapsed/1000} video_us=${v.elapsed/1000} pcm_us=${a.process/1000} convert_us=${v.process/1000} upload_us=${v.upload/1000} audio_reads=${a.count} video_reads=${v.count} peak_at_us=${app.p.stats.peak_at/1000} peak_audio_us=${costs.audio/1000} peak_video_us=${costs.video/1000} gap_us=$peak movie_gap_us=${gap/1000} input_ok=$sent input_us=$response frames=${frames.len()} during=$during after=$after presents=$presents low=$low underruns=$stalls refill=$refill lag_ms=$lag clock_ms=${app.p.t.media/10000} video_ms=${pts/10000} comment_ms=${app.p.stats.comment_ms}")
+    if !worker || !sent || response>=220000 || peak>=220000 || a.count==0 || v.count==0 ||
         frames.len()<12 || app.p.a.count==0 || !app.p.a.running || app.m.refill.visible ||
         app.p.t.media<bloodcue.SECOND || pts+bloodcue.SECOND/5<app.p.t.media {return false}
     if delay!=0 && after<6 {return false}
-    if starve {return low==0 && stalls>0 && (delay<1300 || ACCEPT_FILES || refill)}
+    if starve {
+        return low==0 && stalls>0 && (delay<1300 || ACCEPT_FILES || refill) && stop_during_read(mut app)
+    }
     gap<220000000 && stalls==0 && (delay==0 || during>0)
 }

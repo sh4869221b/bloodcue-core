@@ -1,5 +1,48 @@
 namespace player
 
+priv fn probe_account_order(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let value=SessionValue {value:PROBE_LOGIN,expires:wall_ms()/1000+3600}
+    let .Some(proof)=protect_login(value,app.account.binding) else {return false}
+    finish_autosave(mut app)
+    app.account.phase=.Checking
+    app.account.candidate=.Some(proof.clone())
+    finished_check(mut app,.Ready)
+    service_account_save(mut app)
+    if app.account.save.job.thread==0 || signed_in(app.account) || app.m.config.restore_login {return false}
+    // Re-edit an unrelated field, then log out before taking the completed
+    // write. The old confirmation must not overwrite either new decision.
+    let density=app.m.config.density
+    app.m.config.density=!density
+    mark_dirty(mut app)
+    service_autosave(mut app,app.m.dirty_since+481)
+    if app.autosave.job.thread!=0 {return false}
+    account_request(mut app,.Logout)
+    let rev=app.account.revision
+    if !wait_session(mut app) || signed_in(app.account) || app.account.revision!=rev ||
+        app.m.config.restore_login || app.m.config.clear_login || app.m.config.density==density ||
+        open_doc(app.m.store.path,app.m.store.limit).raw!=stored_settings(app.m) ||
+        open_doc(app.account.store.path,app.account.store.limit).raw!="{}" {return false}
+
+    app.m.config.density=density
+    start_check(mut app,move proof)
+    if !wait_session(mut app) || !signed_in(app.account) {return false}
+    // Refuse the erase after the reservation succeeded. The UI must stay
+    // signed out and the durable restart preference must forbid restoration.
+    let lock=writer_lock(app.account.store.path)
+    if lock==BAD_HANDLE {return false}
+    account_request(mut app,.Logout)
+    let done=wait_session(mut app)
+    let _=Win.shut(lock)
+    let doc=open_doc(app.m.store.path,app.m.store.limit)
+    if !done || signed_in(app.account) || app.m.login_status!=WEB_PURGE_ERROR ||
+        !app.m.config.clear_login || !load_settings(mut doc).clear_login || app.account.store.raw=="{}" {return false}
+    account_request(mut app,.Logout)
+    if !wait_session(mut app) || app.m.config.clear_login || app.m.config.restore_login ||
+        app.account.store.raw!="{}" || open_doc(app.account.store.path,app.account.store.limit).raw!="{}" {return false}
+    log("probe=account-order-and-clear-retry")
+    true
+}
+
 // Each transition starts just after a real settings write was submitted.
 // The synthetic response still uses a Windows-protected, profile-bound proof.
 priv fn probe_account_stalls(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
@@ -41,9 +84,10 @@ priv fn probe_account_stalls(mut app:App) -> bool needs {Win,Callbacks,Com,std.U
         } else {account_request(mut app,.Logout)}
         let dispatch=(std.perf.now_ns()-sent)/1000
         if !verify && (holds_login(app.account,prior) || app.m.config.restore_login) {return false}
-        while Win.ticks()-start<1100 || loading_account(app.account) || clearing_account(app.account) {
+        while Win.ticks()-start<1100 || loading_account(app.account) || saving_account(app.account) {
             if (player_step(mut app,start) ?? return false) is .Exit || Win.ticks()-start>5000 {return false}
             if !verify && (signed_in(app.account) || app.m.config.restore_login) {return false}
+            if verify && saving_account(app.account) && signed_in(app.account) {return false}
         }
         let gap=app.p.stats.peak_us
         let updates=app.p.v.uploaded-frames

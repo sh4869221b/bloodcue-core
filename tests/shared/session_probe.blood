@@ -91,7 +91,8 @@ priv fn wait_session(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     let start=Win.ticks()
     loop {
         if !advance_test(mut app,20) || !no_browser(app) {return false}
-        if !loading_account(app.account) && !clearing_account(app.account) && app.request==.Idle {return true}
+        if !loading_account(app.account) && !clearing_account(app.account) &&
+            !saving_account(app.account) && app.request==.Idle {return true}
         if Win.ticks()-start>=10000 {return false}
     }
     false
@@ -130,7 +131,8 @@ priv fn session_step(mut app:App,stage:str) -> bool needs {Win,Callbacks,Com,std
         if signed_in(app.account) || app.m.config.restore_login || app.m.config.clear_login {return false}
         if stage=="cleared" && app.account.store.raw!="{}" {return false}
         app.request=ui_request(CHECK_LOGIN)
-        return wait_session(mut app) && !signed_in(app.account)
+        if !wait_session(mut app) || signed_in(app.account) {return false}
+        return stage!="cleared" || probe_account_order(mut app)
     }
     if !signed_in(app.account) {log("probe=native-verification-failed");return false}
     if stage=="transient" {return !app.m.config.restore_login && app.account.store.raw=="{}"}

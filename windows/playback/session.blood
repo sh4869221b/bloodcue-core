@@ -133,11 +133,26 @@ priv fn start_playback(mut app:App) needs { Win,Com,std.Unsafe } {
     report(app.p,"start")
     mark_dirty(mut app)
 }
-priv fn advance_player(mut app:App) needs { Win,Com,std.Unsafe } {
+priv fn advance_player(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
     if app.start_pending || app.m.media=="" || app.p.t.state != .Playing {return}
     app.p.a.reads.clock.trace=app.p.stats.trace
     app.p.v.reads.clock.trace=app.p.stats.trace
     let had_voice=app.p.audio_ok && app.p.t.source==.Voice
+    let adaptive=!ACCEPT_FILES && app.p.pin==0
+    if had_voice && !app.p.a.eof && app.p.a.queue.thread==0 {
+        app.p.a.queue=start_reads(app.p.a.reader,.Audio,adaptive,2,app.p.a.reads.clock) ?? Job {}
+        if app.p.a.queue.thread==0 {lose_audio(mut app.p)}
+    }
+    if !app.p.v.eof && app.p.v.queue.thread==0 {
+        let limit=picture_reserve(app.p.v)
+        app.p.v.queue=start_reads(app.p.v.reader,.Video,adaptive,limit,app.p.v.reads.clock) ?? Job {}
+        if app.p.v.queue.thread==0 {
+            pause(mut app.p,true)
+            after_play(mut app,false)
+            tell(mut app.m,"映像の読み取りを開始できません",true)
+            return
+        }
+    }
     let start=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
     tick(mut app.p)
     let audio=if app.p.stats.trace {std.perf.now_ns()} else {0u64}

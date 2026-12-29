@@ -33,7 +33,10 @@ priv struct WatchLibrary {
     undo:Option<UndoEntry>=.None
     revision:u64=1
     previous:u64=0
-    active:Option<Locator>=.None
+    active:Option<Saved>=.None
+    pending:Vec<WatchUpdate>=[]
+    stop:u64=0
+    dirty:bool=false
     progress_at:u64=0
     warning:str=""
 }
@@ -90,11 +93,12 @@ priv fn load_shelf(mut app:App) needs {Win} {
     }
 }
 priv fn publish_shelf(mut shelf:WatchLibrary,move next:LibraryData,structural:bool) -> bool needs {Win} {
-    if !data_valid(next) || !save_doc(mut shelf.store,std.json.encode(next)) {
+    if !shelf.store.writable || !data_valid(next) {
         shelf.warning=LIBRARY_ERROR
         return false
     }
     shelf.data=move next
+    shelf.dirty=true
     shelf.warning=""
     if structural {shelf.revision+=1}
     true
@@ -130,9 +134,12 @@ priv fn remove_item(mut shelf:WatchLibrary,index:u64,history:bool) -> bool needs
     let removed=if history {next.recent.try_remove(index)} else {next.pins.try_remove(index)}
     let .Some(item)=removed else {return false}
     if !publish_shelf(mut shelf,move next,true) {return false}
-    if history && shelf.active is .Some(loc) && same_locator(loc,item.locator) {
-        shelf.active=.None
-        shelf.previous=0
+    if history {
+        cancel_recording(mut shelf)
+        if shelf.active is .Some(row) && same_locator(row.locator,item.locator) {
+            shelf.active=.None
+            shelf.previous=0
+        }
     }
     shelf.undo=.Some(UndoEntry {item:move item,index,history})
     true
@@ -163,7 +170,7 @@ priv fn purge_recent(mut shelf:WatchLibrary,days:u64,now:u64) -> bool needs {Win
     if !publish_shelf(mut shelf,move next,true) {return false}
     shelf.undo=.None
     shelf.previous=0
-    shelf.active=.None
+    stop_tracking_history(mut shelf)
     true
 }
 priv fn search_entries(items:[Saved],text:str) -> Vec<u64> {
