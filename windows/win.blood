@@ -134,6 +134,7 @@ priv extern service Win {
     fn drive(@ptr arg0: [u16]) -> u32 = "GetDriveTypeW"
     fn mkdir(@ptr arg0: [u16], arg1: u64) -> i32 = "CreateDirectoryW"
     fn flush(arg0: u64) -> i32 = "FlushFileBuffers"
+    fn is_gui_thread(convert:i32) -> i32 = "IsGUIThread"
     fn file_read(arg0: u64, @ptr mut arg1: [u8], arg2: u32, @ptr mut arg3: [u32], arg4: u64) -> i32 = "ReadFile"
     fn file_info(arg0: u64, @ptr mut arg1: [u32]) -> i32 = "GetFileInformationByHandle"
     fn create_file(@ptr arg0: [u16], arg1: u32, arg2: u32, arg3: u64, arg4: u32, arg5: u32, arg6: u64) -> u64 = "CreateFileW"

@@ -1,0 +1,69 @@
+namespace player
+
+// Each transition starts just after a real settings write was submitted.
+// The synthetic response still uses a Windows-protected, profile-bound proof.
+priv fn probe_account_stalls(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    app.m.config.offline=false
+    if !advance_test(mut app,240) || !no_browser(app) {return false}
+    let ok=true
+    for step in [1u64,2,3,4] {
+        let verify=step==1 || step==3
+        if verify {
+            let value=SessionValue {value:PROBE_LOGIN,expires:wall_ms()/1000+3600}
+            let .Some(proof)=protect_login(value,app.account.binding) else {return false}
+            app.account.phase=.Checking
+            app.account.candidate=.Some(move proof)
+        }
+        let prior=issued_login(app.account)
+        if !verify && prior is .None {return false}
+        app.m.config.density=!app.m.config.density
+        mark_dirty(mut app)
+        let media=app.p.t.media
+        let video=app.p.v.pts
+        let cues=app.p.overlay.clock
+        let frames=app.p.v.uploaded
+        let shown=app.p.stats.presents
+        let underruns=app.p.a.underruns
+        let played=app.p.a.played
+        let start=Win.ticks()
+        app.p.stats.peak_us=0
+        app.p.stats.peak_lag=0
+        app.p.stats.cost=FrameCost {}
+        app.p.stats.last=std.perf.now_ns()
+        service_autosave(mut app,app.m.dirty_since+481)
+        if app.autosave.job.thread==0 {log("probe=account-no-writer");return false}
+        let sent=std.perf.now_ns()
+        if verify {finished_check(mut app,.Ready)}
+        else if step==2 {
+            app.account.expires=wall_ms()/1000
+            app.account.check_wall_at=0
+            service_account(mut app)
+        } else {account_request(mut app,.Logout)}
+        let dispatch=(std.perf.now_ns()-sent)/1000
+        if !verify && (holds_login(app.account,prior) || app.m.config.restore_login) {return false}
+        while Win.ticks()-start<1100 || loading_account(app.account) || clearing_account(app.account) {
+            if (player_step(mut app,start) ?? return false) is .Exit || Win.ticks()-start>5000 {return false}
+            if !verify && (signed_in(app.account) || app.m.config.restore_login) {return false}
+        }
+        let gap=app.p.stats.peak_us
+        let updates=app.p.v.uploaded-frames
+        let draws=app.p.stats.presents-shown
+        let delta=(app.p.t.media-media)/10000
+        let picture=(app.p.v.pts-video)/10000
+        let comments=app.p.overlay.clock-cues
+        let lost=app.p.a.underruns-underruns
+        log("cost=account trial=$step at_us=${app.p.stats.peak_at/1000} gap_us=$gap dispatch_us=$dispatch frames=$updates present=$draws clock_ms=$delta video_ms=$picture cues_ms=$comments underruns=$lost")
+        if gap>=220000 || updates<6 || draws<6 || delta<600 || picture+150<delta || comments+120<delta ||
+            app.p.t.source!=.Voice || !app.p.a.running || app.p.a.played<=played || lost!=0 {ok=false}
+        let settings=open_doc(app.m.store.path,app.m.store.limit)
+        let session=open_doc(app.account.store.path,app.account.store.limit)
+        if !settings.writable || settings.raw!=stored_settings(app.m) || settings.raw!=app.m.store.raw ||
+            !session.writable || session.raw!=app.account.store.raw || signed_in(app.account)!=verify ||
+            app.m.config.restore_login!=verify || app.m.config.clear_login || !no_browser(app) {return false}
+        if verify {
+            let .Some(ticket)=app.account.current else {return false}
+            if session.raw!=ticket.cipher || session.raw.contains(PROBE_LOGIN) {return false}
+        } else if session.raw!="{}" || app.account.current is .Some(_) {return false}
+    }
+    ok
+}

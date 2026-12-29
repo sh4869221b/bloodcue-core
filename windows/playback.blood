@@ -4,6 +4,9 @@ namespace player
 // Keep the breakdown of the same interval as peak_us, not independent maxima.
 @derive(Copy)
 priv struct FrameCost {
+    pump:u64=0
+    history:u64=0
+    account:u64=0
     dialogs:u64=0
     audio:u64=0
     video:u64=0

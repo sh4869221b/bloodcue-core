@@ -216,12 +216,25 @@ priv fn write_guarded(path: str, data: [u8], mode: WriteMode, guard: CommitGuard
     if Win.write(h, data, data.len().to_u32(), mut wrote, 0) == 0 ||
         wrote[0].to_u64() != data.len() { fail .Write }
     let start=std.perf.now_ns()
-    if Win.flush(h) == 0 { fail .Flush }
+    if !flush_document(h,path,mode) { fail .Flush }
     let flushed=std.perf.now_ns()
     commit_file(h, rename_info(path, mode), guard)?
     let now=std.perf.now_ns()
-    if now-start>=1000000 && env("BLOOD_TRACE")=="1" {
-        log("cost=write at_us=${now/1000} flush_us=${(flushed-start)/1000} rename_us=${(now-flushed)/1000}")
+    if env("BLOOD_TRACE")=="1" {
+        let kind=document_kind(path)
+        log("cost=write kind=$kind ui=${Win.is_gui_thread(0)!=0} at_us=${now/1000} flush_us=${(flushed-start)/1000} rename_us=${(now-flushed)/1000}")
+    }
+}
+
+// Fixed trace categories keep profile paths and media identifiers private.
+priv fn document_kind(path:str) -> u64 {
+    match basename(path) {
+        "saved-items.json" => 1
+        "stream.json" => 2
+        "player-preferences.json" => 3
+        "settings.json" => 4
+        "windows.json" => 5
+        _ => 0
     }
 }
 
@@ -256,6 +269,13 @@ priv fn save_doc(mut doc: Document, value: str) -> bool needs { Win } {
 priv fn save_guarded(mut doc:Document,value:str,guard:CommitGuard) -> bool needs {Win} {
     if !doc.writable || value.len()==0 || value.len()>doc.limit { return false }
     if value==doc.raw { return true }
+    let start=if env("BLOOD_TRACE")=="1" {std.perf.now_ns()} else {0u64}
+    defer {
+        if start!=0 {
+            let end=std.perf.now_ns()
+            log("cost=document kind=${document_kind(doc.path)} ui=${Win.is_gui_thread(0)!=0} at_us=${end/1000} total_us=${(end-start)/1000}")
+        }
+    }
     let lock=writer_lock(doc.path)
     if lock==BAD_HANDLE {return false}
     defer {let _=Win.shut(lock)}

@@ -79,9 +79,25 @@ priv fn set_session_preference(mut settings:Settings,choice:SessionPreference) {
 }
 priv fn save_account(mut app:App,choice:SessionPreference) -> bool needs {Win,std.Unsafe} {
     // Login changes commit to the same settings document as the playback rate.
+    let start=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
     finish_autosave(mut app)
+    let ready=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
     set_session_preference(mut app.m.config,choice)
-    save_doc(mut app.m.store,stored_settings(app.m))
+    let ok=save_doc(mut app.m.store,stored_settings(app.m))
+    if app.p.stats.trace {
+        let now=std.perf.now_ns()
+        log("cost=account ui=1 at_us=${now/1000} prior_us=${(ready-start)/1000} settings_us=${(now-ready)/1000}")
+    }
+    ok
+}
+priv fn save_session_file(mut app:App,value:str) -> bool needs {Win} {
+    let start=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
+    let ok=save_doc(mut app.account.store,value)
+    if app.p.stats.trace {
+        let now=std.perf.now_ns()
+        log("cost=account ui=1 at_us=${now/1000} session_us=${(now-start)/1000}")
+    }
+    ok
 }
 priv fn open_account(mut app:App,demo:bool) needs {Win} {
     let profile=app.m.profile
@@ -160,7 +176,7 @@ priv fn begin_logout(mut app:App) needs {Win,Com,std.Unsafe} {
 }
 priv fn finish_logout(mut app:App) needs {Win,std.Unsafe} {
     app.account.phase=.Idle
-    if !save_doc(mut app.account.store,"{}") {account_status(mut app,WEB_PURGE_ERROR,true);return}
+    if !save_session_file(mut app,"{}") {account_status(mut app,WEB_PURGE_ERROR,true);return}
     if !save_account(mut app,.Forget) {
         set_session_preference(mut app.m.config,.PendingClear)
         account_status(mut app,WEB_PURGE_ERROR,true)
@@ -195,7 +211,7 @@ priv fn start_check(mut app:App,move candidate:ProtectedLogin) needs {Win,Callba
 priv fn expired_login(mut app:App) needs {Win,Com,std.Unsafe} {
     cancel_past(mut app,true)
     let _=save_account(mut app,.Forget)
-    if app.account.store.raw!="" {let _=save_doc(mut app.account.store,"{}")}
+    if app.account.store.raw!="" {let _=save_session_file(mut app,"{}")}
     close_account(mut app,WEB_EXPIRED,false)
     tell(mut app.m,WEB_EXPIRED,false)
 }
@@ -230,7 +246,7 @@ priv fn finished_check(mut app:App,result:LoginCheck) needs {Win,Com,std.Unsafe}
         .Ready=>{
             let .Ok(value)=move inspected else {uncertain_check(mut app,WEB_VERIFY_ERROR);return}
             let persistent=value.expires!=0
-            let stored=save_doc(mut app.account.store,if persistent {proof.cipher} else {"{}"})
+            let stored=save_session_file(mut app,if persistent {proof.cipher} else {"{}"})
             let ok=save_account(mut app,if stored && persistent {.Restore} else {.Forget})
             app.account.expires=value.expires
             app.account.check_wall_at=0

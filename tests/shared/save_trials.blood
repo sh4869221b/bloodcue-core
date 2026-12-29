@@ -1,0 +1,91 @@
+namespace player
+
+// The packaged player links storage_flush.blood instead. Use a new
+// profile per run so the initial seeds (.Create) are never delayed.
+priv fn flush_document(h:u64,path:str,mode:WriteMode) -> bool needs {Win} {
+    let kind=match env("BLOODCUE_STALL_CASE") {
+        "history" => 1u64
+        "resume" => 2u64
+        "gain" => 3u64
+        "account" => 4u64
+        _ => 0u64
+    }
+    if kind!=0 && mode is .Replace && document_kind(path)==kind {
+        let delay=std.text.parse_u64(env("BLOODCUE_STALL_MS")) ?? 0u64
+        if delay==300 {Win.sleep(300)}
+    }
+    Win.flush(h)!=0
+}
+
+priv fn trial_records(app:App,history:bool,resume:bool,gain:bool) -> bool needs {Win} {
+    let shelf=open_doc(app.shelf.store.path,LIBRARY_LIMIT)
+    let data=shelf_data(mut shelf)
+    let prefs=open_doc(app.preferences.path,app.preferences.limit)
+    let p=read_preferences(mut prefs)
+    let position=if data.recent.len()==1 {data.recent[0].position} else {0u64}
+    let saved=if resume {trial_resume(app)} else {0u64}
+    let wrote=(!history || position>0) && (!resume || saved>0) &&
+        (!gain || (p.last_volume==31 && p.last_muted))
+    log("cost=stored history_ms=${position/10000} resume_ms=${saved/10000} gain=${p.last_volume} muted=${p.last_muted} wrote=$wrote")
+    wrote && shelf.writable && prefs.writable && shelf.raw==app.shelf.store.raw &&
+        prefs.raw==app.preferences.raw && p.history==history && p.keep_audio==gain &&
+        (history || data.recent.len()==0)
+}
+
+priv fn probe_save_trial(mut app:App,kind:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let history=kind=="history" || kind=="combined"
+    let resume=kind=="resume" || kind=="combined"
+    let gain=kind=="gain" || kind=="combined"
+    let long=env("BLOODCUE_STALL_SECONDS")=="65"
+    app.m.demo=false
+    trial_source(mut app)
+    app.m.config.resume=resume
+    app.m.preferences.history=history
+    if !audio_preference(mut app,gain) {return false}
+    if history {start_record(mut app)}
+    save_state(mut app)
+    if (history && app.shelf.active is .None) || !advance_test(mut app,320) {return false}
+    let start=Win.ticks()
+    let duration=if long {65000u64} else {1550u64}
+    // In short runs move the first deadline closer. The long fixture
+    // exercises the original 12 s / 15 s intervals repeatedly at both rates.
+    if !long && history {app.shelf.progress_at=start+500}
+    if !long && resume {app.m.last_save=start-11500}
+    if gain {set_gain(mut app,31,true)}
+    let first=app.p.v.uploaded
+    let shown=app.p.stats.presents
+    let media=app.p.t.media
+    let video=app.p.v.pts
+    let cues=app.p.overlay.clock
+    let before=app.p.a.underruns
+    app.p.stats.peak_us=0
+    app.p.stats.peak_lag=0
+    app.p.stats.cost=FrameCost {}
+    app.p.stats.last=std.perf.now_ns()
+    let last=app.p.stats.last
+    let picture_gap=0u64
+    let minimum=app.p.a.count
+    while Win.ticks()-start<duration || app.autosave.job.thread!=0 {
+        let previous=app.p.v.uploaded
+        if (player_step(mut app,start) ?? return false) is .Exit || Win.ticks()-start>duration+4000 {return false}
+        if app.p.v.uploaded!=previous {
+            let now=std.perf.now_ns()
+            picture_gap=std.num.max(picture_gap,(now-last)/1000)
+            last=now
+        }
+        minimum=std.num.min(minimum,app.p.a.count)
+    }
+    let delta=(app.p.t.media-media)/10000
+    let frames=app.p.v.uploaded-first
+    let presents=app.p.stats.presents-shown
+    let motion=(app.p.v.pts-video)/10000
+    let comments=app.p.overlay.clock-cues
+    let lost=app.p.a.underruns-before
+    let gap=app.p.stats.peak_us
+    let c=app.p.stats.peak_cost
+    let speed:u64=app.p.t.speed
+    log("cost=storage at_us=${app.p.stats.peak_at/1000} gap_us=$gap picture_us=$picture_gap history_us=${c.history/1000} save_us=${c.save/1000} pump_us=${c.pump/1000} account_us=${c.account/1000} frames=$frames present=$presents clock_ms=$delta video_ms=$motion cues_ms=$comments queued=$minimum underruns=$lost rate=$speed")
+    trial_records(app,history,resume,gain) && app.p.t.source==.Voice && app.p.a.running &&
+        frames>=6 && presents>=6 && delta+150>=duration*speed/100 && motion+150>=delta &&
+        comments+120>=delta && lost==0 && gap<220000 && picture_gap<220000
+}

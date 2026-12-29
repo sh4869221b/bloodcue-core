@@ -7,6 +7,25 @@ priv const LIMIT: u64 = 864000000000
 @derive(Copy)
 priv enum MediaStream { Video, Audio }
 
+// Attribute a long read to its own time interval. Decoded data processing
+// and the texture transfer can peak on different frames.
+@derive(Copy)
+priv struct ReadCost {
+    clock:ReadClock=ReadClock {}
+    count:u64=0
+    begin:u64=0
+    elapsed:u64=0
+    process:u64=0
+    upload:u64=0
+}
+priv fn observed_read(mut cost:ReadCost,start:u64,finish:u64) {
+    cost.count+=1
+    if finish-start>cost.elapsed {
+        cost.begin=start
+        cost.elapsed=finish-start
+    }
+}
+
 priv fn stream_index(stream: MediaStream) -> u32 {
     match stream { .Video => VIDEO, .Audio => AUDIO }
 }
@@ -118,6 +137,7 @@ test "a stream tick is not an error and a final sample may also change format" {
 priv enum DecodePath { Hardware, Software }
 
 priv struct Video {
+    reads:ReadCost=ReadCost {}
     path: DecodePath = .Hardware
     cpu: Software = Software {}
     view: VideoArea = VideoArea {}
@@ -200,7 +220,9 @@ priv fn frame(mut v: Video, mut g: Graphics, time: u64) -> bool needs { Win, Com
     for i in 0..reads {
         if v.pending == 0 {
             if v.eof { break }
+            let started=sample_begin(v.reads.clock,v.reads.count)
             let sample = read_sample(v.reader, .Video) ?? return false
+            if started!=0 {observed_read(mut v.reads,started,std.perf.now_ns())}
             // Transfer a sample to the pending slot. Keep earlier type-change
             // notifications until a frame with the new format is due.
             if sample.info.changed { v.changed = true }
@@ -221,11 +243,19 @@ priv fn frame(mut v: Video, mut g: Graphics, time: u64) -> bool needs { Win, Com
         if std.perf.now_ns()-start >= budget { break }
     }
     if latest != 0 {
+        let started=if v.reads.clock.trace {std.perf.now_ns()} else {0u64}
+        v.cpu.trace=v.reads.clock.trace
         let ok = match v.path {
             .Software => software_frame(mut v.cpu, g, latest),
             .Hardware => upload(g, latest)
         }
         if !ok { return false }
+        if started!=0 {
+            let elapsed=std.perf.now_ns()-started
+            let transfer=if v.path is .Software {v.cpu.transfer} else {elapsed}
+            v.reads.process=std.num.max(v.reads.process,elapsed-transfer)
+            v.reads.upload=std.num.max(v.reads.upload,transfer)
+        }
         v.pts = stamp
         v.uploaded += 1
         v.ready = true

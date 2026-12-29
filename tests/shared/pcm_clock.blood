@@ -103,6 +103,11 @@ pub fn pcm_submit(p:u64,desc:u64,_extra:u64) -> i32 {
         let v=std.ffi.MutPtr.from_raw<u64>(p)
         let count=v.read_at(5)
         if count>=32 || bytes==0 || bytes>1920 || bytes%2!=0 || data==0 {return -1}
+        // An empty voice cannot accumulate credit for PCM it has not heard.
+        if count==0 && v.read_at(1)!=0 {
+            v.write_at(2,v.read_at(3))
+            v.write_at(1,std.perf.now_ns())
+        }
         pcm_tone(p,data,bytes/2)
         let end=v.read_at(3)+bytes/2
         v.write_at(3,end)

@@ -135,6 +135,8 @@ priv fn start_playback(mut app:App) needs { Win,Com,std.Unsafe } {
 }
 priv fn advance_player(mut app:App) needs { Win,Com,std.Unsafe } {
     if app.start_pending || app.m.media=="" || app.p.t.state != .Playing {return}
+    app.p.a.reads.clock.trace=app.p.stats.trace
+    app.p.v.reads.clock.trace=app.p.stats.trace
     let had_voice=app.p.audio_ok && app.p.t.source==.Voice
     let start=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
     tick(mut app.p)

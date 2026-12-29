@@ -4,6 +4,7 @@ namespace player
 /// IXAudio2SourceVoice is not an IUnknown. DestroyVoice synchronizes the last
 /// buffer access before the queue's backing blocks are freed.
 priv struct Audio {
+    reads:ReadCost=ReadCost {}
     reader: u64 = 0
     engine: u64 = 0
     master: u64 = 0
@@ -156,7 +157,7 @@ priv fn rate_trial(a:Audio) -> Audio {
     // on the old voice. Keep its decoder and source buffer intact on failure.
     let used=consumed(a)
     let at=(used-a.first)*a.align
-    Audio {reader:a.reader,engine:a.engine,master:a.master,wave:a.wave,
+    Audio {reader:a.reader,reads:a.reads,engine:a.engine,master:a.master,wave:a.wave,
         rate:a.rate,align:a.align,fmt:a.fmt,volume:a.volume,muted:a.muted,
         raw:a.raw[at..a.raw.len()].to_vec(),decoded:a.decoded-used,
         speed:a.speed,eof:a.eof,epochs:a.epochs,
@@ -375,11 +376,15 @@ priv fn fill_audio(mut a: Audio) -> bool needs { Win, Com, std.Unsafe } {
             if !submit_hop(mut a,take) { return false }
             continue
         }
+        let started=sample_begin(a.reads.clock,a.reads.count)
         let sample = read_sample(a.reader, .Audio) ?? return false
         defer { release_sample(move sample) }
+        let decoded=if started!=0 {std.perf.now_ns()} else {0u64}
+        if started!=0 {observed_read(mut a.reads,started,decoded)}
         if sample.info.changed && !same_audio_format(a) { return false }
         a.eof = sample.info.end
         if !decode_pcm(mut a, sample) { return false }
+        if started!=0 {a.reads.process=std.num.max(a.reads.process,std.perf.now_ns()-decoded)}
     }
     true
 }

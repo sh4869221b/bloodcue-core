@@ -78,7 +78,7 @@ priv extern service DragInput {
     fn input(n:u32,@ptr data:[u64],bytes:i32) -> u32 = "SendInput"
 }
 @derive(std.Json)
-priv struct DragTest {h:u64,resize:bool,x:i32,y:i32,hit:u64}
+priv struct DragTest {h:u64,resize:bool,x:i32,y:i32,hit:u64,steps:u64,keyboard:bool}
 @derive(std.Json)
 priv struct DragResult {mouse:bool,modal:bool,captured:bool}
 
@@ -95,14 +95,14 @@ pub fn release_drag(block:u64) -> u32 {
         let q=std.json.decode_bytes<DragTest>(input_copy(block)) ?? return 1u32
         let h=q.h
         let original:[i32;2]=[0;2]
-        let desktop=env("GITHUB_ACTIONS")=="true" && env("RUNNER_ENVIRONMENT")=="github-hosted" &&
+        let desktop=!q.keyboard && env("GITHUB_ACTIONS")=="true" && env("RUNNER_ENVIRONMENT")=="github-hosted" &&
             Win.get_cursor(mut original)!=0 && own_probe_point(q) && DragInput.point(q.x,q.y)!=0
         Win.sleep(75)
         let mouse=desktop && own_probe_point(q) && test_button(2)
         let report=DragResult {mouse,modal:false,captured:false}
         if !mouse {let _=Win.post(h,0x112,if q.resize {0xf008u64} else {0xf010u64},0)}
         let tid=Win.window_tid(h,0)
-        for i in 0..14u64 {
+        for i in 0..q.steps {
             Win.sleep(46)
             if i==1 || i==4 || i==9 {
                 if mouse {
@@ -150,11 +150,18 @@ priv fn exposed_movie(app:App) -> bool needs {Win,FrameRead} {
 }
 
 priv fn moving_caption(mut app:App,id:u64,resize:bool) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
-    let h=child_hwnd(app,id)
+    caption_trial(mut app,id,resize,false)
+}
+
+priv fn caption_trial(mut app:App,id:u64,resize:bool,keyboard:bool) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    let main=id==0
+    let h=if main {app.s.hwnd} else {child_hwnd(app,id)}
     let hosted=env("GITHUB_ACTIONS")=="true" && env("RUNNER_ENVIRONMENT")=="github-hosted"
     if hosted {
         let _=Win.raise_window(h)
-        if Win.place(h,0,55,55,540,565,0x14)==0 || !advance_test(mut app,90) ||
+        let width=if main {std.num.min(850i32,Win.system_metric(0)-100)} else {540i32}
+        let height=if main {std.num.min(650i32,Win.system_metric(1)-100)} else {565i32}
+        if Win.place(h,0,55,55,width,height,0x14)==0 || !advance_test(mut app,90) ||
             !exposed_movie(app) {log("probe=covered-video-$id");return false}
         log("probe=exposed-video-$id")
     }
@@ -172,7 +179,8 @@ priv fn moving_caption(mut app:App,id:u64,resize:bool) -> bool needs {Win,Callba
     let voice=app.p.t.source==.Voice
     let played=app.p.a.played
     let underruns=app.p.a.underruns
-    let q=DragTest {h,resize,x,y,hit}
+    let steps=if main {24u64} else {14u64}
+    let q=DragTest {h,resize,x,y,hit,steps,keyboard}
     let job=submit(Callbacks.release_drag_fn().raw(),std.json.encode(q))
     if job.thread==0 {return false}
     defer {if job.thread!=0 {let _=collect(mut job,.Discard)}}
@@ -185,7 +193,9 @@ priv fn moving_caption(mut app:App,id:u64,resize:bool) -> bool needs {Win,Callba
     app.p.stats.cost=FrameCost {}
     app.p.stats.last=std.perf.now_ns()
     let during=0u64
-    while !ready_job(job) || Win.ticks()-start<900 {
+    let hold=if main {1400u64} else {900u64}
+    let end_drag=if main {1110u64} else {650u64}
+    while !ready_job(job) || Win.ticks()-start<hold {
         let prev=app.p.v.uploaded
         if (player_step(mut app,start) ?? return false) is .Exit {return false}
         let now=Win.ticks()
@@ -193,7 +203,7 @@ priv fn moving_caption(mut app:App,id:u64,resize:bool) -> bool needs {Win,Callba
         // DefWindowProc may still be nested around the player pulses.
         // Exclude the one normal frame after DispatchMessage returns.
         if now-last>160 && updates>1 {during+=updates-1}
-        else if now-start>160 && now-start<650 {during+=updates}
+        else if now-start>160 && now-start<end_drag {during+=updates}
         stall=std.num.max(stall,now-last)
         last=now
         if now-start>5000 {return false}
@@ -202,6 +212,7 @@ priv fn moving_caption(mut app:App,id:u64,resize:bool) -> bool needs {Win,Callba
     let r=std.json.decode_bytes<DragResult>(collect(mut job,.Receive)) ?? return false
     let after:[i32;4]=[0;4]
     let moved=Win.window_rect(h,mut after)!=0 && after!=box
+    let sized=after[2]-after[0]!=box[2]-box[0] || after[3]-after[1]!=box[3]-box[1]
     log("probe=resize-$resize-hit-$hit-mouse-${r.mouse}-modal-${r.modal}-capture-${r.captured}-moved-$moved-frames-$n-during-$during-max-step-$stall")
     let actual=swap_count(app.g)-shown
     let lag=app.p.stats.peak_lag
@@ -214,11 +225,32 @@ priv fn moving_caption(mut app:App,id:u64,resize:bool) -> bool needs {Win,Callba
         let c=app.p.stats.peak_cost
         log("cost=frame window=$id resize=$resize at_us=${app.p.stats.peak_at/1000} gap_us=${app.p.stats.peak_us} dialogs_us=${c.dialogs/1000} audio_us=${c.audio/1000} video_us=${c.video/1000} save_us=${c.save/1000} draw_us=${c.draw/1000} end_draw_us=${c.end_draw/1000} present_us=${c.present/1000}")
     }
+    if main {
+        let client:[i32;4]=[0;4]
+        let fit=Win.client(h,mut client)!=0 && app.g.px==client[2].to_u32() && app.g.py==client[3].to_u32()
+        let changed=pixels.len()!=0 && pixels!=movie_pixels(app.g)
+        log("probe=main-drag-resize-$resize-keyboard-$keyboard-mouse-${r.mouse}-modal-${r.modal}-capture-${r.captured}-moved-$moved-sized-$sized-fit-$fit-picture-$changed-frames-$n-during-$during-present-$actual-gap_us-${app.p.stats.peak_us}-lag-$lag-max_step-$stall")
+        if !moved || sized!=resize || !r.modal || !fit || !changed {return false}
+        if hosted && !keyboard && (!r.mouse || !r.captured) {return false}
+        if keyboard && r.mouse {return false}
+    }
     if voice && (app.p.t.source!=.Voice || app.p.a.played<=played || !app.p.a.running ||
         app.p.a.underruns!=underruns || app.p.t.media!=audio_time(app.p.a)) {return false}
-    if hosted && (!r.mouse || !r.captured || !r.modal || !moved || !exposed_movie(app)) {return false}
+    if hosted && (!main || !keyboard) && (!r.mouse || !r.captured || !r.modal || !moved || !exposed_movie(app)) {return false}
     probe_pcm_progress(app.p) && n>=6 && during>=6 && gap<220 && lag<200 && elapsed>400 && frames+120>=elapsed && comments+120>=elapsed &&
         pixels.len()!=0 && pixels!=movie_pixels(app.g) && (shown==0 || actual>=6)
+}
+
+priv fn probe_main_drag(mut app:App) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    let passed=true
+    for keyboard in [false,true] {
+        for resize in [false,true] {
+            if !attempt_seek(mut app,0) || !advance_test(mut app,200) || app.p.t.state!=.Playing {return false}
+            if !caption_trial(mut app,0,resize,keyboard) {passed=false}
+        }
+    }
+    if passed {log("contract=main-window-drag")}
+    passed
 }
 
 priv fn paused_together(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {

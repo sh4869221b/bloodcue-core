@@ -122,6 +122,7 @@ Package {
         "GetDriveTypeW",
         "CreateDirectoryW",
         "FlushFileBuffers",
+        "IsGUIThread",
         "ReadFile",
         "GetFileInformationByHandle",
         "CreateFileW",

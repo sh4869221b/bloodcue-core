@@ -6,7 +6,12 @@ param(
     [Parameter(Mandatory)][ValidateSet('Local','Stream')][string]$Product,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$Sha256,
     [switch]$RequireVoice,
-    [ValidateRange(0,100)][int]$ResizeTrials = 0
+    [ValidateRange(0,100)][int]$ResizeTrials = 0,
+    [ValidateSet('history','resume','gain','combined','disabled','account','main-drag','read-audio','read-video','read-empty')]
+    [string]$StallCase,
+    [ValidateSet(0,300,700,1100,1400)][int]$DelayMs = 0,
+    [ValidateSet(1,2)][int]$Rate = 1,
+    [string]$LongClip
 )
 
 Set-StrictMode -Version Latest
@@ -16,7 +21,8 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $dist = Join-Path $root 'dist'
 $trial = Join-Path ([IO.Path]::GetTempPath()) ('BloodCue-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($trial)
-Copy-Item -LiteralPath (Join-Path $root 'bloodcue-core/testdata/sync.mp4') -Destination $trial
+$clip = if ($StallCase -and $LongClip) { $LongClip } else { Join-Path $root 'bloodcue-core/testdata/sync.mp4' }
+Copy-Item -LiteralPath $clip -Destination (Join-Path $trial 'sync.mp4')
 Copy-Item -LiteralPath (Join-Path $trial 'sync.mp4') -Destination (Join-Path $trial 'replacement.mp4')
 
 function Invoke-ContractTrial {
@@ -30,7 +36,13 @@ function Invoke-ContractTrial {
     $start.RedirectStandardError = $true
     foreach ($argument in '--profile-dir',$profile,'--demo') { $start.ArgumentList.Add($argument) }
     $start.Environment['BLOOD_TRACE'] = '1'
-    if ($Step -in 'contract','resize') {
+    if ($Step -eq 'stall') {
+        $start.Environment['BLOODCUE_CONTRACT'] = '1'
+        $start.Environment['BLOODCUE_STALL_CASE'] = $StallCase
+        $start.Environment['BLOODCUE_STALL_MS'] = "$DelayMs"
+        $start.Environment['BLOOD_POC_SPEED'] = "$Rate"
+        if ($LongClip) { $start.Environment['BLOODCUE_STALL_SECONDS'] = '65' }
+    } elseif ($Step -in 'contract','resize') {
         $start.Environment['BLOODCUE_CONTRACT'] = '1'
         $start.Environment['BLOODCUE_RESIZE_ONLY'] = if ($Step -eq 'resize') { '1' } else { '0' }
     } elseif ($Step -eq 'catalog') {
@@ -42,12 +54,13 @@ function Invoke-ContractTrial {
     $out = $p.StandardOutput.ReadToEndAsync()
     $err = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(70000)) { throw "$Name $Step timed out" }
+        $timeout = if ($Step -eq 'stall' -and $LongClip) { 95000 } else { 70000 }
+        if (-not $p.WaitForExit($timeout)) { throw "$Name $Step timed out" }
         $trace = $out.GetAwaiter().GetResult()
         $lines = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^(?:contract|probe)=[A-Za-z0-9_-]+$' })
         foreach ($line in $lines) { Write-Host "$Name $line" }
         foreach ($line in $trace -split '\r?\n') {
-            if ($line -cmatch '^cost=(?:frame|save|write) (?:[a-z_]+=(?:\d+|true|false) ?)+$') {
+            if ($line -cmatch '^(?:cost=(?:frame|save|write|document|storage|stored|account|reader)|event=main_drag) (?:[a-z_]+=(?:\d+|true|false) ?)+$') {
                 Write-Host "$Name $line"
             }
         }
@@ -108,6 +121,10 @@ function Test-Product([string]$label, [string]$sha) {
     $exe = Join-Path $trial $binary
     Copy-Item -LiteralPath (Join-Path $dist $binary) -Destination $exe
     if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $sha) { throw "$label probe hash mismatch" }
+    if ($StallCase) {
+        Invoke-ContractTrial $exe $label 'stall' 'Playback' @('contract=stall-passed')
+        return
+    }
     if ($ResizeTrials -gt 0) {
         # Each sample owns the foreground and a fresh profile. Record the entire
         # distribution even when an individual sample misses the 220 ms gate.

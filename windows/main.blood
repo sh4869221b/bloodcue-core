@@ -153,7 +153,9 @@ priv fn run() -> u8 needs { Win,Callbacks,Com,std.Unsafe } {
 priv fn player_step(mut app: App, began: u64) -> Step
     needs { Win, Callbacks, Com, std.Unsafe } fails { PlaybackFailure }
 {
+    let input=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
     pump(mut app)
+    if app.p.stats.trace {app.p.stats.cost.pump+=std.perf.now_ns()-input}
     service_picker(mut app)
     // A confirmation click and WM_CLOSE can arrive in the same pump.
     // Honor the committed cleanup request before destroying its window.
@@ -179,7 +181,9 @@ priv fn player_step(mut app: App, began: u64) -> Step
     service_open(mut app)
     service_source(mut app)
     service_comments(mut app)
+    let account=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
     service_account(mut app)
+    if app.p.stats.trace {app.p.stats.cost.account+=std.perf.now_ns()-account}
     if app.p.stats.trace && past_busy(app.flow) {measure_past(mut app)}
     else {service_past(mut app)}
     let dialogs=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
@@ -199,7 +203,11 @@ priv fn player_step(mut app: App, began: u64) -> Step
     let hidden=app.m.full && app.m.media!="" && app.m.pending=="" && !app.m.refill.visible && app.m.popup.kind == .Closed && app.p.t.state == .Playing &&
         app.s.down==0 && app.s.focus==0 && now>app.m.last_move+2600
     if hidden!=app.m.hide { app.m.hide=hidden; app.s.dirty=true }
-    if app.shelf.active is .Some(_) && now>=app.shelf.progress_at {checkpoint_playback(mut app)}
+    if app.shelf.active is .Some(_) && now>=app.shelf.progress_at {
+        let history=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
+        checkpoint_playback(mut app)
+        if app.p.stats.trace {app.p.stats.cost.history+=std.perf.now_ns()-history}
+    }
     service_autosave(mut app,now)
     if Win.minimized(app.s.hwnd)!=0 {pause_thumbnails(mut app.images);start_playback(mut app);Win.sleep(10);return .Running}
     finish_placement(mut app.s,now)
