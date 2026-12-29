@@ -16,6 +16,8 @@ priv struct Overlay {
     track:bloodcue.Track=bloodcue.Track {}
     plan:Vec<Placement>=[]
     live:Vec<u64>=[]
+    hard:Vec<bloodcue.Band>=[]
+    padded:Vec<bloodcue.Band>=[]
     omitted:Vec<u64>=[]
     omitted_now:u64=0
     avoid:bool=false
@@ -120,8 +122,8 @@ priv fn placement_y(mut o:Overlay,i:u64,w:f32,h:f32) -> f32 {
     if crowded && o.dense_valid && o.dense_start==c.start {
         return dense_position(o.dense_gap,o.dense,o.height,h,reverse)
     }
-    let hard:Vec<bloodcue.Band>=[]
-    let padded:Vec<bloodcue.Band>=[]
+    o.hard.clear()
+    o.padded.clear()
     let tight=bloodcue.Coverage {}
     let full=bloodcue.Coverage {}
     let simultaneous=true
@@ -135,8 +137,8 @@ priv fn placement_y(mut o:Overlay,i:u64,w:f32,h:f32) -> f32 {
             if hit {bloodcue.cover(mut tight,bloodcue.band_for(prior,o.height,false,0.0),o.height)}
             bloodcue.cover(mut full,bloodcue.band_for(prior,o.height,false,gap),o.height)
         } else {
-            if hit {hard.push(bloodcue.band_for(prior,o.height,reverse,0.0))}
-            padded.push(bloodcue.band_for(prior,o.height,reverse,gap))
+            if hit {o.hard.push(bloodcue.band_for(prior,o.height,reverse,0.0))}
+            o.padded.push(bloodcue.band_for(prior,o.height,reverse,gap))
         }
     }
     if crowded {
@@ -146,7 +148,7 @@ priv fn placement_y(mut o:Overlay,i:u64,w:f32,h:f32) -> f32 {
         o.dense = move tight
         return dense_position(o.dense_gap, o.dense, o.height, h, reverse)
     }
-    bloodcue.choose_y(mut padded,mut hard,h,o.height,reverse,o.avoid)
+    bloodcue.choose_y(mut o.padded,mut o.hard,h,o.height,reverse,o.avoid)
 }
 priv fn place_one(mut o:Overlay,p:Paint,rows:[bloodcue.Comment],i:u64) needs {Com,std.Unsafe} {
     if !(o.plan[i].decision is .Pending) { return }

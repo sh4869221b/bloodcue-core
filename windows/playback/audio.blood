@@ -246,6 +246,31 @@ priv fn render_pcm(mut a: Audio, take: u64) {
     a.submitted += a.stretch.out.len()/a.align
 }
 
+test "fractional speeds consume every final frame across packet boundaries" (seed:u64,mut t:std.Tape) {
+    let rate=if seed%2==0 {44100u64} else {48000u64}
+    let speeds=[51u64,99,101,199]
+    let speed=bloodcue.SpeedPercent.check(speeds[(seed/2)%speeds.len()]).get()?
+    let fmt=bloodcue.shape(rate,4,2)
+    let frames=fmt.hop*speed*t.uint_span(1,4)/100+t.uint_span(0,2)-1
+    let expected=(frames*100+speed-1)/speed
+    for mode in 0..2u64 {
+        let a=Audio {rate,align:4,fmt,speed}
+        while !source_done(a) {
+            let take=next_take(a)
+            if take>0 {
+                render_pcm(mut a,take)
+                continue
+            }
+            assert !a.eof
+            let next=std.num.min(frames-a.decoded,if mode==0 {frames} else {t.uint_span(1,fmt.hop)})
+            a.raw.push_bytes(Vec.filled<u8>(next*4,0))
+            a.decoded+=next
+            if a.decoded==frames && (mode==0 || next==0) {a.eof=true}
+        }
+        assert a.rendered==frames && a.submitted==expected
+    }
+}
+
 // XAudio2 retains each pointer until that slot has left BuffersQueued.
 // Reuse only the next free slot. The ring belongs to this voice alone.
 priv fn pcm_storage(mut a: Audio, bytes: u64) -> u64 needs { Win } {

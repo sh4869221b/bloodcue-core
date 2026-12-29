@@ -141,7 +141,7 @@ pub fn parse_raw(item: std.json.Cursor, source: RowSource) -> RawRow fails { std
     }
     let .Some(stamp) = ms else { fail .BodyOrTime }
     if body == "" { fail .BodyOrTime }
-    let row = styled(stamp, body, style)
+    let row = styled(stamp, move body, style)
     row.posted = posted
     row.score = score
     RawRow { row, user, anonymous: style.anonymous, comment_id, explicit_id }

@@ -225,25 +225,23 @@ priv fn select_row(mut lib: Library, pos: u64, mode: Selection) {
     if pos >= lib.visible.len() { return }
     lib.cursor = pos
     if !(mode is .Range) && !(mode is .AddRange) { lib.anchor = pos }
-    if mode is .Cursor {
-        reveal(mut lib)
-        return
-    }
-    let lo = std.num.min(pos, lib.anchor)
-    let hi = std.num.max(pos, lib.anchor)
-    lib.count = 0
-    for j in 0..lib.visible.len() {
-        let i = lib.visible[j]
-        let prior = lib.rows[i].selected
-        let selected = match mode {
-            .Only => j == pos
-            .Toggle => prior != (j == pos)
-            .Range => lo <= j && j <= hi
-            .AddRange => prior || (lo <= j && j <= hi)
-            .Cursor => prior
+    match mode {
+        .Cursor => {}
+        .Toggle => {
+            let i = lib.visible[pos]
+            lib.rows[i].selected = !lib.rows[i].selected
+            if lib.rows[i].selected { lib.count += 1 } else { lib.count -= 1 }
         }
-        lib.rows[i].selected = selected
-        if selected { lib.count += 1 }
+        .Only | .Range | .AddRange => {
+            let lo = std.num.min(pos, lib.anchor)
+            let hi = std.num.max(pos, lib.anchor)
+            lib.count = 0
+            for j in 0..lib.visible.len() {
+                let i = lib.visible[j]
+                lib.rows[i].selected = (lo <= j && j <= hi) || (mode == .AddRange && lib.rows[i].selected)
+                if lib.rows[i].selected { lib.count += 1 }
+            }
+        }
     }
     reveal(mut lib)
 }

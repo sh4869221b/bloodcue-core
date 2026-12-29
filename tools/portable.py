@@ -3,10 +3,10 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import time
 
 
-PACKAGES = {"bloodcue", "browse"}
 FUZZ_SECONDS = 3
 MAX_TARGETS = 16
 
@@ -70,7 +70,7 @@ def run(tests, engine, *args):
     print(f"{engine}: {len(tests)} passed in {elapsed:.2f}s", flush=True)
 
 
-def discover():
+def discover(packages):
     # Since 0.0.26 --list is plan-only (zero cases, no Tape/fiber flags).
     # Require a complete VM run of that plan before using its test metadata.
     plan, _ = blood("--list")
@@ -84,27 +84,29 @@ def discover():
     fixed, seeded, tape = {}, {}, {}
     for case in report["choices"]:
         name = case["name"]
-        if name.partition(".")[0] not in PACKAGES:
+        if name.partition(".")[0] not in packages:
             continue
         if case["refusal"] or name in fixed or name in seeded or name in tape:
             raise SystemExit(f"Refused or ambiguous test: {name}")
-        if case["tape"]:
-            print(f"VM only (std.Tape): {name}")
-            tape[name] = case["cases"]
-        elif case["fibers"]:
+        if case["fibers"]:
             print(f"VM only (fibers): {name}")
-        elif case["cases"] > 1:
+            continue
+        # Tape exploration needs the VM, but replaying a seed range also
+        # exercises the optimized native implementation on Blood 0.0.26.
+        if case["tape"]:
+            tape[name] = case["cases"]
+        if case["tape"] or case["cases"] > 1:
             seeded[name] = 32
         else:
             fixed[name] = 1
-    if (not seeded or len(tape) > MAX_TARGETS or
-            any({n.partition(".")[0] for n in group} != PACKAGES for group in (fixed, tape))):
-        raise SystemExit("Expected fixed and Tape tests from both packages, plus shared seeded tests")
+    if (len(tape) > MAX_TARGETS or
+            any({n.partition(".")[0] for n in group} != packages for group in (fixed, tape))):
+        raise SystemExit(f"Expected fixed and Tape tests from each package in {sorted(packages)}")
     return fixed, seeded, tape
 
 
 def main():
-    fixed, seeded, tape = discover()
+    fixed, seeded, tape = discover(set(sys.argv[1:]) or {"bloodcue", "browse"})
     batches = [(tape, "vm", "--fuzz", f"{FUZZ_SECONDS}s")]
     # Blood 0.0.26 rejects --release with --engine vm. Check equivalent
     # inputs against the optimized native engine, without verdict reuse.

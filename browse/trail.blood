@@ -47,7 +47,7 @@ pub fn arrive(mut t: Trail, dest: Destination) -> bool {
         t.entries[t.index]=dest.visit.clone()
         return true
     }
-    while t.entries.len()>t.index+1 {let _=t.entries.try_remove(t.index+1)}
+    t.entries.truncate(t.index+1)
     if t.entries.len()>=TRAIL_LIMIT {let _=t.entries.try_remove(0)}
     t.index=t.entries.len()
     t.entries.push(dest.visit.clone())
@@ -88,4 +88,9 @@ test "back and forward restore the viewport, ignore stale results and discard th
         assert arrive(mut t,destination(Route {section:.Tag,key:"$i"}))
     }
     assert t.entries.len()==TRAIL_LIMIT && current(t).get()?.route.key=="71"
+    for i in 0..3u64 { assert arrive(mut t,locate(t,.Back).get()?) }
+    assert current(t).get()?.route.key=="68"
+    assert arrive(mut t,destination(Route {section:.Tag,key:"分岐"}))
+    assert current(t).get()?.route.key=="分岐" && locate(t,.Forward) is .None
+    assert t.entries.len()==TRAIL_LIMIT-2
 }

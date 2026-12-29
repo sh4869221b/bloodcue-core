@@ -67,7 +67,7 @@ pub fn formatted(body: str, surface: CommentSurface) -> str {
         if last_cr {text.push_str("\n")} else if raw==9 {text.push_str("　")} else {text.push_char(raw)}
         n+=1
     } else { false }
-    let result=text.to_str()
+    let result=text.finish()
     if blank_text(result) {return ""}
     if truncated && !overlay {
         let end=result.len()
@@ -138,10 +138,10 @@ priv fn command(mut style: Style, raw: str) {
     if style.color is .None { style.color = color_value(cmd) }
 }
 
-priv fn styled(ms: u64, body: str, style: Style) -> Comment {
+priv fn styled(ms: u64, move body: str, style: Style) -> Comment {
     Comment {
         ms
-        body: body.clone()
+        body: move body
         mode: mode_code(style.position ?? .Scroll)
         size: style.size ?? 26
         rgb: style.color ?? 0xffffff
