@@ -7,6 +7,12 @@ priv fn wait_ordinary(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} 
         if !loading_account(app.account) && !clearing_account(app.account) && app.request==.Idle &&
             !lookup_busy(app.flow) && app.flow.intent==.None && !past_busy(app.flow) &&
             app.saves.active.thread==0 && app.saves.waiting.len()==0 && app.flow.stale.len()==0 {
+            // service_past can expire a login after service_comments ran.
+            // The next pump retires the old view and starts the public read.
+            if !holds_login(app.account,app.flow.display_login) {
+                log("probe=motion-awaiting-account-transition")
+                continue
+            }
             return advance_test(mut app,60) && no_browser(app)
         }
     }
