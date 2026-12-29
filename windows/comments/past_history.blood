@@ -159,9 +159,31 @@ priv fn past_increment(move old:Vec<bloodcue.Comment>,move page:Vec<bloodcue.Com
 priv fn fits_history(video:str,mut rows:Vec<bloodcue.Comment>) -> bool {
     // Use the real snapshot encoder, retaining the original row buffer.
     let sample=Snapshot {version:1,history:true,video:video.clone(),rows:std.mem.take(mut rows),tag:std.text.repeat("0",64)}
-    let fits=std.json.encode(sample).len()<=MAX_SIDECAR
+    let fits=snapshot_length(sample)<=MAX_SIDECAR
     rows=move sample.rows
     fits
+}
+priv fn snapshot_length(sample:Snapshot) -> u64 {
+    let scratch:[u8;256]=[0;256]
+    let at=0u64
+    std.Json.to_json(sample,mut scratch,mut at)
+    at
+}
+
+test "history length counts escaped text and optional scores beyond the scratch buffer" {
+    let rows:Vec<bloodcue.Comment>=[
+        bloodcue.Comment {ms:10,body:"日本語\n\r\"\\",score:.Some(0)},
+        bloodcue.Comment {ms:20,body:"末尾",score_disabled:.Some(true)}
+    ]
+    let sample=Snapshot {version:1,history:true,video:"sm9",rows:move rows,tag:std.text.repeat("0",64)}
+    let length=snapshot_length(sample)
+    assert length>256 && length==std.json.encode(sample).len()
+    let short=Snapshot {version:1,history:true,video:"sm9",rows:[],tag:sample.tag.clone()}
+    let overhead=std.json.encode(short).len()
+    for size in 255..258u64 {
+        short.video=std.text.repeat("x",3+size-overhead)
+        assert snapshot_length(short)==size && std.json.encode(short).len()==size
+    }
 }
 priv fn past_guarded(move input:PastPayload,stop:u64,gate:u64) -> PastResponse needs {Win} {
     if input.action==.View || !bloodcue.valid_id(input.video) || cancelled(stop) {return PastResponse {error:OP_CANCELLED}}

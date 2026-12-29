@@ -133,6 +133,76 @@ priv fn job_sample() -> str {
     sample_result("past-wire",count,delta,sum+check)
 }
 
+// Exercise the real 16 MiB boundary outside the VM's per-test heap budget.
+priv fn limit_sample() -> str {
+    let rows=Vec.filled<bloodcue.Comment>(4096,bloodcue.Comment {ms:0,body:""})
+    let snap=Snapshot {version:1,history:true,video:"sm9",rows:move rows,tag:std.text.repeat("0",64)}
+    let remaining=MAX_SIDECAR-std.json.encode(snap).len()
+    for i in 0..snap.rows.len() {
+        let n=remaining/snap.rows.len()+if i<remaining%snap.rows.len() {1u64} else {0u64}
+        snap.rows[i].body=std.text.repeat("x",n)
+    }
+    if std.json.encode(snap).len()!=MAX_SIDECAR {return ""}
+    let span=std.perf.Span.begin()
+    let fits=fits_history("sm9",mut snap.rows)
+    let delta=span.end()
+    snap.rows[0].body.push("x")
+    if !fits || fits_history("sm9",mut snap.rows) || std.json.encode(snap).len()!=MAX_SIDECAR+1 {return ""}
+    sample_result("history-limit",1,delta,snap.rows.len())
+}
+
+priv fn placement_sample() -> str {
+    let o=Overlay {width:1280.0,height:720.0}
+    for i in 0..17u64 {
+        o.track.cues.push(bloodcue.Entrance {row:i,start:1000,end:4000,mode:.Top})
+        o.plan.push(Placement {decision:.At(bloodcue.Extent {w:144.0,h:28.0,y:((i*7)%16).to_f32()*36.0})})
+        if i<16 {o.live.push(i)}
+    }
+    let _=placement_y(mut o,16,160.0,30.0)
+    let count=10000u64
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        o.track.cues[16].mode=if i%2==0 {.Top} else {.Bottom}
+        let y=placement_y(mut o,16,160.0,(24+i%12).to_f32())
+        sum+=y.to_bits().to_u64()
+    }
+    sample_result("placement",count,span.end(),sum)
+}
+
+priv fn toggle_sample() -> str {
+    let lib=Library {page:12,rows:Vec.filled<Entry>(50000,Entry {name:"clip.mp4"})}
+    for i in 0..lib.rows.len() {lib.visible.push(i)}
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..128u64 {
+        let pos=if i%2==0 {i%64} else {49999-i%64}
+        select_row(mut lib,pos,.Toggle)
+        sum+=lib.count+lib.top
+    }
+    let delta=span.end()
+    if lib.count!=0 {return ""}
+    sample_result("toggle",128,delta,sum)
+}
+
+priv fn trail_sample() -> str {
+    let full=browse.Trail {}
+    for i in 0..browse.TRAIL_LIMIT {
+        if !browse.arrive(mut full,browse.destination(browse.Route {section:.Tag,key:"$i"})) {return ""}
+    }
+    full.index=0
+    let count=1000u64
+    let trails=Vec.filled<browse.Trail>(count,full)
+    let dest=browse.destination(browse.Route {section:.Tag,key:"new"})
+    let sum=0u64
+    let span=std.perf.Span.begin()
+    for i in 0..count {
+        if !browse.arrive(mut trails[i],dest) {let _=span.end();return ""}
+        sum+=trails[i].entries.len()
+    }
+    sample_result("trail",count,span.end(),sum)
+}
+
 priv fn row_name(i:u64) -> str {
     "20261201｜sm${23000000+i}｜投稿者${i%32}｜映像テスト 第${1+i%12}話｜0-24-03.mp4"
 }
@@ -204,6 +274,10 @@ priv fn choose_sample(name:str) -> str {
         "sidecar"=>sidecar_sample()
         "past-merge"=>history_sample()
         "past-wire"=>job_sample()
+        "history-limit"=>limit_sample()
+        "placement"=>placement_sample()
+        "toggle"=>toggle_sample()
+        "trail"=>trail_sample()
         "sort"=>sort_sample()
         "columns"=>columns_sample()
         "wanted"=>wanted_sample()

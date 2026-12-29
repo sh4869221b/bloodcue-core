@@ -108,7 +108,7 @@ pub fn parse_raw(item: std.json.Cursor, source: RowSource) -> RawRow fails { std
         known |= key
         field_count += 1
         let value = field.value
-        if key == ROW_BODY { body = formatted(value.as_str()?, .List) }
+        if key == ROW_BODY { body = decoded_body(value.as_str()?) }
         else if key == ROW_TIME {
             let stamp = value.as_i64()?
             if stamp >= 0 && stamp <= 86400000 { ms = .Some(stamp.to_u64()) }
@@ -141,7 +141,7 @@ pub fn parse_raw(item: std.json.Cursor, source: RowSource) -> RawRow fails { std
     }
     let .Some(stamp) = ms else { fail .BodyOrTime }
     if body == "" { fail .BodyOrTime }
-    let row = styled(stamp, body, style)
+    let row = styled(stamp, move body, style)
     row.posted = posted
     row.score = score
     RawRow { row, user, anonymous: style.anonymous, comment_id, explicit_id }

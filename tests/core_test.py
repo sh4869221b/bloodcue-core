@@ -64,11 +64,12 @@ class PortableVerdicts(unittest.TestCase):
         report = dict(ok=True, failed=0, skipped=0, omitted=0, cached=0, refused=0,
                       picked=5, executed=5, passed=5, choices=choices)
         with patch.object(portable, "blood", side_effect=[(plan, 0), (report, 1)]):
-            self.assertEqual(portable.discover(), (fixed, {"bloodcue.e": 32}, tape))
+            seeded = dict.fromkeys([*tape, "bloodcue.e"], 32)
+            self.assertEqual(portable.discover({"bloodcue", "browse"}), (fixed, seeded, tape))
         plan["choices"].append(dict(name="browse.extra"))
         with patch.object(portable, "blood", side_effect=[(plan, 0), (report, 1)]):
             with self.assertRaisesRegex(SystemExit, "complete test plan"):
-                portable.discover()
+                portable.discover({"bloodcue", "browse"})
 
     def test_both_backends_must_actually_run_the_same_inputs(self):
         case = dict(name="browse.sample", first=0, cases=32, cached=False, refusal="",

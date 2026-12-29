@@ -21,8 +21,9 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 CASES = {
     "local": "nv12 pcm-100 pcm-200 rate-change seek-window sidecar filter-track "
-             "past-merge past-wire listing sort columns row-ui wanted".split(),
-    "stream": "search playlist fragment split".split(),
+             "past-merge past-wire history-limit listing folder-wire sort columns row-ui wanted "
+             "toggle placement trail".split(),
+    "stream": "search playlist relay-playlist fragment split".split(),
 }
 # Blood passes the target triple to its IR compiler and an @response
 # file to the linker. Use Zig's Clang and the local glibc linker.

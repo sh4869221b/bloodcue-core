@@ -1,0 +1,36 @@
+namespace player
+
+@budget(max_heap_allocs: 0)
+priv fn repeat_placement(mut o:Overlay,i:u64,h:f32,expected:f32) {
+    assert placement_y(mut o,i,96.0,h)==expected
+}
+
+test "placement reuses only the current live bands across gaps and dense starts" (seed:u64,mut t:std.Tape) {
+    let threshold=bloodcue.HISTORY_BUDGET
+    let cue=bloodcue.Entrance {row:0,start:1000,end:4000,mode:.Top}
+    let o=Overlay {width:640.0,height:180.0}
+    o.track.cues=Vec.filled<bloodcue.Entrance>(threshold+1,cue)
+    let h=t.uint_span(12,48).to_f32()
+    let prior=if seed%2==0 {180.0f32} else {t.uint_span(20,100).to_f32()}
+    o.plan=[Placement {decision:.At(bloodcue.Extent {w:100.0,h:prior})}]
+    for i in [threshold-1,threshold] {
+        for bottom in [false,true] {
+            o.track.cues[i].mode=if bottom {.Bottom} else {.Top}
+            o.plan[0].decision=.At(bloodcue.Extent {w:100.0,h:prior,y:if bottom {o.height-prior} else {0.0}})
+            for avoid in [false,true] {
+                o.avoid=avoid
+                o.dense_valid=false
+                o.live.push(0)
+                let cold=Overlay {width:o.width,height:o.height,avoid,
+                    track:bloodcue.Track {cues:o.track.cues.clone()},plan:o.plan.clone(),live:[0]}
+                let y=placement_y(mut cold,i,96.0,h)
+                assert (y<0.0)==(avoid && prior==o.height)
+                assert placement_y(mut o,i,96.0,h)==y
+                repeat_placement(mut o,i,h,y)
+                o.live.clear()
+                o.dense_valid=false
+                assert placement_y(mut o,i,96.0,h)==if bottom {o.height-h} else {0.0}
+            }
+        }
+    }
+}

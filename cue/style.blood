@@ -31,26 +31,37 @@ pub fn blank_text(text:str) -> bool {
 }
 // A byte bound also bounds the number of scalars. Only ASCII controls
 // and the two-byte C1 range can change or split a short single line.
-priv fn plain_caption(body: str, cap: u64) -> bool {
+priv fn plain_caption(body: [u8], cap: u64) -> bool {
     if body.len()>cap {return false}
-    for i in 0..body.len() {
-        let b=body.byte(i)
+    for b in body {
         if b<32 || b==127 || b==0xc2 {return false}
     }
     true
 }
 priv const OVERLAY_LIMIT:u64=240
+priv const LIST_LIMIT:u64=4096
+
+// The JSON decoder already owns the text. Transfer ordinary single lines
+// directly to the row; display callers still borrow their source strings.
+priv fn decoded_body(move body:str) -> str {
+    if !plain_caption(body,LIST_LIMIT) {return format_lines(body,.List)}
+    if blank_text(body) {""} else {move body}
+}
 
 /// Filtering only needs visibility. Avoid making and discarding a second
 /// copy for ordinary comments, but use the full formatter for line limits.
 pub fn overlay_visible(body: str) -> bool {
     if plain_caption(body,OVERLAY_LIMIT) {return !blank_text(body)}
-    formatted(body,.Overlay)!=""
+    format_lines(body,.Overlay)!=""
 }
 pub fn formatted(body: str, surface: CommentSurface) -> str {
-    let overlay = surface is .Overlay
-    let cap=if overlay {OVERLAY_LIMIT} else {4096u64}
+    let cap=if surface is .Overlay {OVERLAY_LIMIT} else {LIST_LIMIT}
     if plain_caption(body,cap) {return if blank_text(body) {""} else {body.clone()}}
+    format_lines(body,surface)
+}
+priv fn format_lines(body:str,surface:CommentSurface) -> str {
+    let overlay = surface is .Overlay
+    let cap=if overlay {OVERLAY_LIMIT} else {LIST_LIMIT}
     let max_lines=if overlay {12u64} else {64u64}
     let text=std.text.Builder.new()
     let n=0u64
@@ -67,7 +78,7 @@ pub fn formatted(body: str, surface: CommentSurface) -> str {
         if last_cr {text.push_str("\n")} else if raw==9 {text.push_str("　")} else {text.push_char(raw)}
         n+=1
     } else { false }
-    let result=text.to_str()
+    let result=text.finish()
     if blank_text(result) {return ""}
     if truncated && !overlay {
         let end=result.len()
@@ -138,10 +149,10 @@ priv fn command(mut style: Style, raw: str) {
     if style.color is .None { style.color = color_value(cmd) }
 }
 
-priv fn styled(ms: u64, body: str, style: Style) -> Comment {
+priv fn styled(ms: u64, move body: str, style: Style) -> Comment {
     Comment {
         ms
-        body: body.clone()
+        body: move body
         mode: mode_code(style.position ?? .Scroll)
         size: style.size ?? 26
         rgb: style.color ?? 0xffffff
@@ -187,6 +198,11 @@ test "visibility agrees with formatted overlay text at controls, blanks and both
     for body in ["","普通のコメント","　 \t","　\r\nあ","\0\r\n","\t\r\n   x","🚲 旅",
                  "\u{007f}\u{0080}\u{009f}","\u{00a0}","\u{0084}x"] {
         assert overlay_visible(body)==(formatted(body,.Overlay)!="")
+        assert decoded_body(body.clone())==formatted(body,.List)
+    }
+    for n in [LIST_LIMIT,LIST_LIMIT+1] {
+        let text=std.text.repeat("x",n)
+        assert decoded_body(text.clone())==formatted(text,.List)
     }
     for n in [239u64,240,241] {
         let s="${std.text.repeat(" ",n)}a"
