@@ -43,7 +43,8 @@ priv fn write_profile(move q:ProfileWrite) -> str needs {Win} {
     if q.updates.len()==0 {
         if !save_doc(mut q.doc,q.value) {return ""}
     } else {
-        if q.stop==0 || cancelled(q.stop) || !read_preferences(mut q.permission).history {return ""}
+        if q.stop==0 || cancelled(q.stop) || !read_preferences(mut q.permission).history ||
+            !current_document(q.permission) {return ""}
         let next=shelf_data(mut q.doc)
         if !q.doc.writable {return ""}
         apply_watch_updates(mut next,q.updates)
@@ -95,13 +96,19 @@ priv fn accept_profile(mut app:App,move raw:str) needs {Win} {
             return
         }
         stop_tracking_history(mut app.shelf)
-        app.shelf.dirty=false
-        app.shelf.data=shelf_data(mut app.shelf.store)
-        app.shelf.store.writable=false
-        app.shelf.warning=LIBRARY_ERROR
-        app.shelf.undo=.None
-        app.shelf.revision+=1
-        tell(mut app.m,LIBRARY_ERROR,true)
+        if app.profile_save.part==.Recording {
+            // Recording can lose permission even when the library is intact.
+            // These rows were never applied. Keep independent bookmark edits.
+            app.m.preferences.history=false
+            tell(mut app.m,"設定または履歴を確認できないため、視聴履歴の記録を停止しました",true)
+        } else {
+            app.shelf.dirty=false
+            app.shelf.data=shelf_data(mut app.shelf.store)
+            app.shelf.warning=LIBRARY_ERROR
+            app.shelf.undo=.None
+            app.shelf.revision+=1
+            tell(mut app.m,LIBRARY_ERROR,true)
+        }
     }
     app.s.dirty=true
     refresh_dialogs(mut app)

@@ -218,10 +218,7 @@ priv fn write_guarded(path: str, data: [u8], mode: WriteMode, guard: CommitGuard
     if !flush_document(h,path,mode) { fail .Flush }
     let flushed=std.perf.now_ns()
     // A separate instance may have disabled recording while we flushed.
-    if guard.permission is .Some(expected) {
-        let current=open_doc(expected.path,expected.limit)
-        if !current.writable || current.raw!=expected.raw {fail .Cancelled}
-    }
+    if guard.permission is .Some(expected) && !current_document(expected) {fail .Cancelled}
     commit_file(h, rename_info(path, mode), guard)?
     let now=std.perf.now_ns()
     if env("BLOOD_TRACE")=="1" {
@@ -266,6 +263,10 @@ priv fn writer_lock(path:str) -> u64 needs {Win} {
     if !local_absolute(path) || !normal_dir(parent_dir(path),false) {return BAD_HANDLE}
     Win.create_file(wide("$path.lock"),0x40010000,0,0,1,0x04200100,0)
 }
+priv fn current_document(doc:Document) -> bool needs {Win} {
+    let current=open_doc(doc.path,doc.limit)
+    current.writable && current.raw==doc.raw
+}
 /// Save only if the document is still the one this process loaded.
 priv fn save_doc(mut doc: Document, value: str) -> bool needs { Win } {
     save_guarded(mut doc,value,CommitGuard {})
@@ -283,8 +284,7 @@ priv fn save_guarded(mut doc:Document,value:str,guard:CommitGuard) -> bool needs
     let lock=writer_lock(doc.path)
     if lock==BAD_HANDLE {return false}
     defer {let _=Win.shut(lock)}
-    let current = open_doc(doc.path,doc.limit)
-    if !current.writable || current.raw!=doc.raw { return false }
+    if !current_document(doc) {return false}
     let mode: WriteMode = if doc.raw == "" { .Create } else { .Replace }
     write_guarded(doc.path, value, mode, guard) ?? return false
     doc.raw = value.clone()

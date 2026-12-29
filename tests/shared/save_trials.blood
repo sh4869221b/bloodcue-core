@@ -98,8 +98,17 @@ priv fn probe_profile_order(mut app:App) -> bool needs {Win,Callbacks,Com,std.Un
     let next=read_preferences(mut other)
     next.history=false
     if !save_doc(mut other,std.json.encode(next)) || !settle_profile(mut app) ||
-        app.shelf.active is .Some(_) || open_doc(app.shelf.store.path,LIBRARY_LIMIT).raw!=previous {return false}
+        app.shelf.active is .Some(_) || app.m.preferences.history ||
+        open_doc(app.shelf.store.path,LIBRARY_LIMIT).raw!=previous {return false}
     log("probe=external-opt-out-wins")
+    if pin_item(mut app,other_video)!="" || !settle_profile(mut app) ||
+        !remove_item(mut app.shelf,0,false) || !settle_profile(mut app) ||
+        !undo_item(mut app.shelf) || !settle_profile(mut app) {return false}
+    let book=open_doc(app.shelf.store.path,LIBRARY_LIMIT)
+    let entries=shelf_data(mut book)
+    if entries.pins.len()!=1 || !same_locator(entries.pins[0].locator,other_video.locator) ||
+        book.raw!=app.shelf.store.raw || open_doc(other.path,other.limit).raw!=other.raw {return false}
+    log("probe=bookmarks-work-after-opt-out")
     true
 }
 
