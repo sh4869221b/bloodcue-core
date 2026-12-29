@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 CORE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CORE / 'tools'))
@@ -43,14 +44,32 @@ class Portable(unittest.TestCase):
             self.assertNotIn("std.Unsafe", "\n".join(p.read_text() for p in (CORE/part).glob("*.blood")))
 
     def test_toolchain_and_windows_regex_pin(self):
-        self.assertEqual((CORE / "workspace.blood").read_text().count('toolchain: "0.0.25"'), 1)
+        self.assertEqual((CORE / "workspace.blood").read_text().count('toolchain: "0.0.26"'), 1)
         lock = (CORE / "windows/package.lock").read_text()
-        self.assertEqual(lock.count('ref: "refs/tags/v0.0.25"'), 1)
-        self.assertIn('commit: "427981f4d5a53da52eaa1f70b75170bd23c2de46"', lock)
+        self.assertEqual(lock.count('ref: "refs/tags/v0.0.26"'), 1)
+        self.assertIn('commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"', lock)
+        self.assertIn('hash: "blake3:dafa68882863000d06eb17bad561261bfc732f9e62593191d47f14a988cad823"', lock)
         self.assertIn('path: "pkg/regex"', lock)
 
 
 class PortableVerdicts(unittest.TestCase):
+    def test_discovery_uses_completed_vm_metadata_and_requires_every_planned_name(self):
+        fixed = {"bloodcue.a": 1, "browse.b": 1}
+        tape = {"bloodcue.c": 8, "browse.d": 8}
+        counts = fixed | tape | {"bloodcue.e": 8}
+        plan = dict(choices=[dict(name=name, cases=0, tape=False, fibers=False) for name in counts])
+        choices = [dict(name=name, first=0, cases=n, tape=name in tape, fibers=False,
+                        cached=False, refusal="", observation=dict(engine="vm", ran=n, stop="Complete"))
+                   for name, n in counts.items()]
+        report = dict(ok=True, failed=0, skipped=0, omitted=0, cached=0, refused=0,
+                      picked=5, executed=5, passed=5, choices=choices)
+        with patch.object(portable, "blood", side_effect=[(plan, 0), (report, 1)]):
+            self.assertEqual(portable.discover(), (fixed, {"bloodcue.e": 32}, tape))
+        plan["choices"].append(dict(name="browse.extra"))
+        with patch.object(portable, "blood", side_effect=[(plan, 0), (report, 1)]):
+            with self.assertRaisesRegex(SystemExit, "complete test plan"):
+                portable.discover()
+
     def test_both_backends_must_actually_run_the_same_inputs(self):
         case = dict(name="browse.sample", first=0, cases=32, cached=False, refusal="",
                     observation=dict(engine="release", ran=32, stop="Complete"))
@@ -199,8 +218,8 @@ class GitPin(unittest.TestCase):
 
     def test_unexpected_dependency_or_version(self):
         spec = self.app/"workspace.blood"
-        spec.write_text(spec.read_text().replace("0.0.25", "0.0.24"))
-        with self.assertRaisesRegex(ValueError, r"Expected Blood 0\.0\.25"):
+        spec.write_text(spec.read_text().replace("0.0.26", "0.0.25"))
+        with self.assertRaisesRegex(ValueError, r"Expected Blood 0\.0\.26"):
             pin.verify()
         (self.app/'.gitmodules').write_text('[submodule "bloodcue-core"]\n\turl = https://example.invalid/\n')
         with self.assertRaisesRegex(ValueError,"origin"):pin.verify()

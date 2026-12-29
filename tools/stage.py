@@ -1,4 +1,4 @@
-"""Assemble one Blood 0.0.25 Windows package and its real workspace dependencies.
+"""Assemble one Blood 0.0.26 Windows package and its real workspace dependencies.
 The public package APIs are independent. The Windows shell and the selected
 source adapter share a namespace so private handles never become a public API.
 """

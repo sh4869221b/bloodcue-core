@@ -1,4 +1,4 @@
-"""Check the actual Blood 0.0.25 verdicts, including missing or refused cases."""
+"""Check the actual Blood 0.0.26 verdicts, including missing or refused cases."""
 import json
 import os
 import shlex
@@ -70,8 +70,17 @@ def run(tests, engine, *args):
     print(f"{engine}: {len(tests)} passed in {elapsed:.2f}s", flush=True)
 
 
-def main():
-    report, _ = blood("--list")
+def discover():
+    # Since 0.0.26 --list is plan-only (zero cases, no Tape/fiber flags).
+    # Require a complete VM run of that plan before using its test metadata.
+    plan, _ = blood("--list")
+    report, elapsed = blood("--engine", "vm")
+    cases = {test["name"]: test["cases"] for test in report["choices"]}
+    names = [test["name"] for test in plan["choices"]]
+    if len(names) != len(cases) or set(names) != set(cases):
+        raise SystemExit("VM discovery did not execute the complete test plan")
+    verify(report, cases, "vm", False)
+    print(f"vm: {len(cases)} tests discovered in {elapsed:.2f}s", flush=True)
     fixed, seeded, tape = {}, {}, {}
     for case in report["choices"]:
         name = case["name"]
@@ -91,8 +100,13 @@ def main():
     if (not seeded or len(tape) > MAX_TARGETS or
             any({n.partition(".")[0] for n in group} != PACKAGES for group in (fixed, tape))):
         raise SystemExit("Expected fixed and Tape tests from both packages, plus shared seeded tests")
+    return fixed, seeded, tape
+
+
+def main():
+    fixed, seeded, tape = discover()
     batches = [(tape, "vm", "--fuzz", f"{FUZZ_SECONDS}s")]
-    # Blood 0.0.25 rejects --release with --engine vm. Check equivalent
+    # Blood 0.0.26 rejects --release with --engine vm. Check equivalent
     # inputs against the optimized native engine, without verdict reuse.
     for engine in ("vm", "release"):
         batches.extend([(fixed, engine), (seeded, engine, "--seeds", "0:32")])

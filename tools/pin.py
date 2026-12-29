@@ -37,8 +37,8 @@ def verify():
     for workspace in (CORE, APP):
         # Both public workspaces and the staged Windows target share this pin.
         spec = (workspace / "workspace.blood").read_text(encoding="utf-8")
-        if not re.search(r'^    toolchain: "0\.0\.25"$', spec, re.M):
-            raise ValueError("Expected Blood 0.0.25")
+        if not re.search(r'^    toolchain: "0\.0\.26"$', spec, re.M):
+            raise ValueError("Expected Blood 0.0.26")
     return head
 
 
