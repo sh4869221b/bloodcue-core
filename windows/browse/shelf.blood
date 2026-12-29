@@ -35,6 +35,7 @@ priv struct WatchLibrary {
     previous:u64=0
     active:Option<Saved>=.None
     pending:Vec<WatchUpdate>=[]
+    submitted:Vec<WatchUpdate>=[]
     stop:u64=0
     dirty:bool=false
     progress_at:u64=0
@@ -92,7 +93,7 @@ priv fn load_shelf(mut app:App) needs {Win} {
         tell(mut app.m,LIBRARY_ERROR,true)
     }
 }
-priv fn publish_shelf(mut shelf:WatchLibrary,move next:LibraryData,structural:bool) -> bool needs {Win} {
+priv fn publish_shelf(mut shelf:WatchLibrary,move next:LibraryData) -> bool {
     if !shelf.store.writable || !data_valid(next) {
         shelf.warning=LIBRARY_ERROR
         return false
@@ -100,7 +101,7 @@ priv fn publish_shelf(mut shelf:WatchLibrary,move next:LibraryData,structural:bo
     shelf.data=move next
     shelf.dirty=true
     shelf.warning=""
-    if structural {shelf.revision+=1}
+    shelf.revision+=1
     true
 }
 priv fn saved_index(items:[Saved],target:Locator) -> Option<u64> {
@@ -125,7 +126,7 @@ priv fn pin_item(mut app:App,row:Saved) -> str needs {Win} {
     let found=saved_index(data.pins,row.locator) is .Some(_)
     if !found && data.pins.len()>=MAX_PINS {return "登録は 500 件までです"}
     add_front(mut data.pins,row.clone(),MAX_PINS)
-    if !publish_shelf(mut app.shelf,move data,true) {return LIBRARY_ERROR}
+    if !publish_shelf(mut app.shelf,move data) {return LIBRARY_ERROR}
     app.shelf.undo=.None
     ""
 }
@@ -133,9 +134,9 @@ priv fn remove_item(mut shelf:WatchLibrary,index:u64,history:bool) -> bool needs
     let next=shelf.data.clone()
     let removed=if history {next.recent.try_remove(index)} else {next.pins.try_remove(index)}
     let .Some(item)=removed else {return false}
-    if !publish_shelf(mut shelf,move next,true) {return false}
+    if !publish_shelf(mut shelf,move next) {return false}
     if history {
-        cancel_recording(mut shelf)
+        forget_watch_update(mut shelf,item.locator)
         if shelf.active is .Some(row) && same_locator(row.locator,item.locator) {
             shelf.active=.None
             shelf.previous=0
@@ -158,7 +159,7 @@ priv fn undo_item(mut shelf:WatchLibrary) -> bool needs {Win} {
         let i=next.pins.len()-1
         while i>command.index {next.pins.swap(i,i-1);i-=1}
     }
-    if !publish_shelf(mut shelf,move next,true) {return false}
+    if !publish_shelf(mut shelf,move next) {return false}
     shelf.undo=.None
     true
 }
@@ -167,7 +168,7 @@ priv fn purge_recent(mut shelf:WatchLibrary,days:u64,now:u64) -> bool needs {Win
     let earliest=if days==0 || now<days*DAY_MS {0u64} else {now-days*DAY_MS}
     let next=shelf.data.clone()
     next.recent.retain {item=>item.watched<earliest}
-    if !publish_shelf(mut shelf,move next,true) {return false}
+    if !publish_shelf(mut shelf,move next) {return false}
     shelf.undo=.None
     shelf.previous=0
     stop_tracking_history(mut shelf)

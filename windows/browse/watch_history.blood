@@ -1,8 +1,12 @@
 namespace player
 
-priv fn previous_index(shelf:WatchLibrary,loc:Locator) -> Option<u64> {
+priv fn previous_record(shelf:WatchLibrary,loc:Locator) -> Option<Saved> {
+    // Reopening the same movie can follow its final checkpoint in the
+    // same pump, before either worker submission or completion.
+    for u in shelf.pending {if same_locator(u.row.locator,loc) {return .Some(u.row.clone())}}
+    for u in shelf.submitted {if same_locator(u.row.locator,loc) {return .Some(u.row.clone())}}
     let i=saved_index(shelf.data.recent,loc)?
-    if same_locator(shelf.data.recent[i].locator,loc) {.Some(i)} else {.None}
+    if same_locator(shelf.data.recent[i].locator,loc) {.Some(shelf.data.recent[i].clone())} else {.None}
 }
 @derive(std.Json)
 priv struct WatchUpdate {row:Saved,start:bool}
@@ -12,7 +16,19 @@ priv fn record_allowed(app:App) -> bool {
 }
 priv fn cancel_recording(mut shelf:WatchLibrary) needs {Win} {
     shelf.pending.clear()
+    shelf.submitted.clear()
     if shelf.stop!=0 {let _=Win.signal(shelf.stop)}
+}
+priv fn forget_watch_update(mut shelf:WatchLibrary,loc:Locator) needs {Win} {
+    shelf.pending.retain {u=>!same_locator(u.row.locator,loc)}
+    let previous=shelf.submitted.len()
+    shelf.submitted.retain {u=>!same_locator(u.row.locator,loc)}
+    if previous==shelf.submitted.len() {return}
+    // A single write can include the last position of one video and the
+    // start of another. Keep unrelated rows in their original order.
+    if shelf.stop!=0 {let _=Win.signal(shelf.stop)}
+    let newer=std.mem.replace(mut shelf.pending,std.mem.replace(mut shelf.submitted,[]))
+    for u in newer {queue_watch_update(mut shelf,u.row.clone(),u.start)}
 }
 priv fn stop_tracking_history(mut shelf:WatchLibrary) needs {Win} {
     shelf.active=.None
@@ -68,8 +84,7 @@ priv fn record_view(mut app:App,saved:Saved,track:bool) needs {Win} {
         app.shelf.previous=0
     }
     let row=saved.clone()
-    if previous_index(app.shelf,row.locator) is .Some(i) {
-        let previous=app.shelf.data.recent[i]
+    if previous_record(app.shelf,row.locator) is .Some(previous) {
         if track {app.shelf.previous=previous.watched}
         row.position=previous.position
         row.duration=previous.duration

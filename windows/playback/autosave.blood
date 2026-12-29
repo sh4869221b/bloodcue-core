@@ -55,10 +55,11 @@ priv fn write_state(mut q:StateWrite) -> StateResult needs {Win} {
     let boxes=if q.trace {std.perf.now_ns()} else {0u64}
     let settings=save_doc(mut q.settings,q.values.settings)
     let panel=save_doc(mut q.panel,q.values.panel)
+    let common=if q.trace {std.perf.now_ns()} else {0u64}
     let source=q.values.source=="" || save_doc(mut q.source,q.values.source)
     if q.trace {
         let now=std.perf.now_ns()
-        log("cost=save at_us=${now/1000} boxes_us=${(boxes-start)/1000} settings_us=${(now-boxes)/1000}")
+        log("cost=save ui=${Win.is_gui_thread(0)!=0} at_us=${now/1000} boxes_us=${(boxes-start)/1000} settings_us=${(common-boxes)/1000} source_us=${(now-common)/1000}")
     }
     StateResult {source,windows,settings,panel}
 }

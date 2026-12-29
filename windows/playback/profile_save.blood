@@ -8,7 +8,6 @@ priv struct ProfileSave {
     job:Job=Job {}
     part:ProfilePart=.Preferences
     preferences:bool=false
-    submitted:Vec<WatchUpdate>=[]
 }
 @derive(std.Json)
 priv struct ProfileWrite {
@@ -35,8 +34,8 @@ priv fn capture_profile(mut app:App) -> ProfileWrite needs {Win} {
     }
     app.profile_save.part=.Recording
     app.shelf.stop=Win.create_event(0,1,0,0)
-    app.profile_save.submitted=std.mem.replace(mut app.shelf.pending,[])
-    ProfileWrite {doc:app.shelf.store.clone(),updates:app.profile_save.submitted.clone(),
+    app.shelf.submitted=std.mem.replace(mut app.shelf.pending,[])
+    ProfileWrite {doc:app.shelf.store.clone(),updates:app.shelf.submitted.clone(),
         permission:app.preferences.clone(),stop:app.shelf.stop}
 }
 
@@ -73,7 +72,7 @@ priv fn accept_profile(mut app:App,move raw:str) needs {Win} {
         stop_tracking_history(mut app.shelf)
         tell(mut app.m,"プレーヤー設定を保存できません。今回は履歴の記録を停止しました",true)
     } else {
-        let updates=std.mem.replace(mut app.profile_save.submitted,[])
+        let updates=std.mem.replace(mut app.shelf.submitted,[])
         let stopped=cancelled(app.shelf.stop)
         if app.shelf.stop!=0 {
             let _=Win.shut(app.shelf.stop)
@@ -83,7 +82,10 @@ priv fn accept_profile(mut app:App,move raw:str) needs {Win} {
         if saved {app.shelf.store.raw=move raw}
         // A delete or opt-out can race the last rename. Keep the committed
         // baseline for the next edit, but never reinsert a removed entry.
-        if stopped {return}
+        if stopped {
+            if saved {app.shelf.dirty=true}
+            return
+        }
         if saved {
             if app.profile_save.part==.Recording {
                 apply_watch_updates(mut app.shelf.data,updates)
@@ -109,6 +111,9 @@ priv fn finish_profile(mut app:App) needs {Win,std.Unsafe} {
     accept_profile(mut app,move raw)
 }
 priv fn service_profile(mut app:App) needs {Win,Callbacks,std.Unsafe} {
+    if app.profile_save.job.thread==0 && !profile_pending(app) {return}
+    let start=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
+    defer {if start!=0 {app.p.stats.cost.save+=std.perf.now_ns()-start}}
     if app.profile_save.job.thread!=0 {
         if !ready_job(app.profile_save.job) {return}
         finish_profile(mut app)

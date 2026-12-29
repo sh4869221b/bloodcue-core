@@ -158,7 +158,10 @@ priv fn player_step(mut app: App, began: u64) -> Step
 {
     let input=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
     pump(mut app)?
-    if app.p.stats.trace {app.p.stats.cost.pump+=std.perf.now_ns()-input}
+    if app.p.stats.trace {
+        // A native move loop can itself present several frames.
+        app.p.stats.cost.pump+=std.perf.now_ns()-std.num.max(input,app.p.stats.last)
+    }
     service_picker(mut app)
     // A confirmation click and WM_CLOSE can arrive in the same pump.
     // Honor the committed cleanup request before destroying its window.

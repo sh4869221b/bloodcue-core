@@ -96,7 +96,16 @@ priv fn wave_layout(p: u64, size: u32) -> Option<bloodcue.PcmLayout> needs { std
                std.ffi.Ptr.from_raw<u16>(p+14).read().to_u64())
 }
 
-priv fn audio_init(mut a: Audio, path: str, speed: bloodcue.SpeedPercent) -> bool needs { Win, Com, std.Unsafe } {
+priv fn xaudio_device(mut a:Audio) -> bool needs {Win,Com,std.Unsafe} {
+    let p:[u64;1]=[0]
+    if failed(Win.create_audio(mut p,0,0xffffffff),"XAudio2") {return false}
+    a.engine=p[0]
+    if failed(Com.master(slot(a.engine,7),a.engine,mut p,0,0,0,0,0,6),"master-voice") {return false}
+    a.master=p[0]
+    true
+}
+
+priv fn audio_init(mut a: Audio, path: str, speed: bloodcue.SpeedPercent) -> bool needs { Win, Callbacks, Com, std.Unsafe } {
     if a.reader==0 { a.reader = reader_for(path, 0, .Audio) ?? 0 }
     if a.reader == 0 { log("audio=no-readable-track"); return false }
     let p: [u64;1] = [0]
@@ -110,10 +119,7 @@ priv fn audio_init(mut a: Audio, path: str, speed: bloodcue.SpeedPercent) -> boo
     a.rate = layout.rate
     a.align = layout.stride
     a.fmt = bloodcue.shape(layout.rate, layout.stride, layout.width)
-    if failed(Win.create_audio(mut p,0,0xffffffff),"XAudio2") { return false }
-    a.engine = p[0]
-    if failed(Com.master(slot(a.engine,7),a.engine,mut p,0,0,0,0,0,6),"master-voice") { return false }
-    a.master = p[0]
+    if !playback_device(mut a) {return false}
     log("audio=PCM hz=${a.rate} align=${a.align} bits=${8 * layout.width} channels=${layout.channels} hop=${a.fmt.hop} mode=WSOLA2")
     new_voice(mut a,0,speed)
 }
@@ -309,6 +315,8 @@ priv fn submit_hop(mut a: Audio, take: u64) -> bool needs { Win, Com, std.Unsafe
         // drop_voice releases both queued and idle storage after DestroyVoice.
         return false
     }
+    // Waiting for the source is not time the device had PCM to consume.
+    if a.running && a.count==0 {a.progress_ns=std.perf.now_ns()}
     a.count += 1
     true
 }

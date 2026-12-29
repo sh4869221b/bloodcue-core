@@ -169,7 +169,7 @@ priv enum StageFailure { NoFrame, Speed, Picture, Superseded }
 /// The currently playing reader, voice and picture stay live until the
 /// replacement has a first frame and no later drop is waiting.
 priv fn stage_session(mut app: App, move candidate: OpenCandidate, method: DecodePath)
-    needs { Win, Com, std.Unsafe } fails { StageFailure }
+    needs { Win, Callbacks, Com, std.Unsafe } fails { StageFailure }
 {
     if app.expected.index!=0 && !same_id(app.expected,candidate.data.id) {
         discard_candidate(move candidate)

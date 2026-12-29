@@ -105,6 +105,14 @@ priv fn pump(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } fails {Playback
         let id=(msg[1]&0xffffffffu64).to_u32()
         let key=msg[2]
         let l=msg[3]
+        if h==app.s.hwnd && (id==APP_NATIVE_MOVE || id==0x112) && moving_message(0x112,key) {
+            // Both posted and synchronously delivered system commands
+            // reach the same move/size fiber. With no active playback
+            // enter DefWindowProc directly without requeueing the command.
+            msg[1]=0x112
+            if !dispatch_window_drag(mut app,msg)? {let _=Win.defproc(h,0x112,key,l)}
+            continue
+        }
         if app.p.stats.trace && (id==0x100 || id==0x201 || id==0x205 || id==APP_CLOSE) {
             log("input=event msg=$id same=${h==app.s.hwnd} index=$i")
         }

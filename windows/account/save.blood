@@ -1,7 +1,7 @@
 namespace player
 
 @derive(Copy,Eq,std.Json)
-priv enum AccountChange { Confirm, Expire, Logout }
+priv enum AccountChange { Confirm, RestorePrevious, Expire, Logout }
 
 // A logout can supersede a confirmation already writing to disk. Keep the
 // writer for its disk baselines, but never activate that candidate again.
@@ -10,6 +10,7 @@ priv struct AccountSave {
     issued:AccountChange=.Confirm
     job:Job=Job {}
     expires:u64=0
+    previous:str=""
     queued:u64=0
 }
 @derive(std.Json)
@@ -34,6 +35,12 @@ priv fn queue_account_save(mut app:App,change:AccountChange) {
     app.account.save.requested=.Some(change)
     app.account.save.queued=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
 }
+// The candidate may have reached disk before an offline switch or expiry
+// invalidated it. Keep newer edits, including the user's current offline mode.
+priv fn restore_previous_login(mut app:App,move previous:str) {
+    app.account.save.previous=move previous
+    queue_account_save(mut app,.RestorePrevious)
+}
 priv fn login_settings(mut q:AccountWrite,preference:SessionPreference) -> bool needs {Win} {
     set_session_preference(mut q.config,preference)
     let start=if q.trace {std.perf.now_ns()} else {0u64}
@@ -56,9 +63,10 @@ priv fn login_document(mut q:AccountWrite) -> bool needs {Win} {
 priv fn write_account(move q:AccountWrite) -> AccountResult needs {Win} {
     let result=AccountResult {}
     match q.change {
-        .Confirm=>{
+        .Confirm | .RestorePrevious=>{
             let stored=login_document(mut q)
-            result.restore=stored && q.cipher!=""
+            let remember=if q.change==.Confirm {q.cipher!=""} else {q.config.restore_login}
+            result.restore=stored && remember
             result.ok=login_settings(mut q,if result.restore {.Restore} else {.Forget}) && stored
         }
         .Expire=>{
@@ -85,12 +93,19 @@ pub fn account_save_worker(block:u64) -> u32 {
 }
 priv fn accept_account_save(mut app:App,move result:AccountResult) needs {Win,Com,std.Unsafe} {
     if result.settings!="" {app.m.store.raw=move result.settings}
-    if result.session!="" {app.account.store.raw=move result.session}
+    let previous=if result.session!="" {std.mem.replace(mut app.account.store.raw,move result.session)}
+        else {app.account.store.raw.clone()}
     let change=app.account.save.issued
     if app.account.save.requested!=.Some(change) {return}
     app.account.save.requested=.None
     match change {
-        .Confirm=>activate_login(mut app,result.restore,result.ok)
+        .Confirm=>activate_login(mut app,move previous,result.restore,result.ok)
+        .RestorePrevious=>{
+            if !result.ok {
+                if !result.restore {set_session_preference(mut app.m.config,.Forget)}
+                account_status(mut app,"以前のログインの再開設定を復元できません",true)
+            }
+        }
         .Logout=>finish_logout(mut app,result.reserved,result.ok)
         .Expire=>{if !result.ok {settings_error(mut app)}}
     }
@@ -104,7 +119,9 @@ priv fn capture_account_save(mut app:App) -> Option<AccountWrite> needs {Win,Com
     let .Some(change)=app.account.save.requested else {return .None}
     let q=AccountWrite {change,settings:app.m.store.clone(),session:app.account.store.clone(),
         config:saved_config(app.m),trace:app.p.stats.trace}
-    if change==.Confirm {
+    if change==.RestorePrevious {
+        q.cipher=std.mem.replace(mut app.account.save.previous,"")
+    } else if change==.Confirm {
         let expires=app.account.save.expires
         if expires!=0 && wall_ms()/1000>=expires {
             app.account.save.requested=.None

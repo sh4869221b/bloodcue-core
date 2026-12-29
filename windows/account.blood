@@ -233,11 +233,23 @@ priv fn finished_check(mut app:App,result:LoginCheck) needs {Win,Com,std.Unsafe}
         .Invalid=>uncertain_check(mut app,WEB_VERIFY_ERROR)
     }
 }
-priv fn activate_login(mut app:App,restore:bool,ok:bool) needs {Win,Com,std.Unsafe} {
+priv fn activate_login(mut app:App,move previous:str,restore:bool,ok:bool) needs {Win,Com,std.Unsafe} {
+    if app.request is .Account(.Logout) {
+        app.request=.Idle
+        begin_logout(mut app)
+        return
+    }
+    if app.m.config.offline || app.account.candidate is .None {
+        restore_previous_login(mut app,move previous)
+        return
+    }
     let .Some(proof)=app.account.candidate.take() else {return}
-    if app.m.config.offline || app.request is .Account(.Logout) {return}
     let expires=app.account.save.expires
-    if expires!=0 && wall_ms()/1000>=expires {expired_login(mut app);return}
+    if expires!=0 && wall_ms()/1000>=expires {
+        reject_proof(mut app,proof)
+        if signed_in(app.account) {restore_previous_login(mut app,move previous)}
+        return
+    }
     set_session_preference(mut app.m.config,if restore {.Restore} else {.Forget})
     app.account.expires=expires
     app.account.check_wall_at=0

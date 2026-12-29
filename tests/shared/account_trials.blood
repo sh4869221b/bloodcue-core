@@ -1,5 +1,46 @@
 namespace player
 
+// Stop the UI between the worker's disk commit and its result delivery.
+// A second proof either expires there or is abandoned by going offline.
+priv fn probe_interrupted_switch(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let previous=app.account.store.raw.clone()
+    let revision=app.account.revision
+    for offline in [false,true] {
+        finish_autosave(mut app)
+        let value=SessionValue {value:"different-synthetic-candidate",
+            expires:if offline {0u64} else {wall_ms()/1000+3600}}
+        let .Some(ticket)=protect_login(value,app.account.binding) else {return false}
+        let expected=if offline {"{}"} else {ticket.cipher.clone()}
+        app.account.mode=.Interactive
+        app.account.phase=.Checking
+        app.account.candidate=.Some(move ticket)
+        finished_check(mut app,.Ready)
+        service_account_save(mut app)
+        let thread=app.account.save.job.thread
+        if thread==0 || Win.wait(thread,10000)!=0 || signed_in(app.account) ||
+            open_doc(app.account.store.path,app.account.store.limit).raw!=expected {return false}
+        let pending=open_doc(app.m.store.path,app.m.store.limit)
+        if load_settings(mut pending).restore_login==offline {return false}
+        if offline {
+            app.m.config.offline=true
+            mark_dirty(mut app)
+        } else {app.account.save.expires=wall_ms()/1000}
+        if !wait_session(mut app) || !app.m.config.restore_login || app.account.store.raw!=previous ||
+            open_doc(app.account.store.path,app.account.store.limit).raw!=previous ||
+            open_doc(app.m.store.path,app.m.store.limit).raw!=stored_settings(app.m) {return false}
+        if offline {
+            if signed_in(app.account) || app.account.current is .Some(_) {return false}
+            app.m.config.offline=false
+            app.request=.Account(.Restore)
+            if !wait_session(mut app) {return false}
+        } else if app.account.revision!=revision || !app.m.login_status.contains("以前のログイン") {return false}
+        let .Some(current)=app.account.current else {return false}
+        if !signed_in(app.account) || current.cipher!=previous {return false}
+    }
+    log("probe=expired-and-offline-switch-restored-previous-login")
+    true
+}
+
 priv fn probe_account_order(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     let value=SessionValue {value:PROBE_LOGIN,expires:wall_ms()/1000+3600}
     let .Some(proof)=protect_login(value,app.account.binding) else {return false}
@@ -25,7 +66,7 @@ priv fn probe_account_order(mut app:App) -> bool needs {Win,Callbacks,Com,std.Un
 
     app.m.config.density=density
     start_check(mut app,move proof)
-    if !wait_session(mut app) || !signed_in(app.account) {return false}
+    if !wait_session(mut app) || !signed_in(app.account) || !probe_interrupted_switch(mut app) {return false}
     // Refuse the erase after the reservation succeeded. The UI must stay
     // signed out and the durable restart preference must forbid restoration.
     let lock=writer_lock(app.account.store.path)

@@ -62,8 +62,17 @@ priv fn stop_during_read(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsaf
 priv fn probe_reader_trial(mut app:App,kind:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     let delay=std.text.parse_u64(env("BLOODCUE_STALL_MS")) ?? 0u64
     let starve=kind=="read-empty" && delay!=0
-    let video=kind=="read-video"
-    if delay>2500 || !app.p.stats.trace || !set_rate(mut app,100) || !attempt_seek(mut app,0) {return false}
+    let shallow=kind=="read-shallow"
+    let video=kind=="read-video" || shallow
+    if delay>3000 || !app.p.stats.trace || !set_rate(mut app,100) {return false}
+    if shallow {
+        // Exercise the one-packet DXVA limit even on a software runner.
+        // The following seek resets both readers and resumes the producer.
+        if app.p.v.queue.thread==0 || !hold_reads(app.p.v.queue) {return false}
+        discard_reads(app.p.v.queue)
+        accept_format(app.p.v.queue,1)
+    }
+    if !attempt_seek(mut app,0) {return false}
     // A demo has no remote access. Exercise Stream's refill indicator on
     // this same isolated input without starting a network or account job.
     if starve && !ACCEPT_FILES {app.m.watch_id=browse.DEMO_ID}
@@ -125,6 +134,7 @@ priv fn probe_reader_trial(mut app:App,kind:str) -> bool needs {Win,Callbacks,Co
         frames.len()<12 || app.p.a.count==0 || !app.p.a.running || app.m.refill.visible ||
         app.p.t.media<bloodcue.SECOND || pts+bloodcue.SECOND/5<app.p.t.media {return false}
     if delay!=0 && after<6 {return false}
+    if shallow {return slow.depth==0 && stalls==0 && after>=6}
     if starve {
         return low==0 && stalls>0 && (delay<1300 || ACCEPT_FILES || refill) && stop_during_read(mut app)
     }
