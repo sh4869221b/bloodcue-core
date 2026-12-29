@@ -1,0 +1,14 @@
+namespace player
+
+// The probe replaces this clock to delay one native read, without adding
+// test inputs or sleep paths to either packaged player.
+@derive(Copy)
+priv struct ReadClock { trace:bool=false }
+
+priv fn sample_begin(clock:ReadClock,_index:u64) -> u64 needs {Win} {
+    if clock.trace {std.perf.now_ns()} else {0u64}
+}
+
+priv fn playback_device(mut a:Audio) -> bool needs {Win,Com,std.Unsafe} {
+    xaudio_device(mut a)
+}

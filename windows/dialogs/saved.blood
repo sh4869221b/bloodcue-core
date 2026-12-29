@@ -114,11 +114,11 @@ priv fn privacy_action(mut app:App,mut d:Dialog,id:u64) needs {Win} {
             // A failure must never enable recording. When disabling fails
             // stop this process too and clearly report the persistence error.
             app.m.preferences.history=false
-            app.shelf.active=.None
+            stop_tracking_history(mut app.shelf)
             say(mut d,"保存できません。今回は記録を停止しました",true)
             return
         }
-        if old {app.shelf.active=.None}
+        if old {stop_tracking_history(mut app.shelf)}
         else if app.m.media!="" && !app.m.demo {start_record(mut app)}
         say(mut d,if old {"履歴の記録を停止しました"} else {"履歴の記録を開始しました"},false)
     } else if id>=SAVED_DAYS && id<SAVED_DAYS+4 {

@@ -13,7 +13,8 @@ priv fn stored_expiry(mut app:App,stage:str) -> bool needs {Win,Callbacks,Com,st
         let cipher=std.enc.hex_str(sealed)
         let .Some(foreign)=protected_value(cipher,"other-location") else {return false}
         if !((try inspect_login(foreign)) is .Err(.Unreadable)) {return false}
-        if !save_doc(mut app.account.store,cipher) || !save_account(mut app,.Restore) {return false}
+        set_session_preference(mut app.m.config,.Restore)
+        if !save_doc(mut app.account.store,cipher) || !save_doc(mut app.m.store,stored_settings(app.m)) {return false}
         log("probe=sealed-dormant-session")
         return true
     }
@@ -22,8 +23,9 @@ priv fn stored_expiry(mut app:App,stage:str) -> bool needs {Win,Callbacks,Com,st
     if !((try inspect_login(ticket)) is .Err(.Expired)) {return false}
     service_account(mut app)
     if app.account.checking.thread!=0 || app.account.stale.len()!=0 || app.account.current is .Some(_) ||
-       app.account.phase!=.Idle || app.m.config.restore_login || app.account.store.raw!="{}" ||
+       app.account.phase!=.Idle || app.m.config.restore_login ||
        app.m.login_unknown || app.m.login_status!=WEB_EXPIRED || !no_browser(app) {return false}
+    if !wait_session(mut app) || app.account.store.raw!="{}" {return false}
     log("probe=stored-expiry-no-browser-or-check")
-    wait_session(mut app)
+    true
 }

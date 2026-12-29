@@ -1,0 +1,187 @@
+namespace player
+
+// The packaged player links storage_flush.blood instead. Use a new
+// profile per run so the initial seeds (.Create) are never delayed.
+priv fn flush_document(h:u64,path:str,mode:WriteMode) -> bool needs {Win} {
+    let kind=match env("BLOODCUE_STALL_CASE") {
+        "history" => 1u64
+        "resume" => 2u64
+        "gain" => 3u64
+        "account" => 4u64
+        "profile-order" => if document_kind(path)==2 {2u64} else {1u64}
+        _ => 0u64
+    }
+    if kind!=0 && mode is .Replace && document_kind(path)==kind {
+        let delay=std.text.parse_u64(env("BLOODCUE_STALL_MS")) ?? 0u64
+        if delay==300 {Win.sleep(300)}
+    }
+    Win.flush(h)!=0
+}
+
+priv fn settle_profile(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let start=Win.ticks()
+    while app.profile_save.job.thread!=0 || profile_pending(app) || app.autosave.job.thread!=0 {
+        if !advance_test(mut app,5) || Win.ticks()-start>5000 {return false}
+    }
+    true
+}
+priv fn pending_checkpoint(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    checkpoint_playback(mut app)
+    service_profile(mut app)
+    advance_test(mut app,50) && app.shelf.stop!=0 && !ready_job(app.profile_save.job)
+}
+priv fn probe_profile_order(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    app.m.demo=false
+    app.m.config.resume=true
+    trial_source(mut app,false)
+    if !audio_preference(mut app,true) {return false}
+    let d=Dialog {}
+    privacy_action(mut app,mut d,SAVED_RECORD)
+    save_state(mut app)
+    if !advance_test(mut app,180) || app.shelf.data.recent.len()!=1 {return false}
+    let original=app.shelf.store.raw.clone()
+    if !pending_checkpoint(mut app) {return false}
+    privacy_action(mut app,mut d,SAVED_RECORD)
+    if app.shelf.active is .Some(_) || !settle_profile(mut app) ||
+        open_doc(app.shelf.store.path,LIBRARY_LIMIT).raw!=original {return false}
+    log("probe=history-opt-out-during-checkpoint")
+
+    // A later edit must survive the preceding worker even at shutdown.
+    set_gain(mut app,31,true)
+    service_autosave(mut app,app.m.dirty_since+481)
+    service_profile(mut app)
+    if app.profile_save.job.thread==0 || app.autosave.job.thread==0 {return false}
+    trial_source(mut app,true)
+    app.m.preferences.follow=false
+    if !save_preferences(mut app) {return false}
+    set_gain(mut app,42,false)
+    save_state(mut app)
+    let doc=open_doc(app.preferences.path,app.preferences.limit)
+    let saved=read_preferences(mut doc)
+    if saved.history || !saved.keep_audio || saved.last_volume!=42 || saved.last_muted ||
+        saved.follow || trial_resume(app)==0 {return false}
+    log("probe=latest-sound-follow-source-at-exit")
+
+    privacy_action(mut app,mut d,SAVED_RECORD)
+    if !settle_profile(mut app) || app.shelf.data.recent.len()==0 {return false}
+    let at=app.p.t.media
+    checkpoint_playback(mut app)
+    start_record(mut app)
+    if !settle_profile(mut app) || app.shelf.data.recent[0].position!=at {return false}
+    log("probe=reopen-kept-last-position")
+    // Removing one row must leave the next video's queued start intact.
+    let other_video=make_pin(.Service(browse.Route {section:.Watch,key:"sm99"}),"別の動画")
+    checkpoint_playback(mut app)
+    record_view(mut app,other_video,true)
+    service_profile(mut app)
+    if !advance_test(mut app,50) || app.shelf.stop==0 ||
+        !remove_item(mut app.shelf,0,true) || !settle_profile(mut app) {return false}
+    checkpoint_playback(mut app)
+    if !settle_profile(mut app) {return false}
+    let remaining=open_doc(app.shelf.store.path,LIBRARY_LIMIT)
+    let records=shelf_data(mut remaining)
+    if records.recent.len()==0 || !same_locator(records.recent[0].locator,other_video.locator) ||
+        records.recent[0].position==0 {return false}
+    log("probe=unrelated-recording-survives-removal")
+    if !pending_checkpoint(mut app) ||
+        !purge_recent(mut app.shelf,0,wall_ms()) || !settle_profile(mut app) {return false}
+    let disk=open_doc(app.shelf.store.path,LIBRARY_LIMIT)
+    if !disk.writable || disk.raw=="" || shelf_data(mut disk).recent.len()!=0 ||
+        app.shelf.data.recent.len()!=0 || app.shelf.active is .Some(_) {return false}
+    log("probe=history-purge-wins")
+
+    // A second instance can opt out after this one submitted its write.
+    start_record(mut app)
+    if !settle_profile(mut app) || !pending_checkpoint(mut app) {return false}
+    let previous=app.shelf.store.raw.clone()
+    let other=open_doc(app.preferences.path,app.preferences.limit)
+    let next=read_preferences(mut other)
+    next.history=false
+    if !save_doc(mut other,std.json.encode(next)) || !settle_profile(mut app) ||
+        app.shelf.active is .Some(_) || app.m.preferences.history ||
+        open_doc(app.shelf.store.path,LIBRARY_LIMIT).raw!=previous {return false}
+    log("probe=external-opt-out-wins")
+    if pin_item(mut app,other_video)!="" || !settle_profile(mut app) ||
+        !remove_item(mut app.shelf,0,false) || !settle_profile(mut app) ||
+        !undo_item(mut app.shelf) || !settle_profile(mut app) {return false}
+    let book=open_doc(app.shelf.store.path,LIBRARY_LIMIT)
+    let entries=shelf_data(mut book)
+    if entries.pins.len()!=1 || !same_locator(entries.pins[0].locator,other_video.locator) ||
+        book.raw!=app.shelf.store.raw || open_doc(other.path,other.limit).raw!=other.raw {return false}
+    log("probe=bookmarks-work-after-opt-out")
+    true
+}
+
+priv fn trial_records(app:App,history:bool,resume:bool,gain:bool) -> bool needs {Win} {
+    let shelf=open_doc(app.shelf.store.path,LIBRARY_LIMIT)
+    let data=shelf_data(mut shelf)
+    let prefs=open_doc(app.preferences.path,app.preferences.limit)
+    let p=read_preferences(mut prefs)
+    let position=if data.recent.len()==1 {data.recent[0].position} else {0u64}
+    let saved=if resume {trial_resume(app)} else {0u64}
+    let wrote=(!history || position>0) && (!resume || saved>0) &&
+        (!gain || (p.last_volume==31 && p.last_muted))
+    log("cost=stored history_ms=${position/10000} resume_ms=${saved/10000} gain=${p.last_volume} muted=${p.last_muted} wrote=$wrote")
+    wrote && shelf.writable && prefs.writable && shelf.raw==app.shelf.store.raw &&
+        prefs.raw==app.preferences.raw && p.history==history && p.keep_audio==gain &&
+        (history || data.recent.len()==0)
+}
+
+priv fn probe_save_trial(mut app:App,kind:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let history=kind=="history" || kind=="combined"
+    let resume=kind=="resume" || kind=="combined"
+    let gain=kind=="gain" || kind=="combined"
+    let long=env("BLOODCUE_STALL_SECONDS")=="65"
+    app.m.demo=false
+    trial_source(mut app,false)
+    app.m.config.resume=resume
+    app.m.preferences.history=history
+    if !audio_preference(mut app,gain) {return false}
+    if history {start_record(mut app)}
+    save_state(mut app)
+    if (history && app.shelf.active is .None) || !advance_test(mut app,320) {return false}
+    let start=Win.ticks()
+    let duration=if long {65000u64} else {1550u64}
+    // In short runs move the first deadline closer. The long fixture
+    // exercises the original 12 s / 15 s intervals repeatedly at both rates.
+    if !long && history {app.shelf.progress_at=start+500}
+    if !long && resume {app.m.last_save=start-11500}
+    if gain {set_gain(mut app,31,true)}
+    let first=app.p.v.uploaded
+    let shown=app.p.stats.presents
+    let media=app.p.t.media
+    let video=app.p.v.pts
+    let cues=app.p.overlay.clock
+    let before=app.p.a.underruns
+    app.p.stats.peak_us=0
+    app.p.stats.peak_lag=0
+    app.p.stats.cost=FrameCost {}
+    app.p.stats.last=std.perf.now_ns()
+    let last=app.p.stats.last
+    let picture_gap=0u64
+    let minimum=app.p.a.count
+    while Win.ticks()-start<duration || app.autosave.job.thread!=0 ||
+        app.profile_save.job.thread!=0 || profile_pending(app) {
+        let previous=app.p.v.uploaded
+        if (player_step(mut app,start) ?? return false) is .Exit || Win.ticks()-start>duration+4000 {return false}
+        if app.p.v.uploaded!=previous {
+            let now=std.perf.now_ns()
+            picture_gap=std.num.max(picture_gap,(now-last)/1000)
+            last=now
+        }
+        minimum=std.num.min(minimum,app.p.a.count)
+    }
+    let delta=(app.p.t.media-media)/10000
+    let frames=app.p.v.uploaded-first
+    let presents=app.p.stats.presents-shown
+    let motion=(app.p.v.pts-video)/10000
+    let comments=app.p.overlay.clock-cues
+    let lost=app.p.a.underruns-before
+    let gap=app.p.stats.peak_us
+    let c=app.p.stats.peak_cost
+    let speed:u64=app.p.t.speed
+    log("cost=storage at_us=${app.p.stats.peak_at/1000} gap_us=$gap picture_us=$picture_gap history_us=${c.history/1000} save_us=${c.save/1000} pump_us=${c.pump/1000} account_us=${c.account/1000} frames=$frames present=$presents clock_ms=$delta video_ms=$motion cues_ms=$comments queued=$minimum underruns=$lost rate=$speed")
+    trial_records(app,history,resume,gain) && app.p.t.source==.Voice && app.p.a.running &&
+        frames>=6 && presents>=6 && delta+150>=duration*speed/100 && motion+150>=delta &&
+        comments+120>=delta && lost==0 && gap<220000 && picture_gap<220000
+}

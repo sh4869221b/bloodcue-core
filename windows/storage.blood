@@ -171,8 +171,7 @@ priv enum WriteMode { Create, Replace }
 priv enum WriteFailure { Rejected, Temporary, Write, Flush, Cancelled, Rename }
 
 
-@derive(Copy)
-priv struct CommitGuard {stop:u64=0,gate:u64=0}
+priv struct CommitGuard {stop:u64=0,gate:u64=0,permission:Option<Document>=.None}
 /// Cancellation can wait only for the final atomic rename. Serialization,
 /// disk writes, flushing and comparison never hold this gate.
 priv fn commit_file(h: u64, info: [u8], guard: CommitGuard) needs { Win } fails { WriteFailure } {
@@ -216,12 +215,27 @@ priv fn write_guarded(path: str, data: [u8], mode: WriteMode, guard: CommitGuard
     if Win.write(h, data, data.len().to_u32(), mut wrote, 0) == 0 ||
         wrote[0].to_u64() != data.len() { fail .Write }
     let start=std.perf.now_ns()
-    if Win.flush(h) == 0 { fail .Flush }
+    if !flush_document(h,path,mode) { fail .Flush }
     let flushed=std.perf.now_ns()
+    // A separate instance may have disabled recording while we flushed.
+    if guard.permission is .Some(expected) && !current_document(expected) {fail .Cancelled}
     commit_file(h, rename_info(path, mode), guard)?
     let now=std.perf.now_ns()
-    if now-start>=1000000 && env("BLOOD_TRACE")=="1" {
-        log("cost=write at_us=${now/1000} flush_us=${(flushed-start)/1000} rename_us=${(now-flushed)/1000}")
+    if env("BLOOD_TRACE")=="1" {
+        let kind=document_kind(path)
+        log("cost=write kind=$kind ui=${Win.is_gui_thread(0)!=0} at_us=${now/1000} flush_us=${(flushed-start)/1000} rename_us=${(now-flushed)/1000}")
+    }
+}
+
+// Fixed trace categories keep profile paths and media identifiers private.
+priv fn document_kind(path:str) -> u64 {
+    match basename(path) {
+        "saved-items.json" => 1
+        "stream.json" => 2
+        "player-preferences.json" => 3
+        "settings.json" => 4
+        "windows.json" => 5
+        _ => 0
     }
 }
 
@@ -249,6 +263,10 @@ priv fn writer_lock(path:str) -> u64 needs {Win} {
     if !local_absolute(path) || !normal_dir(parent_dir(path),false) {return BAD_HANDLE}
     Win.create_file(wide("$path.lock"),0x40010000,0,0,1,0x04200100,0)
 }
+priv fn current_document(doc:Document) -> bool needs {Win} {
+    let current=open_doc(doc.path,doc.limit)
+    current.writable && current.raw==doc.raw
+}
 /// Save only if the document is still the one this process loaded.
 priv fn save_doc(mut doc: Document, value: str) -> bool needs { Win } {
     save_guarded(mut doc,value,CommitGuard {})
@@ -256,11 +274,17 @@ priv fn save_doc(mut doc: Document, value: str) -> bool needs { Win } {
 priv fn save_guarded(mut doc:Document,value:str,guard:CommitGuard) -> bool needs {Win} {
     if !doc.writable || value.len()==0 || value.len()>doc.limit { return false }
     if value==doc.raw { return true }
+    let start=if env("BLOOD_TRACE")=="1" {std.perf.now_ns()} else {0u64}
+    defer {
+        if start!=0 {
+            let end=std.perf.now_ns()
+            log("cost=document kind=${document_kind(doc.path)} ui=${Win.is_gui_thread(0)!=0} at_us=${end/1000} total_us=${(end-start)/1000}")
+        }
+    }
     let lock=writer_lock(doc.path)
     if lock==BAD_HANDLE {return false}
     defer {let _=Win.shut(lock)}
-    let current = open_doc(doc.path,doc.limit)
-    if !current.writable || current.raw!=doc.raw { return false }
+    if !current_document(doc) {return false}
     let mode: WriteMode = if doc.raw == "" { .Create } else { .Replace }
     write_guarded(doc.path, value, mode, guard) ?? return false
     doc.raw = value.clone()

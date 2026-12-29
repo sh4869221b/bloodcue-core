@@ -131,8 +131,11 @@ priv fn finish_open(mut pending: Opening) -> OpenCandidate needs { Win, std.Unsa
 }
 
 priv fn release_session(mut p:Playback) needs { Win,Com,std.Unsafe } {
+    if p.stats.started!=0 && p.stats.trace {report_reads(p.a.reads,p.v.reads)}
     if p.stats.started!=0 {report(p,"close")}
     release(p.v.pending)
+    retire_reader(mut p.retired,mut p.v.queue,mut p.v.reader)
+    retire_reader(mut p.retired,mut p.a.queue,mut p.a.reader)
     if !ACCEPT_FILES && p.pin==0 {
         let _=play_audio(mut p.a,false)
         flush_stream(p.v.reader)
@@ -142,7 +145,8 @@ priv fn release_session(mut p:Playback) needs { Win,Com,std.Unsafe } {
     release(p.v.reader)
     clear_overlay(mut p.overlay)
     if p.pin!=0 { let _=Win.shut(p.pin) }
-    p=Playback {}
+    let retired=std.mem.replace(mut p.retired,[])
+    p=Playback {retired:move retired}
     p.stats.trace=env("BLOOD_TRACE")=="1"
 }
 
@@ -165,7 +169,7 @@ priv enum StageFailure { NoFrame, Speed, Picture, Superseded }
 /// The currently playing reader, voice and picture stay live until the
 /// replacement has a first frame and no later drop is waiting.
 priv fn stage_session(mut app: App, move candidate: OpenCandidate, method: DecodePath)
-    needs { Win, Com, std.Unsafe } fails { StageFailure }
+    needs { Win, Callbacks, Com, std.Unsafe } fails { StageFailure }
 {
     if app.expected.index!=0 && !same_id(app.expected,candidate.data.id) {
         discard_candidate(move candidate)
@@ -237,6 +241,7 @@ priv fn stage_session(mut app: App, move candidate: OpenCandidate, method: Decod
     checkpoint_playback(mut app)
     release_session(mut app.p)
     std.mem.swap(mut app.g.surface, mut temporary.surface)
+    next.retired=std.mem.replace(mut app.p.retired,[])
     app.p = move next
     app.m.active_id = data.id
     log(match method { .Hardware => "video=GPU", .Software => "video=CPU" })
@@ -276,6 +281,7 @@ priv fn open_expired(m:Model,now:u64) -> bool {
         now-m.diagnostics.since>=30000
 }
 priv fn service_open(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
+    reap_readers(mut app.p.retired,.Ready)
     // An MF source reader can still be inside a blocking operation when
     // its cancellation event is set. Allow one retiring reader and one
     // current request. Never start an unbounded worker per item dropped.
@@ -302,6 +308,9 @@ priv fn service_open(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
        app.m.generation!=app.opening.generation && Win.wait(app.opening.task.thread,0)==258 {
         app.retiring=std.mem.replace(mut app.opening,Opening {})
     }
+    // A slow source may still have one read in flight per track. Keep
+    // at most two retiring pairs, even under repeated replacements.
+    if app.p.retired.len()>2 {return}
     if app.opening.task.thread!=0 {
         if Win.wait(app.opening.task.thread,0)!=0 {return}
         let current=current_generation(app.m.generation,app.opening.generation,app.m.pending)

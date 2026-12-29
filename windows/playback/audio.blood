@@ -4,6 +4,8 @@ namespace player
 /// IXAudio2SourceVoice is not an IUnknown. DestroyVoice synchronizes the last
 /// buffer access before the queue's backing blocks are freed.
 priv struct Audio {
+    reads:ReadCost=ReadCost {}
+    queue:Job=Job {}
     reader: u64 = 0
     engine: u64 = 0
     master: u64 = 0
@@ -94,7 +96,16 @@ priv fn wave_layout(p: u64, size: u32) -> Option<bloodcue.PcmLayout> needs { std
                std.ffi.Ptr.from_raw<u16>(p+14).read().to_u64())
 }
 
-priv fn audio_init(mut a: Audio, path: str, speed: bloodcue.SpeedPercent) -> bool needs { Win, Com, std.Unsafe } {
+priv fn xaudio_device(mut a:Audio) -> bool needs {Win,Com,std.Unsafe} {
+    let p:[u64;1]=[0]
+    if failed(Win.create_audio(mut p,0,0xffffffff),"XAudio2") {return false}
+    a.engine=p[0]
+    if failed(Com.master(slot(a.engine,7),a.engine,mut p,0,0,0,0,0,6),"master-voice") {return false}
+    a.master=p[0]
+    true
+}
+
+priv fn audio_init(mut a: Audio, path: str, speed: bloodcue.SpeedPercent) -> bool needs { Win, Callbacks, Com, std.Unsafe } {
     if a.reader==0 { a.reader = reader_for(path, 0, .Audio) ?? 0 }
     if a.reader == 0 { log("audio=no-readable-track"); return false }
     let p: [u64;1] = [0]
@@ -108,10 +119,7 @@ priv fn audio_init(mut a: Audio, path: str, speed: bloodcue.SpeedPercent) -> boo
     a.rate = layout.rate
     a.align = layout.stride
     a.fmt = bloodcue.shape(layout.rate, layout.stride, layout.width)
-    if failed(Win.create_audio(mut p,0,0xffffffff),"XAudio2") { return false }
-    a.engine = p[0]
-    if failed(Com.master(slot(a.engine,7),a.engine,mut p,0,0,0,0,0,6),"master-voice") { return false }
-    a.master = p[0]
+    if !playback_device(mut a) {return false}
     log("audio=PCM hz=${a.rate} align=${a.align} bits=${8 * layout.width} channels=${layout.channels} hop=${a.fmt.hop} mode=WSOLA2")
     new_voice(mut a,0,speed)
 }
@@ -156,7 +164,7 @@ priv fn rate_trial(a:Audio) -> Audio {
     // on the old voice. Keep its decoder and source buffer intact on failure.
     let used=consumed(a)
     let at=(used-a.first)*a.align
-    Audio {reader:a.reader,engine:a.engine,master:a.master,wave:a.wave,
+    Audio {reader:a.reader,reads:a.reads,engine:a.engine,master:a.master,wave:a.wave,
         rate:a.rate,align:a.align,fmt:a.fmt,volume:a.volume,muted:a.muted,
         raw:a.raw[at..a.raw.len()].to_vec(),decoded:a.decoded-used,
         speed:a.speed,eof:a.eof,epochs:a.epochs,
@@ -179,6 +187,7 @@ priv fn restart_rate(mut a: Audio, now: u64, speed: bloodcue.SpeedPercent, pause
         return false
     }
     drop_voice(mut a)
+    trial.queue=std.mem.replace(mut a.queue,Job {})
     a=move trial
     true
 }
@@ -306,6 +315,8 @@ priv fn submit_hop(mut a: Audio, take: u64) -> bool needs { Win, Com, std.Unsafe
         // drop_voice releases both queued and idle storage after DestroyVoice.
         return false
     }
+    // Waiting for the source is not time the device had PCM to consume.
+    if a.running && a.count==0 {a.progress_ns=std.perf.now_ns()}
     a.count += 1
     true
 }
@@ -375,11 +386,18 @@ priv fn fill_audio(mut a: Audio) -> bool needs { Win, Com, std.Unsafe } {
             if !submit_hop(mut a,take) { return false }
             continue
         }
-        let sample = read_sample(a.reader, .Audio) ?? return false
+        let packet=next_packet(a.queue,a.reader,.Audio,0,mut a.reads) ?? return false
+        let .Some(next)=packet else {break}
+        let sample=Sample {ptr:SamplePointer.check(next.ptr),info:next.info}
         defer { release_sample(move sample) }
-        if sample.info.changed && !same_audio_format(a) { return false }
+        let decoded=if a.reads.clock.trace {std.perf.now_ns()} else {0u64}
+        if sample.info.changed {
+            if !same_audio_format(a) { return false }
+            accept_format(a.queue,2)
+        }
         a.eof = sample.info.end
         if !decode_pcm(mut a, sample) { return false }
+        if decoded!=0 {a.reads.process=std.num.max(a.reads.process,std.perf.now_ns()-decoded)}
     }
     true
 }

@@ -4,6 +4,9 @@ namespace player
 // Keep the breakdown of the same interval as peak_us, not independent maxima.
 @derive(Copy)
 priv struct FrameCost {
+    pump:u64=0
+    history:u64=0
+    account:u64=0
     dialogs:u64=0
     audio:u64=0
     video:u64=0
@@ -31,6 +34,7 @@ priv struct Stats {
     comment_ms: u64 = 0
 }
 priv struct Playback {
+    retired:Vec<Job>=[]
     t: bloodcue.Timeline = bloodcue.Timeline {}
     a: Audio = Audio {}
     v: Video = Video {}
@@ -67,6 +71,7 @@ priv fn report(p: Playback, event: str) needs { Win } {
 }
 
 priv fn lose_audio(mut p: Playback) needs { Win, Com, std.Unsafe } {
+    retire_reader(mut p.retired,mut p.a.queue,mut p.a.reader)
     close_audio(mut p.a)
     p.audio_ok = false
     p.t.source = .Wall
@@ -137,7 +142,10 @@ priv fn prepare_seek(mut p: Playback, mut g: Graphics, target: u64) -> bool need
     p.stats.last = 0
     bloodcue.anchor(mut p.t,target,std.perf.now_ns())
     if p.audio_ok {
-        if !seek_reader(p.a.reader,target) || !new_voice(mut p.a,target,p.t.speed) || !prime_audio(mut p.a) {
+        let accepted=seek_reader(p.a.reader,target)
+        if accepted {discard_reads(p.a.queue)}
+        if !accepted || !new_voice(mut p.a,target,p.t.speed) || !prime_audio(mut p.a) {
+            retire_reader(mut p.retired,mut p.a.queue,mut p.a.reader)
             close_audio(mut p.a)
             p.audio_ok=false
             p.t.source=.Wall

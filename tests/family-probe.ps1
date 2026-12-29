@@ -6,7 +6,12 @@ param(
     [Parameter(Mandatory)][ValidateSet('Local','Stream')][string]$Product,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$Sha256,
     [switch]$RequireVoice,
-    [ValidateRange(0,100)][int]$ResizeTrials = 0
+    [ValidateRange(0,100)][int]$ResizeTrials = 0,
+    [ValidateSet('history','resume','gain','combined','disabled','profile-order','account','main-drag','read-audio','read-video','read-empty','read-shallow')]
+    [string]$StallCase,
+    [ValidateSet(0,300,700,1100,1400,3000)][int]$DelayMs = 0,
+    [ValidateSet(1,2)][int]$Rate = 1,
+    [string]$LongClip
 )
 
 Set-StrictMode -Version Latest
@@ -16,11 +21,13 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $dist = Join-Path $root 'dist'
 $trial = Join-Path ([IO.Path]::GetTempPath()) ('BloodCue-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($trial)
-Copy-Item -LiteralPath (Join-Path $root 'bloodcue-core/testdata/sync.mp4') -Destination $trial
+$clip = if ($StallCase -and $LongClip) { $LongClip } else { Join-Path $root 'bloodcue-core/testdata/sync.mp4' }
+Copy-Item -LiteralPath $clip -Destination (Join-Path $trial 'sync.mp4')
 Copy-Item -LiteralPath (Join-Path $trial 'sync.mp4') -Destination (Join-Path $trial 'replacement.mp4')
 
 function Invoke-ContractTrial {
-    param([string]$Exe, [string]$Name, [string]$Step, [string]$Identity, [string[]]$Markers)
+    param([string]$Exe, [string]$Name, [string]$Step, [string]$Identity, [string[]]$Markers,
+          [string]$CaseName = $StallCase, [int]$WaitMs = $DelayMs)
     $profile = Join-Path $trial "BloodCue${Name}Probe-$Identity"
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $Exe
@@ -30,7 +37,14 @@ function Invoke-ContractTrial {
     $start.RedirectStandardError = $true
     foreach ($argument in '--profile-dir',$profile,'--demo') { $start.ArgumentList.Add($argument) }
     $start.Environment['BLOOD_TRACE'] = '1'
-    if ($Step -in 'contract','resize') {
+    if ($Step -eq 'stall') {
+        $start.Environment['BLOODCUE_CONTRACT'] = '1'
+        $start.Environment['BLOODCUE_STALL_CASE'] = $CaseName
+        $start.Environment['BLOODCUE_STALL_MS'] = "$WaitMs"
+        $start.Environment['BLOOD_POC_SPEED'] = "$Rate"
+        if ($CaseName -eq 'read-video') { $start.Environment['BLOOD_SOFTWARE'] = '1' }
+        if ($LongClip) { $start.Environment['BLOODCUE_STALL_SECONDS'] = '65' }
+    } elseif ($Step -in 'contract','resize') {
         $start.Environment['BLOODCUE_CONTRACT'] = '1'
         $start.Environment['BLOODCUE_RESIZE_ONLY'] = if ($Step -eq 'resize') { '1' } else { '0' }
     } elseif ($Step -eq 'catalog') {
@@ -42,12 +56,13 @@ function Invoke-ContractTrial {
     $out = $p.StandardOutput.ReadToEndAsync()
     $err = $p.StandardError.ReadToEndAsync()
     try {
-        if (-not $p.WaitForExit(70000)) { throw "$Name $Step timed out" }
+        $timeout = if ($Step -eq 'stall' -and $LongClip) { 95000 } else { 70000 }
+        if (-not $p.WaitForExit($timeout)) { throw "$Name $Step timed out" }
         $trace = $out.GetAwaiter().GetResult()
         $lines = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^(?:contract|probe)=[A-Za-z0-9_-]+$' })
         foreach ($line in $lines) { Write-Host "$Name $line" }
         foreach ($line in $trace -split '\r?\n') {
-            if ($line -cmatch '^cost=(?:frame|save|write) (?:[a-z_]+=(?:\d+|true|false) ?)+$') {
+            if ($line -cmatch '^(?:cost=(?:frame|save|write|document|storage|stored|account|reader|decoder)|event=main_drag) (?:[a-z_]+=(?:\d+|true|false) ?)+$') {
                 Write-Host "$Name $line"
             }
         }
@@ -75,7 +90,7 @@ function Invoke-ContractTrial {
         }
         $state = if ($Name -eq 'Stream') { 'BloodCueStream' } else { 'NiconeonBlood' }
         Assert-LoginStorage (Join-Path $profile $state) -SyntheticLogin:($Step -ceq 'interactive')
-        if ($Step -eq 'resize' -and $RequireVoice -and $lines -cnotcontains 'contract=voice-active') {
+        if ($Step -in 'resize','stall' -and $RequireVoice -and $lines -cnotcontains 'contract=voice-active') {
             throw "$Name audio output unavailable"
         }
         if ($Step -eq 'contract') {
@@ -108,6 +123,10 @@ function Test-Product([string]$label, [string]$sha) {
     $exe = Join-Path $trial $binary
     Copy-Item -LiteralPath (Join-Path $dist $binary) -Destination $exe
     if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $sha) { throw "$label probe hash mismatch" }
+    if ($StallCase) {
+        Invoke-ContractTrial $exe $label 'stall' 'Playback' @('contract=stall-passed')
+        return
+    }
     if ($ResizeTrials -gt 0) {
         # Each sample owns the foreground and a fresh profile. Record the entire
         # distribution even when an individual sample misses the 220 ms gate.
@@ -126,6 +145,20 @@ function Test-Product([string]$label, [string]$sha) {
         return
     }
     $voice = Invoke-ContractTrial $exe $label 'contract' 'Controls' $contract
+    # Keep each timed operation isolated. A deliberately depleted reader
+    # must still service input, report buffering and recover when data returns.
+    $cases = @('history','gain','account','read-audio','read-video','read-shallow','profile-order')
+    if ($label -eq 'Stream') { $cases += 'resume' }
+    if ($env:RUNNER_ENVIRONMENT -ceq 'github-hosted') { $cases += 'main-drag' }
+    foreach ($case in $cases) {
+        $delay = if ($case -eq 'main-drag') { 0 } else { 300 }
+        Write-Host "$label timing case=$case delay=$delay"
+        Invoke-ContractTrial $exe $label 'stall' "Timing-$case" @('contract=stall-passed') $case $delay
+    }
+    foreach ($delay in 700,1400,3000) {
+        Write-Host "$label timing case=read-empty delay=$delay"
+        Invoke-ContractTrial $exe $label 'stall' "Empty-$delay" @('contract=stall-passed') 'read-empty' $delay
+    }
     foreach ($step in 'panels-save','panels-reopen','panels-clear') {
         $required = @("probe=profile-$step-ok")
         if ($step -eq 'panels-save') { $required += 'probe=parked-windows-saved' }
@@ -137,6 +170,7 @@ function Test-Product([string]$label, [string]$sha) {
     foreach ($step in 'seed','verify','isolated','transient','logout','cleared','interactive','comments') {
         $shared = if ($step -in 'isolated','transient','interactive','comments') { $step } else { 'Session' }
         $required = @("probe=profile-$step-ok")
+        if ($step -eq 'cleared') { $required += @('probe=account-order-and-clear-retry','probe=expired-and-offline-switch-restored-previous-login') }
         if ($step -eq 'comments') { $required += @('probe=signed-comments-no-cache','probe=thread-rejection-kept-login','probe=watch-unauthorized-cleared-signed-comments','probe=timeline-guest-fetch-without-overlay') }
         if ($step -eq 'interactive') { $required += @('probe=visible-only-login-cancel-timeout-callback-offline','probe=unavailable-webview-native-playback-and-list') }
         if ($step -eq 'seed') { $required += @('probe=window-layout-saved','probe=remembered-sound-saved') }
@@ -160,6 +194,12 @@ function Test-Product([string]$label, [string]$sha) {
         if ($LASTEXITCODE -ne 0) { throw 'Loopback delivery failed.' }
         & python @probe --split
         if ($LASTEXITCODE -ne 0) { throw 'Separate audio and video delivery failed.' }
+        foreach ($delay in 300,700) {
+            foreach ($mode in '--decode','--journey') {
+                & python @probe --split $mode --stall-ms $delay
+                if ($LASTEXITCODE -ne 0) { throw "Delayed HLS trial failed for $mode and $delay ms." }
+            }
+        }
         if ($voice) {
             & python @probe --engine
             if ($LASTEXITCODE -ne 0) { throw 'Native HLS playback failed.' }

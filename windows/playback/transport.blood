@@ -13,7 +13,8 @@ priv fn attempt_seek(mut app:App,requested:u64) -> bool needs {Win,Com,std.Unsaf
     let end=app.p.t.length
     let plan = bloodcue.seek_plan(requested, end)
     let target = plan.position
-    if !video_seek(mut app.p.v,target) {
+    defer {resume_reads(app.p.v.queue);resume_reads(app.p.a.queue)}
+    if !hold_reads(app.p.v.queue) || !hold_reads(app.p.a.queue) || !video_seek(mut app.p.v,target) {
         tell(mut app.m,SEEK_REFUSED,true)
         app.s.dirty=true
         return false

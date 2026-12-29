@@ -3,6 +3,8 @@ namespace player
 /// Contiguous NV12 with the decoder's SDR color information. Only selected if hardware
 /// processing is unavailable or explicitly disabled for diagnostics.
 priv struct Software {
+    trace:bool=false
+    transfer:u64=0
     coeff:Coefficients=Coefficients {}
     width: u64 = 0
     height: u64 = 0
@@ -141,7 +143,9 @@ priv fn upload_nv12(mut s:Software,g:Graphics) -> bool needs {Com,std.Unsafe} {
     if g.surface.texture==0 || g.surface.raster.w.to_u64()!=s.out_w || g.surface.raster.h.to_u64()!=s.out_h ||
         s.bgra.len()!=s.out_w*s.out_h {return false}
     convert_nv12(mut s)
+    let start=if s.trace {std.perf.now_ns()} else {0u64}
     Com.update(slot(g.ctx,48),g.ctx,g.surface.texture,0,0,s.bgra,g.surface.raster.w*4,0)
+    if s.trace {s.transfer=std.perf.now_ns()-start}
     true
 }
 

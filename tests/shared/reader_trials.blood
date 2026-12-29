@@ -1,0 +1,158 @@
+namespace player
+
+// Replace only the sample clock. The real source reader supplies every
+// buffer. Post the ordinary mute key at the start of one delayed read.
+@derive(Copy)
+priv struct ReadClock {
+    trace:bool=false
+    hwnd:u64=0
+    delay:u32=0
+    index:u64=0
+}
+priv fn sample_begin(clock:ReadClock,index:u64) -> u64 needs {Win} {
+    if !clock.trace {return 0}
+    let start=std.perf.now_ns()
+    if clock.delay!=0 && index==clock.index {
+        let _=Win.post(clock.hwnd,0x100,77,1)
+        let _=Win.post(clock.hwnd,0x101,77,0xc0000001)
+        Win.sleep(clock.delay)
+        while std.perf.now_ns()-start<clock.delay.to_u64()*1000000 {Win.sleep(1)}
+    }
+    start
+}
+
+priv fn arm_reader(job:Job,clock:ReadClock) needs {Win,std.Unsafe} {
+    if job.thread==0 {return}
+    let ptr=std.ffi.MutPtr.from_raw<SampleQueue>(job.block+8)
+    Win.srw_lock(job.block)
+    let q=ptr.read()
+    q.clock=clock
+    q.serial=0
+    ptr.write(q)
+    Win.srw_unlock(job.block)
+}
+
+// Stop while a real source reader is outstanding. Retiring the voice
+// must not destroy a pending sample or join its worker in the UI pump.
+priv fn stop_during_read(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let muted=app.m.config.muted
+    let worker=app.p.a.queue.thread
+    let begin=Win.ticks()
+    arm_reader(app.p.a.queue,ReadClock {trace:true,hwnd:app.s.hwnd,delay:700})
+    while muted==app.m.config.muted {
+        if !advance_test(mut app,0) || Win.ticks()-begin>2000 {return false}
+    }
+    let voice=app.p.a.voice
+    let at=std.perf.now_ns()
+    if attempt_seek(mut app,0) || app.p.a.voice!=voice || app.p.t.state!=.Playing {return false}
+    let stop=std.perf.now_ns()
+    control_playback(mut app,.Stop)
+    let took=(std.perf.now_ns()-stop)/1000
+    let seek=(stop-at)/1000
+    let pending=for job in app.p.retired {
+        if job.thread==worker {break !ready_job(job)}
+    } else {false}
+    log("probe=reader-seek-refused-us-$seek-stop-us-$took-retired-$pending")
+    if !pending || seek>=220000 || took>=220000 || app.m.media!="" || app.p.a.voice!=0 {return false}
+    while app.p.retired.len()!=0 {
+        if !advance_test(mut app,5) || Win.ticks()-begin>4000 {return false}
+    }
+    true
+}
+
+priv fn probe_reader_trial(mut app:App,kind:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !reader_trial_at(mut app,kind,100) {return false}
+    kind!="read-shallow" || reader_trial_at(mut app,kind,200)
+}
+
+priv fn reader_trial_at(mut app:App,kind:str,rate:bloodcue.SpeedPercent) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let delay=std.text.parse_u64(env("BLOODCUE_STALL_MS")) ?? 0u64
+    let starve=kind=="read-empty" && delay!=0
+    let shallow=kind=="read-shallow"
+    let video=kind=="read-video" || shallow
+    if delay>3000 || !app.p.stats.trace || !set_rate(mut app,rate) {return false}
+    if shallow {
+        // Exercise the one-packet DXVA limit even on a software runner.
+        // The following seek resets both readers and resumes the producer.
+        if app.p.v.queue.thread==0 || !hold_reads(app.p.v.queue) {return false}
+        discard_reads(app.p.v.queue)
+        accept_format(app.p.v.queue,1)
+        Win.srw_lock(app.p.v.queue.block)
+        let q=std.ffi.Ptr.from_raw<SampleQueue>(app.p.v.queue.block+8).read()
+        Win.srw_unlock(app.p.v.queue.block)
+        if q.limit!=1 {return false}
+    }
+    if !attempt_seek(mut app,0) {return false}
+    // A demo has no remote access. Exercise Stream's refill indicator on
+    // this same isolated input without starting a network or account job.
+    if starve && !ACCEPT_FILES {app.m.watch_id=browse.DEMO_ID}
+    focus_player(mut app,0)
+    let muted=app.m.config.muted
+    let first=app.p.stats.presents
+    let skipped=app.p.v.skipped
+    let underruns=app.p.a.underruns
+    app.p.stats.peak_us=0
+    app.p.stats.peak_lag=0
+    app.p.stats.cost=FrameCost {}
+    app.p.a.reads=ReadCost {clock:ReadClock {trace:true}}
+    app.p.v.reads=ReadCost {clock:ReadClock {trace:true}}
+    let percent:u64=rate
+    let clock=ReadClock {trace:true,hwnd:app.s.hwnd,delay:delay.to_u32(),index:if video {60*percent/100} else {24u64}}
+    if video {app.p.v.reads.clock=clock} else {app.p.a.reads.clock=clock}
+    arm_reader(app.p.v.queue,app.p.v.reads.clock)
+    arm_reader(app.p.a.queue,app.p.a.reads.clock)
+    let began=std.perf.now_ns()
+    let input=0u64
+    let low=app.p.a.count
+    let refill=false
+    let pts=app.p.v.pts
+    let seen=app.last_picture
+    let frames:Vec<u64>=[]
+    let gap=0u64
+    let recovered=0u64
+    while std.perf.now_ns()-began<(1900+delay)*1000000 {
+        if !advance_test(mut app,0) || app.p.t.state!=.Playing || app.p.t.source!=.Voice {return false}
+        if input==0 && app.m.config.muted!=muted {input=std.perf.now_ns()}
+        low=std.num.min(low,app.p.a.count)
+        if app.m.refill.visible {refill=true}
+        // Re-presenting the same texture does not count as a new movie frame.
+        if seen!=app.last_picture && app.p.v.pts>pts {
+            seen=app.last_picture
+            pts=app.p.v.pts
+            let at=app.p.stats.last
+            if frames.len()!=0 {gap=std.num.max(gap,at-frames[frames.len()-1])}
+            frames.push(at)
+            if shallow && recovered==0 && input!=0 && app.p.v.reads.elapsed>=delay*1000000 &&
+                pts+bloodcue.SECOND/5>=app.p.t.media {recovered=at}
+        }
+    }
+    let a=app.p.a.reads
+    let v=app.p.v.reads
+    let slow=if video {v} else {a}
+    let end=slow.begin+slow.elapsed
+    let during=0u64
+    let after=0u64
+    for at in frames {
+        if at>slow.begin && at<end {during+=1}
+        if at>end {after+=1}
+    }
+    let sent=delay==0 || (input>=slow.begin && input!=0 && slow.elapsed>=delay*1000000)
+    let response=if sent && delay!=0 {(input-slow.begin)/1000} else {0u64}
+    let stalls=app.p.a.underruns-underruns
+    let peak=app.p.stats.peak_us
+    let costs=app.p.stats.peak_cost
+    let lag=app.p.stats.peak_lag
+    let presents=app.p.stats.presents-first
+    let worker=slow.worker
+    let recovery=if recovered>end {(recovered-end)/1000} else {0u64}
+    log("cost=reader delay_ms=$delay rate_pct=$percent worker=$worker video=$video read_start_us=${slow.begin/1000} read_end_us=${end/1000} reserve=${slow.depth} audio_us=${a.elapsed/1000} video_us=${v.elapsed/1000} pcm_us=${a.process/1000} convert_us=${v.process/1000} upload_us=${v.upload/1000} audio_reads=${a.count} video_reads=${v.count} peak_at_us=${app.p.stats.peak_at/1000} peak_audio_us=${costs.audio/1000} peak_video_us=${costs.video/1000} gap_us=$peak movie_gap_us=${gap/1000} input_ok=$sent input_us=$response frames=${frames.len()} during=$during after=$after skipped=${app.p.v.skipped-skipped} recovery_us=$recovery presents=$presents low=$low underruns=$stalls refill=$refill lag_ms=$lag clock_ms=${app.p.t.media/10000} video_ms=${pts/10000} comment_ms=${app.p.stats.comment_ms}")
+    if !worker || !sent || response>=220000 || peak>=220000 || a.count==0 || v.count==0 ||
+        frames.len()<12 || app.p.a.count==0 || !app.p.a.running || app.m.refill.visible ||
+        app.p.t.media<bloodcue.SECOND || pts+bloodcue.SECOND/5<app.p.t.media {return false}
+    if delay!=0 && after<6 {return false}
+    if shallow {return slow.depth==0 && stalls==0 && (delay==0 || recovered>=end)}
+    if starve {
+        return low==0 && stalls>0 && (delay<1300 || ACCEPT_FILES || refill) && stop_during_read(mut app)
+    }
+    gap<220000000 && stalls==0 && (delay==0 || during>0)
+}

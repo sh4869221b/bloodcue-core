@@ -5,6 +5,19 @@ namespace player
 // Media Foundation, seek, WSOLA, queue storage, clock, underrun detection
 // and pause/resume all stay on their normal paths. No hardware is claimed.
 
+// Staged HLS requires a voice before it can replace the old session. Only
+// the separate delayed-fixture trial selects this sink before publication.
+priv fn playback_device(mut a:Audio) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if ACCEPT_FILES || env("BLOODCUE_ENGINE")!="stall" || env("BLOODCUE_PROFILE_STEP")!="play" {
+        return xaudio_device(mut a)
+    }
+    if a.rate!=48000 || a.align!=2 || a.fmt.bytes!=2 {return false}
+    a.engine=pcm_engine()
+    if a.engine==0 {return false}
+    log("engine=synthetic-pcm-clock")
+    true
+}
+
 // An engine owns its table. Each source owns its own counters and up to
 // 32 buffer ends. DestroyVoice precedes engine release, including on seek.
 priv fn pcm_engine() -> u64 needs {Win,Callbacks,std.Unsafe} {
@@ -103,6 +116,11 @@ pub fn pcm_submit(p:u64,desc:u64,_extra:u64) -> i32 {
         let v=std.ffi.MutPtr.from_raw<u64>(p)
         let count=v.read_at(5)
         if count>=32 || bytes==0 || bytes>1920 || bytes%2!=0 || data==0 {return -1}
+        // An empty voice cannot accumulate credit for PCM it has not heard.
+        if count==0 && v.read_at(1)!=0 {
+            v.write_at(2,v.read_at(3))
+            v.write_at(1,std.perf.now_ns())
+        }
         pcm_tone(p,data,bytes/2)
         let end=v.read_at(3)+bytes/2
         v.write_at(3,end)

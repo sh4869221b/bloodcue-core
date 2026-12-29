@@ -7,6 +7,32 @@ priv const LIMIT: u64 = 864000000000
 @derive(Copy)
 priv enum MediaStream { Video, Audio }
 
+// Attribute a long read to its own time interval. Decoded data processing
+// and the texture transfer can peak on different frames.
+@derive(Copy)
+priv struct ReadCost {
+    clock:ReadClock=ReadClock {}
+    count:u64=0
+    begin:u64=0
+    elapsed:u64=0
+    depth:u64=0
+    worker:bool=false
+    process:u64=0
+    upload:u64=0
+}
+priv fn observed_read(mut cost:ReadCost,packet:DecodedPacket,worker:bool) {
+    cost.count+=packet.reads
+    if packet.finish-packet.start>cost.elapsed {
+        cost.begin=packet.start
+        cost.elapsed=packet.finish-packet.start
+        cost.depth=packet.depth
+        cost.worker=worker
+    }
+}
+priv fn report_reads(a:ReadCost,v:ReadCost) needs {Win} {
+    log("cost=decoder audio_worker=${a.worker} audio_begin_us=${a.begin/1000} audio_us=${a.elapsed/1000} audio_reserve=${a.depth} pcm_us=${a.process/1000} video_worker=${v.worker} video_begin_us=${v.begin/1000} video_us=${v.elapsed/1000} video_reserve=${v.depth} convert_us=${v.process/1000} upload_us=${v.upload/1000}")
+}
+
 priv fn stream_index(stream: MediaStream) -> u32 {
     match stream { .Video => VIDEO, .Audio => AUDIO }
 }
@@ -118,6 +144,9 @@ test "a stream tick is not an error and a final sample may also change format" {
 priv enum DecodePath { Hardware, Software }
 
 priv struct Video {
+    reads:ReadCost=ReadCost {}
+    queue:Job=Job {}
+    waiting:bool=false
     path: DecodePath = .Hardware
     cpu: Software = Software {}
     view: VideoArea = VideoArea {}
@@ -165,8 +194,10 @@ priv fn video_seek(mut v: Video, target: u64) -> bool needs { Win, Com, std.Unsa
     // A refused seek must leave the future sample, last picture and voice
     // available at the old position. Only reset after the reader accepts it.
     if v.reader==0 || !seek_reader(v.reader,target) {return false}
+    discard_reads(v.queue)
     release(v.pending)
     v.pending = 0
+    v.waiting = false
     v.eof = false
     v.ready = false
     true
@@ -190,6 +221,7 @@ test "the fast path drains more than one normal video batch after a late draw" {
 }
 
 priv fn frame(mut v: Video, mut g: Graphics, time: u64) -> bool needs { Win, Com, std.Unsafe } {
+    v.waiting=false
     let latest: u64 = 0
     defer { release(latest) }
     let stamp: u64 = 0
@@ -200,20 +232,23 @@ priv fn frame(mut v: Video, mut g: Graphics, time: u64) -> bool needs { Win, Com
     for i in 0..reads {
         if v.pending == 0 {
             if v.eof { break }
-            let sample = read_sample(v.reader, .Video) ?? return false
+            let packet=next_packet(v.queue,v.reader,.Video,time,mut v.reads) ?? return false
+            let .Some(sample)=packet else {v.waiting=true;break}
             // Transfer a sample to the pending slot. Keep earlier type-change
             // notifications until a frame with the new format is due.
             if sample.info.changed { v.changed = true }
             v.eof = sample.info.end
             v.next_pts = sample.info.pts
-            v.pending = take_buffer(move sample)
+            v.pending = sample.ptr
             if v.pending == 0 { continue }
-            v.decoded += 1
+            v.decoded += 1+sample.skipped
+            v.skipped += sample.skipped
         }
         if v.next_pts > time && (v.ready || latest != 0) { break }
         if latest != 0 { release(std.mem.replace(mut latest, 0)); v.skipped += 1 }
         if v.changed {
             if !format_video(mut v,mut g) {return false}
+            accept_format(v.queue,picture_reserve(v))
             v.changed=false
         }
         latest = std.mem.replace(mut v.pending, 0)
@@ -221,11 +256,19 @@ priv fn frame(mut v: Video, mut g: Graphics, time: u64) -> bool needs { Win, Com
         if std.perf.now_ns()-start >= budget { break }
     }
     if latest != 0 {
+        let started=if v.reads.clock.trace {std.perf.now_ns()} else {0u64}
+        v.cpu.trace=v.reads.clock.trace
         let ok = match v.path {
             .Software => software_frame(mut v.cpu, g, latest),
             .Hardware => upload(g, latest)
         }
         if !ok { return false }
+        if started!=0 {
+            let elapsed=std.perf.now_ns()-started
+            let transfer=if v.path is .Software {v.cpu.transfer} else {elapsed}
+            v.reads.process=std.num.max(v.reads.process,elapsed-transfer)
+            v.reads.upload=std.num.max(v.reads.upload,transfer)
+        }
         v.pts = stamp
         v.uploaded += 1
         v.ready = true

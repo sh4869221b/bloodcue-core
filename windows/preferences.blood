@@ -24,8 +24,10 @@ priv fn read_preferences(mut doc:Document) -> PlayerPreferences {
     }
     p
 }
-priv fn save_preferences(mut app:App) -> bool needs {Win} {
-    save_doc(mut app.preferences,std.json.encode(app.m.preferences))
+priv fn save_preferences(mut app:App) -> bool {
+    if !app.preferences.writable {return false}
+    app.profile_save.preferences=true
+    true
 }
 test "a future player preference version is retained without creating new watch records" {
     let d=Document {raw:r#"{"version":2,"history":true}"#,writable:true}
@@ -49,7 +51,7 @@ priv fn audio_preference(mut app:App,enabled:bool) -> bool needs {Win} {
     next.keep_audio=enabled
     next.last_volume=if enabled {app.m.config.volume} else {50u64}
     next.last_muted=enabled && app.m.config.muted
-    if !save_doc(mut app.preferences,std.json.encode(next)) {return false}
+    if !save_preferences(mut app) {return false}
     app.m.preferences=next
     true
 }

@@ -32,7 +32,9 @@ def stage(product, work, probe=False):
     sources(CORE / "cue", work / "cue")
     # Native probes use synthetic HTTP responses behind the actual typed
     # sign-in, decryption, permission and history request boundaries.
-    sources(CORE / "windows", app, omit={"account/transport.blood"} if probe else set())
+    # Only probes can delay a profile flush or an MF read.
+    substitutes = {"account/transport.blood", "storage_flush.blood", "playback/reader_delay.blood"}
+    sources(CORE / "windows", app, omit=substitutes if probe else set())
     stream = product == "stream"
     sources(ROOT / "source", app,
             omit={"relay/send_media.blood"} if stream and probe else set())

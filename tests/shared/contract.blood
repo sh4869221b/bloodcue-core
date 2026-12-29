@@ -29,7 +29,7 @@ priv fn contract_transport(mut app:App) -> bool needs {Win,Callbacks,Com,std.Uns
     true
 }
 
-priv fn contract_audio_failure(mut app:App) -> bool needs {Win,Com,std.Unsafe} {
+priv fn contract_audio_failure(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     save_state(mut app)
     let settings=std.json.encode(app.m.config)
     let saved=app.m.store.raw.clone()
@@ -155,6 +155,20 @@ priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Un
     if app.p.audio_ok && app.p.t.source==.Voice && app.p.a.voice!=0 {log("contract=voice-active")}
     else {log("contract=voice-unavailable")}
     if !probe_audio_clock(mut app,q.media) {log("probe=pcm-attach-failed");return 49u8}
+    let trial=env("BLOODCUE_STALL_CASE")
+    if trial!="" {
+        let ok=match trial {
+            "main-drag" => probe_main_drag(mut app)
+            "account" => probe_account_stalls(mut app)
+            "profile-order" => probe_profile_order(mut app)
+            "read-audio" | "read-video" | "read-empty" | "read-shallow" => probe_reader_trial(mut app,trial)
+            "history" | "resume" | "gain" | "combined" | "disabled" => probe_save_trial(mut app,trial)
+            _ => false
+        }
+        if !ok {log("probe=stall-failed");return 50u8}
+        log("contract=stall-passed")
+        return 0u8
+    }
     if !contract_settings_resize(mut app) {return 46u8}
     if env("BLOODCUE_RESIZE_ONLY")=="1" {log("contract=settings-resize");return 0u8}
     if !contract_moving_windows(mut app) {return 46u8}

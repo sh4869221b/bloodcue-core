@@ -1,0 +1,154 @@
+namespace player
+
+// Stop the UI between the worker's disk commit and its result delivery.
+// A second proof either expires there or is abandoned by going offline.
+priv fn probe_interrupted_switch(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let previous=app.account.store.raw.clone()
+    let revision=app.account.revision
+    for offline in [false,true] {
+        finish_autosave(mut app)
+        let value=SessionValue {value:"different-synthetic-candidate",
+            expires:if offline {0u64} else {wall_ms()/1000+3600}}
+        let .Some(ticket)=protect_login(value,app.account.binding) else {return false}
+        let expected=if offline {"{}"} else {ticket.cipher.clone()}
+        app.account.mode=.Interactive
+        app.account.phase=.Checking
+        app.account.candidate=.Some(move ticket)
+        finished_check(mut app,.Ready)
+        service_account_save(mut app)
+        let thread=app.account.save.job.thread
+        if thread==0 || Win.wait(thread,10000)!=0 || signed_in(app.account) ||
+            open_doc(app.account.store.path,app.account.store.limit).raw!=expected {return false}
+        let pending=open_doc(app.m.store.path,app.m.store.limit)
+        if load_settings(mut pending).restore_login==offline {return false}
+        if offline {
+            app.m.config.offline=true
+            mark_dirty(mut app)
+        } else {app.account.save.expires=wall_ms()/1000}
+        if !wait_session(mut app) || !app.m.config.restore_login || app.account.store.raw!=previous ||
+            open_doc(app.account.store.path,app.account.store.limit).raw!=previous ||
+            open_doc(app.m.store.path,app.m.store.limit).raw!=stored_settings(app.m) {return false}
+        if offline {
+            if signed_in(app.account) || app.account.current is .Some(_) {return false}
+            app.m.config.offline=false
+            app.request=.Account(.Restore)
+            if !wait_session(mut app) {return false}
+        } else if app.account.revision!=revision || !app.m.login_status.contains("以前のログイン") {return false}
+        let .Some(current)=app.account.current else {return false}
+        if !signed_in(app.account) || current.cipher!=previous {return false}
+    }
+    log("probe=expired-and-offline-switch-restored-previous-login")
+    true
+}
+
+priv fn probe_account_order(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let value=SessionValue {value:PROBE_LOGIN,expires:wall_ms()/1000+3600}
+    let .Some(proof)=protect_login(value,app.account.binding) else {return false}
+    finish_autosave(mut app)
+    app.account.phase=.Checking
+    app.account.candidate=.Some(proof.clone())
+    finished_check(mut app,.Ready)
+    service_account_save(mut app)
+    if app.account.save.job.thread==0 || signed_in(app.account) || app.m.config.restore_login {return false}
+    // Re-edit an unrelated field, then log out before taking the completed
+    // write. The old confirmation must not overwrite either new decision.
+    let density=app.m.config.density
+    app.m.config.density=!density
+    mark_dirty(mut app)
+    service_autosave(mut app,app.m.dirty_since+481)
+    if app.autosave.job.thread!=0 {return false}
+    account_request(mut app,.Logout)
+    let rev=app.account.revision
+    if !wait_session(mut app) || signed_in(app.account) || app.account.revision!=rev ||
+        app.m.config.restore_login || app.m.config.clear_login || app.m.config.density==density ||
+        open_doc(app.m.store.path,app.m.store.limit).raw!=stored_settings(app.m) ||
+        open_doc(app.account.store.path,app.account.store.limit).raw!="{}" {return false}
+
+    app.m.config.density=density
+    start_check(mut app,move proof)
+    if !wait_session(mut app) || !signed_in(app.account) || !probe_interrupted_switch(mut app) {return false}
+    // Refuse the erase after the reservation succeeded. The UI must stay
+    // signed out and the durable restart preference must forbid restoration.
+    let lock=writer_lock(app.account.store.path)
+    if lock==BAD_HANDLE {return false}
+    account_request(mut app,.Logout)
+    let done=wait_session(mut app)
+    let _=Win.shut(lock)
+    let doc=open_doc(app.m.store.path,app.m.store.limit)
+    if !done || signed_in(app.account) || app.m.login_status!=WEB_PURGE_ERROR ||
+        !app.m.config.clear_login || !load_settings(mut doc).clear_login || app.account.store.raw=="{}" {return false}
+    account_request(mut app,.Logout)
+    if !wait_session(mut app) || app.m.config.clear_login || app.m.config.restore_login ||
+        app.account.store.raw!="{}" || open_doc(app.account.store.path,app.account.store.limit).raw!="{}" {return false}
+    log("probe=account-order-and-clear-retry")
+    true
+}
+
+// Each transition starts just after a real settings write was submitted.
+// The synthetic response still uses a Windows-protected, profile-bound proof.
+priv fn probe_account_stalls(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    app.m.config.offline=false
+    if !advance_test(mut app,240) || !no_browser(app) {return false}
+    let ok=true
+    for step in [1u64,2,3,4] {
+        let verify=step==1 || step==3
+        if verify {
+            let value=SessionValue {value:PROBE_LOGIN,expires:wall_ms()/1000+3600}
+            let .Some(proof)=protect_login(value,app.account.binding) else {return false}
+            app.account.phase=.Checking
+            app.account.candidate=.Some(move proof)
+        }
+        let prior=issued_login(app.account)
+        if !verify && prior is .None {return false}
+        app.m.config.density=!app.m.config.density
+        mark_dirty(mut app)
+        let media=app.p.t.media
+        let video=app.p.v.pts
+        let cues=app.p.overlay.clock
+        let frames=app.p.v.uploaded
+        let shown=app.p.stats.presents
+        let underruns=app.p.a.underruns
+        let played=app.p.a.played
+        let start=Win.ticks()
+        app.p.stats.peak_us=0
+        app.p.stats.peak_lag=0
+        app.p.stats.cost=FrameCost {}
+        app.p.stats.last=std.perf.now_ns()
+        service_autosave(mut app,app.m.dirty_since+481)
+        if app.autosave.job.thread==0 {log("probe=account-no-writer");return false}
+        let sent=std.perf.now_ns()
+        if verify {finished_check(mut app,.Ready)}
+        else if step==2 {
+            app.account.expires=wall_ms()/1000
+            app.account.check_wall_at=0
+            service_account(mut app)
+        } else {account_request(mut app,.Logout)}
+        let dispatch=(std.perf.now_ns()-sent)/1000
+        if !verify && (holds_login(app.account,prior) || app.m.config.restore_login) {return false}
+        while Win.ticks()-start<1100 || loading_account(app.account) || saving_account(app.account) {
+            if (player_step(mut app,start) ?? return false) is .Exit || Win.ticks()-start>5000 {return false}
+            if !verify && (signed_in(app.account) || app.m.config.restore_login) {return false}
+            if verify && saving_account(app.account) && signed_in(app.account) {return false}
+        }
+        let gap=app.p.stats.peak_us
+        let updates=app.p.v.uploaded-frames
+        let draws=app.p.stats.presents-shown
+        let delta=(app.p.t.media-media)/10000
+        let picture=(app.p.v.pts-video)/10000
+        let comments=app.p.overlay.clock-cues
+        let lost=app.p.a.underruns-underruns
+        log("cost=account trial=$step at_us=${app.p.stats.peak_at/1000} gap_us=$gap dispatch_us=$dispatch frames=$updates present=$draws clock_ms=$delta video_ms=$picture cues_ms=$comments underruns=$lost")
+        if gap>=220000 || updates<6 || draws<6 || delta<600 || picture+150<delta || comments+120<delta ||
+            app.p.t.source!=.Voice || !app.p.a.running || app.p.a.played<=played || lost!=0 {ok=false}
+        let settings=open_doc(app.m.store.path,app.m.store.limit)
+        let session=open_doc(app.account.store.path,app.account.store.limit)
+        if !settings.writable || settings.raw!=stored_settings(app.m) || settings.raw!=app.m.store.raw ||
+            !session.writable || session.raw!=app.account.store.raw || signed_in(app.account)!=verify ||
+            app.m.config.restore_login!=verify || app.m.config.clear_login || !no_browser(app) {return false}
+        if verify {
+            let .Some(ticket)=app.account.current else {return false}
+            if session.raw!=ticket.cipher || session.raw.contains(PROBE_LOGIN) {return false}
+        } else if session.raw!="{}" || app.account.current is .Some(_) {return false}
+    }
+    ok
+}

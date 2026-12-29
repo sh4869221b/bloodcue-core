@@ -32,7 +32,7 @@ priv fn reader_choice(p:PlayerPreferences,enabled:bool,windows:[Dialog]) -> Play
 }
 priv fn reader_preference(mut app:App,enabled:bool) -> bool needs {Win} {
     let next=reader_choice(app.m.preferences,enabled,app.windows)
-    if !save_doc(mut app.preferences,std.json.encode(next)) {return false}
+    if !save_preferences(mut app) {return false}
     app.m.preferences=next
     true
 }
@@ -42,7 +42,7 @@ priv fn remember_reader(mut app:App,kind:DialogKind,open:bool) needs {Win} {
     if kind==.Comments {next.show_comments=open}
     else if kind==.Overview {next.show_overview=open}
     else {return}
-    if save_doc(mut app.preferences,std.json.encode(next)) {app.m.preferences=next}
+    if save_preferences(mut app) {app.m.preferences=next}
     else {tell(mut app.m,"開閉状態を保存できません。今回のウィンドウだけに適用しました",true)}
 }
 priv fn restore_readers(mut app:App) needs {Win,Com,std.Unsafe} {

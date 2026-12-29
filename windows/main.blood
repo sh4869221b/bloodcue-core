@@ -5,6 +5,8 @@ priv struct App {
     live:LiveRegion=LiveRegion {}
     positions:WindowMemory=WindowMemory {}
     autosave:AutoSave=AutoSave {}
+    source_store:Document=Document {}
+    profile_save:ProfileSave=ProfileSave {}
     pins:Vec<u64>=[]
     g:Graphics=Graphics {}
     m:Model=Model {}
@@ -53,6 +55,7 @@ priv fn cleanup(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
     checkpoint_playback(mut app)
     save_state(mut app)
     release_session(mut app.p)
+    reap_readers(mut app.p.retired,.All)
     stop_thumbnails(mut app.images)
     release_graphics(mut app.g)
     close_region(mut app.live)
@@ -153,7 +156,12 @@ priv fn run() -> u8 needs { Win,Callbacks,Com,std.Unsafe } {
 priv fn player_step(mut app: App, began: u64) -> Step
     needs { Win, Callbacks, Com, std.Unsafe } fails { PlaybackFailure }
 {
-    pump(mut app)
+    let input=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
+    pump(mut app)?
+    if app.p.stats.trace {
+        // A native move loop can itself present several frames.
+        app.p.stats.cost.pump+=std.perf.now_ns()-std.num.max(input,app.p.stats.last)
+    }
     service_picker(mut app)
     // A confirmation click and WM_CLOSE can arrive in the same pump.
     // Honor the committed cleanup request before destroying its window.
@@ -179,7 +187,9 @@ priv fn player_step(mut app: App, began: u64) -> Step
     service_open(mut app)
     service_source(mut app)
     service_comments(mut app)
+    let account=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
     service_account(mut app)
+    if app.p.stats.trace {app.p.stats.cost.account+=std.perf.now_ns()-account}
     if app.p.stats.trace && past_busy(app.flow) {measure_past(mut app)}
     else {service_past(mut app)}
     let dialogs=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
@@ -199,24 +209,21 @@ priv fn player_step(mut app: App, began: u64) -> Step
     let hidden=app.m.full && app.m.media!="" && app.m.pending=="" && !app.m.refill.visible && app.m.popup.kind == .Closed && app.p.t.state == .Playing &&
         app.s.down==0 && app.s.focus==0 && now>app.m.last_move+2600
     if hidden!=app.m.hide { app.m.hide=hidden; app.s.dirty=true }
-    if app.shelf.active is .Some(_) && now>=app.shelf.progress_at {checkpoint_playback(mut app)}
+    if app.shelf.active is .Some(_) && now>=app.shelf.progress_at {
+        let history=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
+        checkpoint_playback(mut app)
+        if app.p.stats.trace {app.p.stats.cost.history+=std.perf.now_ns()-history}
+    }
     service_autosave(mut app,now)
+    service_profile(mut app)
     if Win.minimized(app.s.hwnd)!=0 {pause_thumbnails(mut app.images);start_playback(mut app);Win.sleep(10);return .Running}
     finish_placement(mut app.s,now)
-    if app.s.dirty || app.p.dirty {
-        let old_w=app.g.px
-        let old_h=app.g.py
-        if !refresh_size(mut app.s,mut app.g) {fail .Render}
-        if app.g.px!=old_w || app.g.py!=old_h {
-            clear_images(mut app.images)
-            clear_overlay(mut app.p.overlay)
-        }
-    }
+    if (app.s.dirty || app.p.dirty) && !refresh_player_size(mut app) {fail .Render}
     if poll_images(mut app.images,app.g.rt,app.m.profile) {app.s.dirty=true}
     if app.s.hot!=0 && app.s.since+450<=now && app.last_frame<app.s.since+450 {app.s.dirty=true}
     let active=app.m.media!="" && app.p.t.state == .Playing
     if active && !app.s.dirty && !app.p.dirty && app.p.v.pending==0 &&
-        catching_up(app.p.v,app.p.t.media) && now<app.last_frame+100 {return .Running}
+        !app.p.v.waiting && catching_up(app.p.v,app.p.t.media) && now<app.last_frame+100 {return .Running}
     if active && app.m.config.comments && app.m.rows.len()>0 && std.perf.now_ns()>=app.p.overlay.due {app.s.dirty=true}
     if active && (app.last_picture!=app.p.v.uploaded || now>=app.last_frame+40) {app.s.dirty=true}
     if !app.s.dirty && !app.p.dirty {

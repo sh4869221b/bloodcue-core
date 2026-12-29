@@ -33,12 +33,15 @@ pub fn dispatch_modal(block:u64) {
     }}
 }
 
-priv fn dispatch_child_drag(mut app:App,msg:[u64]) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+priv fn dispatch_window_drag(mut app:App,msg:[u64]) -> bool
+    needs {Win,Callbacks,Com,std.Unsafe} fails {PlaybackFailure}
+{
     if app.m.media=="" || app.start_pending || app.p.t.state!=.Playing {return false}
+    let main=msg[0]==app.s.hwnd
     let child=for d in app.windows {
         if d.s.hwnd==msg[0] && !d.close {break true}
     } else {false}
-    if !child {return false}
+    if !main && !child {return false}
     // Three scalar words and a private copy of the win64 MSG. Fall back
     // to ordinary system dispatch if the platform cannot create a fiber.
     let block=Win.alloc(64,72)
@@ -63,19 +66,30 @@ priv fn dispatch_child_drag(mut app:App,msg:[u64]) -> bool needs {Win,Callbacks,
     let pts=app.p.v.pts/10000
     let cues=app.p.overlay.clock
     let next=0u64
+    let render_failed=false
     loop {
         Win.switch_fiber(modal)
         if data.read_at(2)!=0 {break}
-        if app.p.t.state!=.Playing {continue}
+        if render_failed || app.p.t.state!=.Playing {continue}
         let now=std.perf.now_ns()
         if now<next {continue}
         // A timer and a motion event can arrive back to back. Avoid
         // redrawing twice for the same instant while dragging.
         next=now+4000000
+        // The modal fiber is suspended at a window notification or timer.
+        // Only the player stack may replace the swap-chain target and its
+        // cached resources. A resize can change the client area between
+        // pulses even when the outer message pump is still suspended.
+        if main && Win.minimized(app.s.hwnd)==0 && !refresh_player_size(mut app) {
+            render_failed=true
+            let _=Win.post(msg[0],0x1f,0,0)
+            continue
+        }
         advance_player(mut app)
         if Win.minimized(app.s.hwnd)==0 && !draw_main(mut app,Win.ticks()) {
             let _=Win.post(msg[0],0x1f,0,0)
             app.s.dirty=true
+            if main {render_failed=true}
         }
     }
     if app.p.stats.trace {
@@ -84,8 +98,10 @@ priv fn dispatch_child_drag(mut app:App,msg:[u64]) -> bool needs {Win,Callbacks,
         let video=app.p.v.pts/10000
         let clock=app.p.t.media/10000
         let comments=app.p.overlay.clock
-        log("event=dialog_drag frames=$updates presents=$presents from_ms=$start to_ms=$clock from_pts=$pts to_pts=$video from_cue=$cues to_cue=$comments")
+        let event=if main {"main_drag"} else {"dialog_drag"}
+        log("event=$event frames=$updates presents=$presents from_ms=$start to_ms=$clock from_pts=$pts to_pts=$video from_cue=$cues to_cue=$comments")
     }
+    if render_failed {fail .Render}
     true
 }
 
