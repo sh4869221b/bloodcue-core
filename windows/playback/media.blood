@@ -21,7 +21,7 @@ priv struct ReadCost {
     upload:u64=0
 }
 priv fn observed_read(mut cost:ReadCost,packet:DecodedPacket,worker:bool) {
-    cost.count+=1
+    cost.count+=packet.reads
     if packet.finish-packet.start>cost.elapsed {
         cost.begin=packet.start
         cost.elapsed=packet.finish-packet.start
@@ -232,7 +232,7 @@ priv fn frame(mut v: Video, mut g: Graphics, time: u64) -> bool needs { Win, Com
     for i in 0..reads {
         if v.pending == 0 {
             if v.eof { break }
-            let packet=next_packet(v.queue,v.reader,.Video,mut v.reads) ?? return false
+            let packet=next_packet(v.queue,v.reader,.Video,time,mut v.reads) ?? return false
             let .Some(sample)=packet else {v.waiting=true;break}
             // Transfer a sample to the pending slot. Keep earlier type-change
             // notifications until a frame with the new format is due.
@@ -241,7 +241,8 @@ priv fn frame(mut v: Video, mut g: Graphics, time: u64) -> bool needs { Win, Com
             v.next_pts = sample.info.pts
             v.pending = sample.ptr
             if v.pending == 0 { continue }
-            v.decoded += 1
+            v.decoded += 1+sample.skipped
+            v.skipped += sample.skipped
         }
         if v.next_pts > time && (v.ready || latest != 0) { break }
         if latest != 0 { release(std.mem.replace(mut latest, 0)); v.skipped += 1 }

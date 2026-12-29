@@ -386,7 +386,7 @@ priv fn fill_audio(mut a: Audio) -> bool needs { Win, Com, std.Unsafe } {
             if !submit_hop(mut a,take) { return false }
             continue
         }
-        let packet=next_packet(a.queue,a.reader,.Audio,mut a.reads) ?? return false
+        let packet=next_packet(a.queue,a.reader,.Audio,0,mut a.reads) ?? return false
         let .Some(next)=packet else {break}
         let sample=Sample {ptr:SamplePointer.check(next.ptr),info:next.info}
         defer { release_sample(move sample) }
