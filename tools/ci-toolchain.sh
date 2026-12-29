@@ -13,8 +13,8 @@ fetch() {
     printf '%s  %s\n' "$3" "$1" | sha256sum --check -
 }
 fetch blood.tar.gz \
-    https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz \
-    0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+    https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz \
+    48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
 fetch zig.tar.xz \
     https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz \
     24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c
@@ -26,7 +26,7 @@ done
 "$toolroot/blood/blood" --version
 "$toolroot/zig/zig" version
 printf 'BLOOD=%s\nZIG=%s\n' "$toolroot/blood/blood" "$toolroot/zig/zig" >>"$GITHUB_ENV"
-# Blood 0.0.25 keeps workspaces (v1/ws) and packages (v1/pkgs) outside the checkout.
+# Blood 0.0.26 keeps workspaces (v1/ws) and packages (v1/pkgs) outside the checkout.
 printf 'BLOOD_CACHE_DIR=%s\n' "$toolroot/blood-cache" >>"$GITHUB_ENV"
 # Reuse this job's compiled resource compiler for the separate probe.
 printf 'ZIG_GLOBAL_CACHE_DIR=%s\n' "$toolroot/zig-global" >>"$GITHUB_ENV"
