@@ -212,7 +212,7 @@ priv fn moving_caption(mut app:App,id:u64,resize:bool) -> bool needs {Win,Callba
     log("probe=move-video-$frames-clock-$elapsed-cues-$comments-present-$actual-gap-$gap-lag-$lag")
     if app.p.stats.trace {
         let c=app.p.stats.peak_cost
-        log("event=frame_cost window=$id resize=$resize at_us=${app.p.stats.peak_at/1000} gap_us=${app.p.stats.peak_us} dialogs_us=${c.dialogs/1000} audio_us=${c.audio/1000} video_us=${c.video/1000} save_us=${c.save/1000} draw_us=${c.draw/1000} end_draw_us=${c.end_draw/1000} present_us=${c.present/1000}")
+        log("cost=frame window=$id resize=$resize at_us=${app.p.stats.peak_at/1000} gap_us=${app.p.stats.peak_us} dialogs_us=${c.dialogs/1000} audio_us=${c.audio/1000} video_us=${c.video/1000} save_us=${c.save/1000} draw_us=${c.draw/1000} end_draw_us=${c.end_draw/1000} present_us=${c.present/1000}")
     }
     if voice && (app.p.t.source!=.Voice || app.p.a.played<=played || !app.p.a.running ||
         app.p.a.underruns!=underruns || app.p.t.media!=audio_time(app.p.a)) {return false}

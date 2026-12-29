@@ -52,7 +52,7 @@ priv fn write_state(mut q:StateWrite) -> StateResult needs {Win} {
     let panel=save_doc(mut q.panel,q.values.panel)
     if q.trace {
         let now=std.perf.now_ns()
-        log("event=save_cost at_us=${now/1000} boxes_us=${(boxes-start)/1000} settings_us=${(now-boxes)/1000}")
+        log("cost=save at_us=${now/1000} boxes_us=${(boxes-start)/1000} settings_us=${(now-boxes)/1000}")
     }
     StateResult {windows,settings,panel}
 }

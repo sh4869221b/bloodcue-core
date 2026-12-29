@@ -47,7 +47,7 @@ function Invoke-ContractTrial {
         $lines = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^(?:contract|probe)=[A-Za-z0-9_-]+$' })
         foreach ($line in $lines) { Write-Host "$Name $line" }
         foreach ($line in $trace -split '\r?\n') {
-            if ($line -cmatch '^event=(?:frame|save|write)_cost (?:[a-z_]+=(?:\d+|true|false) ?)+$') {
+            if ($line -cmatch '^cost=(?:frame|save|write) (?:[a-z_]+=(?:\d+|true|false) ?)+$') {
                 Write-Host "$Name $line"
             }
         }
