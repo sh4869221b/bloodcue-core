@@ -215,8 +215,14 @@ priv fn write_guarded(path: str, data: [u8], mode: WriteMode, guard: CommitGuard
     let wrote: [u32;1] = [0]
     if Win.write(h, data, data.len().to_u32(), mut wrote, 0) == 0 ||
         wrote[0].to_u64() != data.len() { fail .Write }
+    let start=std.perf.now_ns()
     if Win.flush(h) == 0 { fail .Flush }
+    let flushed=std.perf.now_ns()
     commit_file(h, rename_info(path, mode), guard)?
+    let now=std.perf.now_ns()
+    if now-start>=1000000 && env("BLOOD_TRACE")=="1" {
+        log("event=write_cost at_us=${now/1000} flush_us=${(flushed-start)/1000} rename_us=${(now-flushed)/1000}")
+    }
 }
 
 priv struct Document {

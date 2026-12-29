@@ -5,7 +5,8 @@
 param(
     [Parameter(Mandatory)][ValidateSet('Local','Stream')][string]$Product,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$Sha256,
-    [switch]$RequireVoice
+    [switch]$RequireVoice,
+    [ValidateRange(0,100)][int]$ResizeTrials = 0
 )
 
 Set-StrictMode -Version Latest
@@ -29,8 +30,9 @@ function Invoke-ContractTrial {
     $start.RedirectStandardError = $true
     foreach ($argument in '--profile-dir',$profile,'--demo') { $start.ArgumentList.Add($argument) }
     $start.Environment['BLOOD_TRACE'] = '1'
-    if ($Step -eq 'contract') {
+    if ($Step -in 'contract','resize') {
         $start.Environment['BLOODCUE_CONTRACT'] = '1'
+        $start.Environment['BLOODCUE_RESIZE_ONLY'] = if ($Step -eq 'resize') { '1' } else { '0' }
     } elseif ($Step -eq 'catalog') {
         $start.Environment['BLOODCUE_CATALOG'] = '1'
     } else {
@@ -44,11 +46,17 @@ function Invoke-ContractTrial {
         $trace = $out.GetAwaiter().GetResult()
         $lines = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^(?:contract|probe)=[A-Za-z0-9_-]+$' })
         foreach ($line in $lines) { Write-Host "$Name $line" }
-        if ($Step -ceq 'contract') {
+        foreach ($line in $trace -split '\r?\n') {
+            if ($line -cmatch '^event=(?:frame|save|write)_cost (?:[a-z_]+=(?:\d+|true|false) ?)+$') {
+                Write-Host "$Name $line"
+            }
+        }
+        if ($Step -in 'contract','resize') {
             $drags = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^event=dialog_drag ' })
             foreach ($line in $drags) { Write-Host "$Name $line" }
             if ($env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $p.ExitCode -eq 0) {
-                if ($drags.Count -ne 4) { throw "$Name did not enter all four system move/size loops" }
+                $expected = if ($Step -eq 'resize') { 2 } else { 4 }
+                if ($drags.Count -ne $expected) { throw "$Name did not enter all $expected system move/size loops" }
                 foreach ($line in $drags) {
                     if ($line -cnotmatch '^event=dialog_drag frames=(\d+) presents=(\d+) from_ms=(\d+) to_ms=(\d+) from_pts=(\d+) to_pts=(\d+) from_cue=(\d+) to_cue=(\d+)$' -or
                         [int]$Matches[1] -lt 6 -or [int]$Matches[2] -lt 6 -or
@@ -97,6 +105,23 @@ function Test-Product([string]$label, [string]$sha) {
     $exe = Join-Path $trial $binary
     Copy-Item -LiteralPath (Join-Path $dist $binary) -Destination $exe
     if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $sha) { throw "$label probe hash mismatch" }
+    if ($ResizeTrials -gt 0) {
+        # Each sample owns the foreground and a fresh profile. Record the entire
+        # distribution even when an individual sample misses the 220 ms gate.
+        $failures = 0
+        foreach ($i in 1..$ResizeTrials) {
+            Write-Host "$label resize_trial=$i"
+            try {
+                Invoke-ContractTrial $exe $label 'resize' "Resize-$i" @('contract=settings-resize')
+            } catch {
+                if ($_.Exception.Message -ne "$label resize failed, exit 46") { throw }
+                Write-Warning $_.Exception.Message
+                $failures++
+            }
+        }
+        if ($failures) { throw "$failures of $ResizeTrials resize trials failed" }
+        return
+    }
     $voice = Invoke-ContractTrial $exe $label 'contract' 'Controls' $contract
     foreach ($step in 'panels-save','panels-reopen','panels-clear') {
         $required = @("probe=profile-$step-ok")

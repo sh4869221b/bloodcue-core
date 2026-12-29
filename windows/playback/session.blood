@@ -1,8 +1,10 @@
 namespace player
 
 priv fn save_state(mut app:App) needs { Win } {
+    let start=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
     save_source(mut app)
     save_boxes(mut app)
+    let boxes=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
     let stored=app.m.config.clone()
     stored.volume=app.m.start_volume
     stored.muted=false
@@ -16,6 +18,11 @@ priv fn save_state(mut app:App) needs { Win } {
     }
     app.m.dirty_since=0
     app.m.last_save=Win.ticks()
+    if app.p.stats.trace {
+        let now=std.perf.now_ns()
+        app.p.stats.cost.save+=now-start
+        log("event=save_cost at_us=${now/1000} boxes_us=${(boxes-start)/1000} settings_us=${(now-boxes)/1000}")
+    }
 }
 priv fn mark_dirty(mut app:App) needs { Win } {
     app.s.dirty=true
@@ -153,7 +160,9 @@ priv fn start_playback(mut app:App) needs { Win,Com,std.Unsafe } {
 priv fn advance_player(mut app:App) needs { Win,Com,std.Unsafe } {
     if app.start_pending || app.m.media=="" || app.p.t.state != .Playing {return}
     let had_voice=app.p.audio_ok && app.p.t.source==.Voice
+    let start=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
     tick(mut app.p)
+    let audio=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
     if app.m.watch_id!="" && had_voice && !app.p.audio_ok {
         tell(mut app.m,"配信の音声が中断しました。出力先を確認し、設定から再接続してください",true)
         app.s.dirty=true
@@ -166,6 +175,10 @@ priv fn advance_player(mut app:App) needs { Win,Com,std.Unsafe } {
             else {"映像を読み取れませんでした"}
         tell(mut app.m,msg,true)
         return
+    }
+    if app.p.stats.trace {
+        app.p.stats.cost.audio+=audio-start
+        app.p.stats.cost.video+=std.perf.now_ns()-audio
     }
     // Keep draining bounded batches while behind. A pending future
     // frame past the container duration must still allow a normal end.

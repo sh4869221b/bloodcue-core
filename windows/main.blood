@@ -181,7 +181,9 @@ priv fn player_step(mut app: App, began: u64) -> Step
     service_account(mut app)
     if app.p.stats.trace && past_busy(app.flow) {measure_past(mut app)}
     else {service_past(mut app)}
+    let dialogs=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
     service_dialogs(mut app)
+    if app.p.stats.trace {app.p.stats.cost.dialogs+=std.perf.now_ns()-dialogs}
     service_dialog_pause(mut app)
     advance_player(mut app)
     update_refill(mut app,now)

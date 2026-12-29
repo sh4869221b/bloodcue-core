@@ -204,11 +204,22 @@ priv fn begin_screen(mut s:Screen,g:Graphics) needs { Com,std.Unsafe } {
     Com.clear(slot(g.rt,47),g.rt,rgba(s.palette.bg,1.0))
 }
 priv fn finish_screen(mut s:Screen,g:Graphics) -> bool needs { Win,Com,std.Unsafe } {
+    let cost=FrameCost {}
+    finish_frame(mut s,g,0,mut cost)
+}
+priv fn finish_frame(mut s:Screen,g:Graphics,start:u64,mut cost:FrameCost) -> bool needs { Win,Com,std.Unsafe } {
     if s.edit!=0 && !s.edit_used { let _=Win.show(s.edit,0) }
     s.dirty=false
+    let drawn=if start!=0 {std.perf.now_ns()} else {0u64}
     if failed(Com.end_draw(slot(g.rt,49),g.rt,0,0),"EndDraw") { return false }
+    let ended=if start!=0 {std.perf.now_ns()} else {0u64}
+    if start!=0 {
+        cost.draw+=drawn-start
+        cost.end_draw+=ended-drawn
+    }
     if !(g.target is .SwapChain) { return true }
     let hr=Com.present(slot(g.swap,8),g.swap,1,0)
+    if start!=0 {cost.present+=std.perf.now_ns()-ended}
     if hr==0x087a0001 { Win.sleep(25) }
     !failed(hr,"Present")
 }
