@@ -181,15 +181,22 @@ priv fn record_interval(mut s:Stats,now:u64,playing:bool) {
     s.last=now
 }
 test "idle repaints do not inflate active playback frame intervals" {
-    let s=Stats {}
+    let s=Stats {trace:true}
     record_interval(mut s,1000000,true)
+    s.cost.video=2300000
     record_interval(mut s,17500000,true)
+    s.cost.present=4100000
     record_interval(mut s,23000000,false)
     record_interval(mut s,2100000000,false)
     record_interval(mut s,3100000000,true)
     assert s.presents==5 && s.samples==1 && p95(s)==17 && s.slow==0
+    s.cost.audio=3900000
     record_interval(mut s,3132000000,true)
     assert s.samples==2 && s.peak_us==32000 && s.slow==1
+    assert s.peak_at==3132000000 && s.peak_cost.video==0 && s.peak_cost.present==0
+    s.cost.video=17000000
+    record_interval(mut s,3152000000,true)
+    assert s.peak_at==3132000000 && s.peak_cost.audio==3900000 && s.peak_cost.video==0
 }
 priv fn rendered(mut p: Playback) needs { Win } {
     let now = std.perf.now_ns()

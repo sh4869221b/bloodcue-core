@@ -111,14 +111,10 @@ priv fn capture_dialog(mut memory:WindowMemory,d:Dialog,m:Model) needs {Win} {
         capture_box(mut memory,d.s.hwnd,window_code(section_kind(d.section)),false,m)
     }
 }
-priv fn save_boxes(mut app:App) needs {Win} {
+priv fn capture_boxes(mut app:App) needs {Win} {
     if !app.positions.file.writable {return}
     capture_box(mut app.positions,app.s.hwnd,0,app.m.full,app.m)
     for d in app.windows {capture_dialog(mut app.positions,d,app.m)}
-    if !save_doc(mut app.positions.file,std.json.encode(app.positions.boxes)) {
-        app.positions.file.writable=false
-        tell(mut app.m,"ウィンドウの位置を保存できないため、以前の記録を保持しました",true)
-    }
 }
 test "restore across monitors accounts for negative origins, DPI and a removed display" {
     let box=WindowBox {left:-1700,top:140,width:900,height:640}

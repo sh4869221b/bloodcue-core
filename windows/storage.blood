@@ -225,6 +225,7 @@ priv fn write_guarded(path: str, data: [u8], mode: WriteMode, guard: CommitGuard
     }
 }
 
+@derive(std.Json)
 priv struct Document {
     path: str = ""
     raw: str = ""

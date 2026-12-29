@@ -75,6 +75,9 @@ function Invoke-ContractTrial {
         }
         $state = if ($Name -eq 'Stream') { 'BloodCueStream' } else { 'NiconeonBlood' }
         Assert-LoginStorage (Join-Path $profile $state) -SyntheticLogin:($Step -ceq 'interactive')
+        if ($Step -eq 'resize' -and $RequireVoice -and $lines -cnotcontains 'contract=voice-active') {
+            throw "$Name audio output unavailable"
+        }
         if ($Step -eq 'contract') {
             if ($lines -ccontains 'contract=voice-active') { return $true }
             if ($RequireVoice -or $lines -cnotcontains 'contract=voice-unavailable') {
