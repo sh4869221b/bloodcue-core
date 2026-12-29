@@ -1,0 +1,110 @@
+namespace player
+
+@derive(std.Json)
+priv struct StateValues {
+    windows:str=""
+    settings:str=""
+    panel:str=""
+}
+@derive(std.Json)
+priv struct StateWrite {
+    windows:Document
+    settings:Document
+    panel:Document
+    values:StateValues
+    trace:bool
+}
+@derive(Copy,std.Json)
+priv struct StateResult {windows:bool,settings:bool,panel:bool}
+
+// Only one writer owns the previous document contents at a time. Changes
+// made while it runs stay in the live model with their own dirty_since.
+priv struct AutoSave {
+    job:Job=Job {}
+    values:StateValues=StateValues {}
+}
+priv fn stored_settings(m:Model) -> str {
+    let stored=m.config.clone()
+    stored.volume=m.start_volume
+    stored.muted=false
+    std.json.encode(stored)
+}
+priv fn settings_error(mut app:App) {
+    tell(mut app.m,"設定を保存できません。以前のファイルは保持しました",true)
+    app.s.dirty=true
+}
+priv fn capture_state(mut app:App) -> StateWrite needs {Win} {
+    save_source(mut app)
+    capture_boxes(mut app)
+    if !remember_gain(mut app) {settings_error(mut app)}
+    app.m.dirty_since=0
+    app.m.last_save=Win.ticks()
+    let values=StateValues {windows:std.json.encode(app.positions.boxes),
+        settings:stored_settings(app.m),panel:std.json.encode(app.m.lib.prefs)}
+    StateWrite {windows:app.positions.file.clone(),settings:app.m.store.clone(),
+        panel:app.m.panel_store.clone(),values,trace:app.p.stats.trace}
+}
+priv fn write_state(mut q:StateWrite) -> StateResult needs {Win} {
+    let start=if q.trace {std.perf.now_ns()} else {0u64}
+    let windows=!q.windows.writable || save_doc(mut q.windows,q.values.windows)
+    let boxes=if q.trace {std.perf.now_ns()} else {0u64}
+    let settings=save_doc(mut q.settings,q.values.settings)
+    let panel=save_doc(mut q.panel,q.values.panel)
+    if q.trace {
+        let now=std.perf.now_ns()
+        log("cost=save at_us=${now/1000} boxes_us=${(boxes-start)/1000} settings_us=${(now-boxes)/1000}")
+    }
+    StateResult {windows,settings,panel}
+}
+@c_fn("bc_autosave")
+pub fn autosave_worker(block:u64) -> u32 {
+    provide {Win} {provide {std.Unsafe} {
+        let q=std.json.decode_bytes<StateWrite>(input_copy(block)) ?? return 1u32
+        publish_result(block,std.json.encode(write_state(mut q)))
+        0u32
+    }}
+}
+priv fn accept_state(mut app:App,move values:StateValues,result:StateResult) {
+    if app.positions.file.writable {
+        if result.windows {app.positions.file.raw=move values.windows}
+        else {
+            app.positions.file.writable=false
+            tell(mut app.m,"ウィンドウの位置を保存できないため、以前の記録を保持しました",true)
+        }
+    }
+    if result.settings {app.m.store.raw=move values.settings}
+    if result.panel {app.m.panel_store.raw=move values.panel}
+    if !result.settings || !result.panel {settings_error(mut app)}
+}
+priv fn finish_autosave(mut app:App) needs {Win,std.Unsafe} {
+    if app.autosave.job.thread==0 {return}
+    let bytes=collect(mut app.autosave.job,.Receive)
+    let result=std.json.decode_bytes<StateResult>(bytes) ?? {settings_error(mut app);return}
+    let values=std.mem.replace(mut app.autosave.values,StateValues {})
+    accept_state(mut app,move values,result)
+}
+// Stop, exit and explicit saves must finish with the latest state on disk.
+priv fn save_state(mut app:App) needs {Win,std.Unsafe} {
+    finish_autosave(mut app)
+    let q=capture_state(mut app)
+    let result=write_state(mut q)
+    accept_state(mut app,move q.values,result)
+}
+priv fn service_autosave(mut app:App,now:u64) needs {Win,Callbacks,std.Unsafe} {
+    let due=(app.m.dirty_since>0 && now>app.m.dirty_since+480) ||
+        (app.m.config.resume && now>app.m.last_save+12000 && app.m.media!="")
+    if app.autosave.job.thread==0 && !due {return}
+    let start=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
+    defer {if app.p.stats.trace {app.p.stats.cost.save+=std.perf.now_ns()-start}}
+    if app.autosave.job.thread!=0 {
+        if !ready_job(app.autosave.job) {return}
+        finish_autosave(mut app)
+    }
+    if !due {return}
+    let q=capture_state(mut app)
+    if (!q.windows.writable || q.windows.raw==q.values.windows) &&
+        q.settings.raw==q.values.settings && q.panel.raw==q.values.panel {return}
+    let job=submit(Callbacks.autosave_fn().raw(),std.json.encode(q))
+    if job.thread==0 {settings_error(mut app);return}
+    app.autosave=AutoSave {job,values:move q.values}
+}

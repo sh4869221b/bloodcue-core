@@ -1,5 +1,18 @@
 namespace player
 
+// Accumulate work between presentations, including steps that did not draw.
+// Keep the breakdown of the same interval as peak_us, not independent maxima.
+@derive(Copy)
+priv struct FrameCost {
+    dialogs:u64=0
+    audio:u64=0
+    video:u64=0
+    save:u64=0
+    draw:u64=0
+    end_draw:u64=0
+    present:u64=0
+}
+
 priv struct Stats {
     started: u64 = 0
     last: u64 = 0
@@ -7,6 +20,9 @@ priv struct Stats {
     presents: u64 = 0
     slow: u64 = 0
     peak_us: u64 = 0
+    cost:FrameCost=FrameCost {}
+    peak_cost:FrameCost=FrameCost {}
+    peak_at:u64=0
     visible_max: u64 = 0
     trace: bool = false
     intervals: [u64;251] = [0;251]
@@ -156,20 +172,31 @@ priv fn record_interval(mut s:Stats,now:u64,playing:bool) {
         s.intervals[bin]+=1
         s.samples+=1
         if us>25000 {s.slow+=1}
-        s.peak_us=std.num.max(s.peak_us,us)
+        if us>s.peak_us {
+            s.peak_us=us
+            if s.trace {s.peak_cost=s.cost;s.peak_at=now}
+        }
     }
+    if s.trace {s.cost=FrameCost {}}
     s.last=now
 }
 test "idle repaints do not inflate active playback frame intervals" {
-    let s=Stats {}
+    let s=Stats {trace:true}
     record_interval(mut s,1000000,true)
+    s.cost.video=2300000
     record_interval(mut s,17500000,true)
+    s.cost.present=4100000
     record_interval(mut s,23000000,false)
     record_interval(mut s,2100000000,false)
     record_interval(mut s,3100000000,true)
     assert s.presents==5 && s.samples==1 && p95(s)==17 && s.slow==0
+    s.cost.audio=3900000
     record_interval(mut s,3132000000,true)
     assert s.samples==2 && s.peak_us==32000 && s.slow==1
+    assert s.peak_at==3132000000 && s.peak_cost.video==0 && s.peak_cost.present==0
+    s.cost.video=17000000
+    record_interval(mut s,3152000000,true)
+    assert s.peak_at==3132000000 && s.peak_cost.audio==3900000 && s.peak_cost.video==0
 }
 priv fn rendered(mut p: Playback) needs { Win } {
     let now = std.perf.now_ns()

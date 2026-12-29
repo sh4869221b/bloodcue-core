@@ -15,6 +15,7 @@ Package {
         "FlsSetValue",
         "FlsFree",
         "bc_modal",
+        "bc_autosave",
         "SetFilePointerEx",
         "bn_picker",
         "bc_catalog",

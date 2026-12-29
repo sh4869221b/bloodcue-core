@@ -4,6 +4,7 @@ priv struct App {
     s:Screen=Screen {}
     live:LiveRegion=LiveRegion {}
     positions:WindowMemory=WindowMemory {}
+    autosave:AutoSave=AutoSave {}
     pins:Vec<u64>=[]
     g:Graphics=Graphics {}
     m:Model=Model {}
@@ -181,7 +182,9 @@ priv fn player_step(mut app: App, began: u64) -> Step
     service_account(mut app)
     if app.p.stats.trace && past_busy(app.flow) {measure_past(mut app)}
     else {service_past(mut app)}
+    let dialogs=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
     service_dialogs(mut app)
+    if app.p.stats.trace {app.p.stats.cost.dialogs+=std.perf.now_ns()-dialogs}
     service_dialog_pause(mut app)
     advance_player(mut app)
     update_refill(mut app,now)
@@ -197,8 +200,7 @@ priv fn player_step(mut app: App, began: u64) -> Step
         app.s.down==0 && app.s.focus==0 && now>app.m.last_move+2600
     if hidden!=app.m.hide { app.m.hide=hidden; app.s.dirty=true }
     if app.shelf.active is .Some(_) && now>=app.shelf.progress_at {checkpoint_playback(mut app)}
-    if app.m.dirty_since>0 && now>app.m.dirty_since+480 {save_state(mut app)}
-    if app.m.config.resume && now>app.m.last_save+12000 && app.m.media!="" {save_state(mut app)}
+    service_autosave(mut app,now)
     if Win.minimized(app.s.hwnd)!=0 {pause_thumbnails(mut app.images);start_playback(mut app);Win.sleep(10);return .Running}
     finish_placement(mut app.s,now)
     if app.s.dirty || app.p.dirty {

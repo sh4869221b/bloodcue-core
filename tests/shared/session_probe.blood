@@ -255,12 +255,25 @@ priv fn seed_windows(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
         !child_type(mut app,SETTINGS,"301",true) || app.m.config.past_interval_seconds!=300 ||
         !child_type(mut app,SETTINGS,"197",true) || app.m.config.past_interval_seconds!=197 ||
         !close_child(mut app,SETTINGS) {return false}
+    // Edit the rate again before collecting the previous save. Its completion
+    // must update the disk baseline without discarding the newer edit.
+    finish_autosave(mut app)
+    if !set_rate(mut app,200) {return false}
+    service_autosave(mut app,app.m.dirty_since+481)
+    if !set_rate(mut app,100) {return false}
+    finish_autosave(mut app)
+    let saved=open_doc(app.m.store.path,app.m.store.limit)
+    if load_settings(mut saved).speed!=200 || saved.raw!=app.m.store.raw ||
+        app.m.config.speed!=100 || app.m.dirty_since==0 {return false}
     set_gain(mut app,39,true)
     save_state(mut app)
+    if open_doc(app.m.store.path,app.m.store.limit).raw!=stored_settings(app.m) {return false}
+    log("probe=autosave-kept-newer-edit")
     if !app.m.preferences.last_muted || app.m.preferences.last_volume!=39 || app.m.start_volume!=50 {return false}
     log("probe=remembered-sound-saved")
-    save_boxes(mut app)
-    if !app.positions.file.writable || app.positions.boxes.len()!=2 {return false}
+    let layout=open_doc(app.positions.file.path,8192)
+    if !app.positions.file.writable || app.positions.boxes.len()!=2 ||
+        layout.raw=="" || layout.raw!=app.positions.file.raw {return false}
     if !atomic_write(join_path(app.m.profile,"expected-windows.json"),app.positions.file.raw,.Create) {return false}
     log("probe=window-layout-saved")
     true

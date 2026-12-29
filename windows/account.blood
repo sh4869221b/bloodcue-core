@@ -77,12 +77,11 @@ priv fn set_session_preference(mut settings:Settings,choice:SessionPreference) {
     settings.restore_login=choice is .Restore
     settings.clear_login=choice is .PendingClear
 }
-priv fn save_account(mut app:App,choice:SessionPreference) -> bool needs {Win} {
+priv fn save_account(mut app:App,choice:SessionPreference) -> bool needs {Win,std.Unsafe} {
+    // Login changes commit to the same settings document as the playback rate.
+    finish_autosave(mut app)
     set_session_preference(mut app.m.config,choice)
-    let settings=app.m.config.clone()
-    settings.volume=app.m.start_volume
-    settings.muted=false
-    save_doc(mut app.m.store,std.json.encode(settings))
+    save_doc(mut app.m.store,stored_settings(app.m))
 }
 priv fn open_account(mut app:App,demo:bool) needs {Win} {
     let profile=app.m.profile
@@ -159,7 +158,7 @@ priv fn begin_logout(mut app:App) needs {Win,Com,std.Unsafe} {
     app.account.phase=.Clearing
     account_status(mut app,"保存済みセッションを消去しています",false)
 }
-priv fn finish_logout(mut app:App) needs {Win} {
+priv fn finish_logout(mut app:App) needs {Win,std.Unsafe} {
     app.account.phase=.Idle
     if !save_doc(mut app.account.store,"{}") {account_status(mut app,WEB_PURGE_ERROR,true);return}
     if !save_account(mut app,.Forget) {
