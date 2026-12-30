@@ -201,7 +201,10 @@ class Renderer(unittest.TestCase):
         rows = [f"renderer={mode} requested={mode} fallback=false reason=startup warp=false adapter=hardware"]
         for i in range(1, 6):
             if i == 4:
-                rows += ["event=seek", "event=seek"]
+                rows += ["event=seek media_ms=6500",
+                         f"display={mode} dxgi_ok=true dxgi_presents=100 dx12_completed={100 if mode == 'D3D12' else 0} "
+                         "uploaded=87 video_ms=6990 media_ms=7000 voice=true audio_after_ms=7010 comment_ms=7000",
+                         "event=seek media_ms=2000"]
             fence = 30*i if mode == "D3D12" else 0
             rows.append(f"display={mode} dxgi_ok=true dxgi_presents={30*i} dx12_completed={fence} "
                         f"uploaded={28*i} video_ms={500*i-10} media_ms={500*i} "
@@ -215,14 +218,22 @@ class Renderer(unittest.TestCase):
             self.assertEqual(result["dx12_completed"], 150 if mode == "D3D12" else 0)
             self.assertEqual(result["audio_minus_pts_ms"], [20, 20])
             self.assertEqual(result["resumed_samples"], 2)
+            self.assertEqual(result["post_seek_pts_ms"], [6990, 1990])
         silent = [r.replace("voice=true", "voice=false") for r in self.playback()]
         self.assertIsNone(renderer.inspect_trace(silent, "D3D12")["audio_minus_pts_ms"])
         with self.assertRaises(ValueError):
             renderer.inspect_trace(silent, "D3D12", require_audio=True)
+        for invalid in ([*self.playback(), "event=tick underruns=1"],
+                        [line.replace("audio_after_ms=1010", "audio_after_ms=500") for line in self.playback()],
+                        [line.replace("audio_after_ms=1010", "audio_after_ms=1300") for line in self.playback()]):
+            with self.assertRaises(ValueError):
+                renderer.inspect_trace(invalid, "D3D12", require_audio=True)
 
     def test_fail_on_silent_fallback_frozen_pixels_or_missing_draws(self):
         good = self.playback()
-        for bad in [good[:3], good[:-1], good + [good[0]], self.playback("D3D11")]:
+        for bad in [good[:3], good[:-1], good + [good[0]], self.playback("D3D11"),
+                    [line for line in good if "video_ms=6990 " not in line],
+                    [line.replace("video_ms=6990", "video_ms=1500") for line in good]]:
             with self.assertRaises(ValueError):
                 renderer.inspect_trace(bad, "D3D12")
         for original, changed in [("fallback=false", "fallback=true"), ("warp=false", "warp=true"),

@@ -6,6 +6,8 @@ param(
     [Parameter(Mandatory)][ValidateSet('Local','Stream')][string]$Product,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$Sha256,
     [switch]$RequireVoice,
+    [switch]$SaveRendererFrames,
+    [switch]$Direct12Resize,
     [ValidateRange(0,100)][int]$ResizeTrials = 0,
     [ValidateSet('history','resume','gain','combined','disabled','profile-order','account','main-drag','read-audio','read-video','read-empty','read-shallow')]
     [string]$StallCase,
@@ -29,6 +31,12 @@ function Invoke-ContractTrial {
     param([string]$Exe, [string]$Name, [string]$Step, [string]$Identity, [string[]]$Markers,
           [string]$CaseName = $StallCase, [int]$WaitMs = $DelayMs)
     $profile = Join-Path $trial "BloodCue${Name}Probe-$Identity"
+    $state = if ($Name -eq 'Stream') { 'BloodCueStream' } else { 'NiconeonBlood' }
+    if ($Step -eq 'resize' -and $Direct12Resize) {
+        $folder = Join-Path $profile $state
+        [void][IO.Directory]::CreateDirectory($folder)
+        '{"version":1,"renderer":"D3D12"}' | Set-Content -LiteralPath (Join-Path $folder 'renderer.json') -Encoding utf8
+    }
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $Exe
     $start.WorkingDirectory = $trial
@@ -40,6 +48,7 @@ function Invoke-ContractTrial {
     if ($Step -in 'select','unsupported','restart','restore') {
         $start.Environment['BLOODCUE_CONTRACT'] = '1'
         $start.Environment['BLOODCUE_RENDER_STEP'] = $Step
+        if ($Step -eq 'restart' -and $SaveRendererFrames) { $start.Environment['BLOODCUE_SAVE_FRAMES'] = '1' }
     } elseif ($Step -eq 'stall') {
         $start.Environment['BLOODCUE_CONTRACT'] = '1'
         $start.Environment['BLOODCUE_STALL_CASE'] = $CaseName
@@ -69,9 +78,19 @@ function Invoke-ContractTrial {
                 Write-Host "$Name $line"
             }
         }
-        if ($Step -in 'select','unsupported','restart','restore') {
+        if ($Step -in 'select','unsupported','restart','restore' -or ($Step -eq 'resize' -and $Direct12Resize)) {
             foreach ($line in $trace -split '\r?\n') {
                 if ($line -cmatch '^(renderer=|display=|error=)') { Write-Host "$Name $line" }
+                if ($line -cmatch '^event=tick ') {
+                    $clock = $line.Split(' ') | Where-Object { $_ -cmatch '^(?:rate_pct|media_ms|audio_ms|played|submitted_out|queued|underruns)=\d+$' }
+                    Write-Host "$Name audio_sample $clock"
+                }
+            }
+            if ($Step -eq 'resize') {
+                $devices = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^renderer=' })
+                if ($devices.Count -ne 1 -or $devices[0] -cnotmatch '^renderer=D3D12 requested=D3D12 fallback=false ') {
+                    throw 'D3D12 did not remain active during resize'
+                }
             }
         }
         if ($Step -in 'contract','resize','restart') {
@@ -96,8 +115,11 @@ function Invoke-ContractTrial {
         foreach ($marker in $Markers) {
             if ($lines -cnotcontains $marker) { throw "$Name $Step missing $marker" }
         }
-        $state = if ($Name -eq 'Stream') { 'BloodCueStream' } else { 'NiconeonBlood' }
         Assert-LoginStorage (Join-Path $profile $state) -SyntheticLogin:($Step -ceq 'interactive')
+        if ($Step -eq 'restart' -and $SaveRendererFrames) {
+            & (Join-Path $PSScriptRoot 'save-synthetic-frames.ps1') -Source (Join-Path $profile $state) `
+                -Destination (Join-Path $dist 'frames') -Prefix renderer
+        }
         if ($Step -in 'resize','stall' -and $RequireVoice -and $lines -cnotcontains 'contract=voice-active') {
             throw "$Name audio output unavailable"
         }
@@ -155,7 +177,8 @@ function Test-Product([string]$label, [string]$sha) {
     foreach ($step in 'select','unsupported','restart','restore') {
         $markers = @("contract=renderer-$step")
         if ($step -eq 'restart') {
-            $markers += @('contract=renderer-both-buffers-exact','contract=renderer-fallback-and-resume')
+            $markers += @('contract=renderer-both-buffers-exact','contract=renderer-d3d11-d3d12-exact',
+                          'contract=renderer-fallback-and-resume')
         }
         Invoke-ContractTrial $exe $label $step 'Render' $markers
     }

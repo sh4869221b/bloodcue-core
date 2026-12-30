@@ -27,10 +27,17 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
         raise ValueError("A hardware DXGI adapter is required")
     frames, steady, resumed = [], [], []
     audio_deltas = []
+    target = None
+    landed = []
     jumps = 0
     for row in rows:
+        if require_audio and row.get("event") == "tick" and int(row["underruns"]) != 0:
+            raise ValueError("Audio underrun during playback or seek")
         if row.get("event") == "seek":
+            if target is not None:
+                raise ValueError("Second seek before the first new image")
             jumps += 1
+            target = int(row["media_ms"])
         if "display" not in row:
             continue
         if row["display"] != renderer or row["dxgi_ok"] != "true":
@@ -42,29 +49,39 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
                 or (renderer == "D3D11" and fence != 0)
                 or (renderer == "D3D12" and (not 0 < fence < 2**64-1 or (frames and fence <= frames[-1][1])))):
             raise ValueError(f"Invalid presentation or comment clock {row}")
-        frame = (present, fence, uploaded, pts)
+        if target is not None:
+            # Trace samples are 500 ms apart (1000 ms of content at 2x).
+            if not target - 150 <= pts <= target + 1500:
+                raise ValueError("Seeked video did not reach the requested position")
+            landed.append(pts)
+            target = None
+        frame = (present, fence, uploaded, pts, media, audio)
         frames.append(frame)
         if jumps == 0:
             steady.append(frame)
         if jumps == 2:
             resumed.append(frame)
-        if media >= 300 and jumps != 1:
+        if media >= 300:
             if row["voice"] == "true":
                 audio_deltas.append(audio - pts)
             elif require_audio:
                 raise ValueError("Missing XAudio2 playback clock")
-    if jumps != 2 or len(steady) < 3 or len(resumed) < 2:
+    if jumps != 2 or len(landed) != 2 or len(steady) < 3 or len(resumed) < 2:
         raise ValueError("Missing steady playback, seek or post-seek presentations")
     for window in (steady, resumed):
         for old, new in zip(window, window[1:]):
-            if new[2] <= old[2] or new[3] <= old[3]:
+            if new[2] <= old[2] or new[3] <= old[3] or new[4] <= old[4]:
                 raise ValueError("DXGI advanced without new video")
+            if require_audio and new[5] <= old[5]:
+                raise ValueError("Video advanced without new audio")
     if require_audio and len(audio_deltas) < 3:
         raise ValueError("Missing post-Present audio samples")
+    if require_audio and max(map(abs, audio_deltas)) > 150:
+        raise ValueError(f"Sampled audio/video difference exceeded 150 media ms: {audio_deltas}")
     return dict(adapter=device["adapter"], warp=device["warp"], vendor_id=int(device.get("vendor_id", 0)),
                 device_id=int(device.get("device_id", 0)), dxgi_presents=frames[-1][0],
                 dx12_completed=frames[-1][1], display_samples=len(frames),
-                resumed_samples=len(resumed), audio_samples=len(audio_deltas),
+                resumed_samples=len(resumed), post_seek_pts_ms=landed, audio_samples=len(audio_deltas),
                 audio_minus_pts_ms=[min(audio_deltas), max(audio_deltas)] if audio_deltas else None)
 
 
@@ -114,7 +131,7 @@ def main():
     parser.add_argument("--motion", nargs=2, metavar=("CLIP", "SHA256"), help="Alternate fixture from perf/motion.py")
     parser.add_argument("--software", action="store_true", help="Force CPU video decoding only")
     parser.add_argument("--require-hardware", action="store_true", help="Reject software or unidentified DXGI adapters")
-    parser.add_argument("--require-audio", action="store_true", help="Require active XAudio2 playback and no underrun")
+    parser.add_argument("--require-audio", action="store_true", help="Require advancing XAudio2, no underrun and sampled A/V difference within 150 media ms")
     parser.add_argument("--audible", action="store_true", help="Play the synthetic sync tones at 10%% player volume")
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--logs", type=Path, help="New directory for synthetic trial logs")

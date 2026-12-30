@@ -239,9 +239,19 @@ priv fn caption_trial(mut app:App,id:u64,resize:bool,keyboard:bool,sent:bool) ->
         if keyboard && r.mouse {return false}
     }
     if voice && (app.p.t.source!=.Voice || app.p.a.played<=played || !app.p.a.running ||
-        app.p.a.underruns!=underruns || app.p.t.media!=audio_time(app.p.a)) {return false}
-    if hosted && (!main || !keyboard) && (!r.mouse || !r.captured || !r.modal || !moved || !exposed_movie(app)) {return false}
-    probe_pcm_progress(app.p) && n>=6 && during>=6 && gap<220 && lag<200 && elapsed>400 && frames+120>=elapsed && comments+120>=elapsed &&
+        app.p.a.underruns!=underruns || app.p.t.media!=audio_time(app.p.a)) {
+        log("probe=drag-audio-failed-running-${app.p.a.running}-from-$played-to-${app.p.a.played}-queued-${app.p.a.count}-underruns-$underruns-to-${app.p.a.underruns}")
+        return false
+    }
+    if hosted && (!main || !keyboard) && (!r.mouse || !r.captured || !r.modal || !moved || !exposed_movie(app)) {
+        log("probe=drag-visibility-failed")
+        return false
+    }
+    if !probe_pcm_progress(app.p) {
+        log("probe=drag-pcm-failed-queued-${app.p.a.count}-underruns-${app.p.a.underruns}")
+        return false
+    }
+    n>=6 && during>=6 && gap<220 && lag<200 && elapsed>400 && frames+120>=elapsed && comments+120>=elapsed &&
         pixels.len()!=0 && pixels!=movie_pixels(app.g) && (shown==0 || actual>=6)
 }
 

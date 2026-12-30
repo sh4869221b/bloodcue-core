@@ -44,8 +44,17 @@ priv fn read_buffer12(d:Direct12,back:u64,w:u32,h:u32) -> Vec<u8> needs {Win,Com
     move pixels
 }
 
-priv fn check_final_pixels(mut app:App) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+priv fn check_final_pixels(mut app:App,mode:Renderer,mut captures:Vec<Vec<u8>>) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
     if app.p.t.state!=.Paused || !app.m.demo || !app.m.config.offline || !no_browser(app) {return false}
+    if active_renderer(app.g)!=mode || app.p.t.media!=5*bloodcue.SECOND || app.m.full {return false}
+    // Hold pointer, focus and transient UI constant across device recovery.
+    app.s.focus=0
+    app.s.hot=0
+    app.s.down=0
+    app.s.key_hint=0
+    app.s.active=true
+    app.m.notice=""
+    app.m.lib.prefs.show=false
     app.g.target=.Readback
     let scale=app.s.scale
     let theme=app.s.palette
@@ -63,20 +72,35 @@ priv fn check_final_pixels(mut app:App) -> bool needs {Win,Com,FrameRead,std.Uns
         app.s.scale=if i==0 {1.0f32} else {1.5f32}
         app.s.width=app.g.px.to_f32()/app.s.scale
         app.s.height=app.g.py.to_f32()/app.s.scale
-        if !draw_main(mut app,Win.ticks()) || app.g.dx12.device==0 || app.p.overlay.active.len()==0 {return false}
+        if !draw_main(mut app,Win.ticks()) || active_renderer(app.g)!=mode || app.p.overlay.active.len()==0 {return false}
         let swap=app.g.swap
-        let index=Com.dx_index(slot(swap,36),swap)
-        if index>=2 || !submit_frame12(app.g.dx12,swap) {return false}
-        let result=read_buffer12(app.g.dx12,app.g.dx12.buffers[index.to_u64()],app.g.px,app.g.py)
-        let source=read_frame(app.g)
-        if result.len()==0 || result!=source {log("probe=render-pixel-mismatch");return false}
-        let crc=std.hash.crc32c(result)
-        if crc==previous || Com.present(slot(swap,8),swap,1,0)!=0 {return false}
-        log("probe=render-pass-$i-buffer-$index-crc-$crc")
-        previous=crc
-        seen|=1u32<<index
+        if mode==.D3D12 {
+            let index=Com.dx_index(slot(swap,36),swap)
+            if index>=2 || !submit_frame12(app.g.dx12,swap) {return false}
+            let result=read_buffer12(app.g.dx12,app.g.dx12.buffers[index.to_u64()],app.g.px,app.g.py)
+            if result.len()==0 || result!=read_frame(app.g) {log("probe=render-pixel-mismatch");return false}
+            let crc=std.hash.crc32c(result)
+            if i>0 && crc==previous {return false}
+            log("probe=render-pass-$i-buffer-$index-crc-$crc")
+            previous=crc
+            seen|=1u32<<index
+            captures.push(move result)
+        } else {
+            // The reference is a real D3D11 swap buffer after the recovery.
+            // Compare every byte, including the video, comments and controls.
+            if captures.len()!=2 || captures[i]!=read_frame(app.g) {
+                log("probe=render-reference-mismatch-$i")
+                return false
+            }
+            if env("BLOODCUE_SAVE_FRAMES")=="1" {
+                let scale=100+50*i
+                let file=join_path(app.m.profile,"frame-$scale-${app.g.px}x${app.g.py}.bgra")
+                if !atomic_write(file,captures[i],.Create) {return false}
+            }
+        }
+        if Com.present(slot(swap,8),swap,1,0)!=0 {return false}
     }
-    seen==3
+    mode==.D3D11 || seen==3
 }
 
 priv fn select_renderer(mut app:App,desired:Renderer) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
@@ -94,8 +118,9 @@ priv fn render_restart(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,Fr
     if !contract_settings_resize(mut app) {log("probe=render-resize-failed");return false}
     if !contract_moving_windows(mut app) {log("probe=render-windows-failed");return false}
     if !contract_transport(mut app) {log("probe=render-transport-failed");return false}
+    let captures:Vec<Vec<u8>>=[]
     if !attempt_seek(mut app,5*bloodcue.SECOND) || !size_player(mut app,1099,693) ||
-        !check_final_pixels(mut app) {return false}
+        !check_final_pixels(mut app,.D3D12,mut captures) {return false}
     log("contract=renderer-both-buffers-exact")
     let device=app.g.dev
     let picture=app.g.surface.texture
@@ -107,6 +132,8 @@ priv fn render_restart(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,Fr
     if !draw_main(mut app,Win.ticks()) || !app.g.fallback || active_renderer(app.g)!=.D3D11 ||
         app.g.dev!=device || app.g.surface.texture!=picture || app.p.v.reader!=reader ||
         app.p.a.voice!=voice || app.p.t.media!=5*bloodcue.SECOND || app.renderer!=.D3D12 {return false}
+    if !check_final_pixels(mut app,.D3D11,mut captures) {return false}
+    log("contract=renderer-d3d11-d3d12-exact")
     let count=swap_count(app.g)
     let uploaded=app.p.v.uploaded
     if !test_key(mut app,app.s.hwnd,32) || !advance_test(mut app,460) ||

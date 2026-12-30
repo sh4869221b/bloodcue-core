@@ -204,6 +204,7 @@ def play(exe, product, movie, isolated, speed, software, seek=False, *,
         lines = []
         start = sample = first = sent = None
         seeks = {}
+        awaiting_display = False
         forward = speed == 1  # at 4 s, jump from 4 to 9 or from 8 to 3
         old = 0
         try:
@@ -228,8 +229,19 @@ def play(exe, product, movie, isolated, speed, software, seek=False, *,
                     old = check_seek(fields(line), old, forward)
                     seeks["forward_ms" if forward else "back_ms"] = delay
                     if len(seeks) == 1:
-                        forward = not forward
-                        sent = post_seek(proc, product, forward)
+                        if renderer is None:
+                            forward = not forward
+                            sent = post_seek(proc, product, forward)
+                        else:
+                            # A seek notification is issued after preroll but
+                            # before painting. Let the new image reach Present
+                            # before asking this child to jump the other way.
+                            awaiting_display = True
+                elif awaiting_display and line.startswith("display="):
+                    awaiting_display = False
+                    old = int(fields(line)["media_ms"])
+                    forward = not forward
+                    sent = post_seek(proc, product, forward)
                 lines.append(line)
             if proc.wait() != 0 or start is None or sample is None:
                 raise RuntimeError("Player timed out or failed before the first presentation")
