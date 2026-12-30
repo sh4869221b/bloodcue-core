@@ -112,7 +112,7 @@ priv fn init_direct12(mut d:Direct12,adapter:u64,dev:u64,ctx:u64) -> bool needs 
     // D3D12Device5 provides RemoveDevice for a failed in-flight submission.
     // The descriptor return ABI below is specific to Windows x64.
     if TARGET_ARM64 {return false}
-    d.module=Win.load_dll(wide("d3d12.dll"),0,0x800)
+    d.module=load_direct12()
     if d.module==0 {return false}
     let create=Win.proc_address(d.module,"D3D12CreateDevice\0")
     let p:[u64;1]=[0]

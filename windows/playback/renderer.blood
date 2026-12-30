@@ -60,5 +60,16 @@ priv fn trace_display(g:Graphics,p:Playback) needs {Win,Com,std.Unsafe} {
     let count:[u32;1]=[0]
     let ok=Com.index(slot(g.swap,17),g.swap,mut count)>=0
     let completed=if g.dx12.device!=0 {completed12(g.dx12)} else {0u64}
-    log("display=${renderer_name(active_renderer(g))} dxgi_ok=$ok dxgi_presents=${count[0]} dx12_completed=$completed uploaded=${p.v.uploaded} video_ms=${p.v.pts/10000} media_ms=${p.t.media/10000}")
+    // Sample XAudio2 again after Present, without retiring PCM buffers
+    // or feeding the result back into the playback clock.
+    let voice=p.t.source==.Voice && p.a.voice!=0 && p.a.rate!=0 && p.a.running
+    let after=0u64
+    if voice {
+        let state:[u32;5]=[0;5]
+        Com.state(slot(p.a.voice,25),p.a.voice,mut state,0)
+        let played=std.num.min(pair(state[3],state[4]),p.a.submitted)
+        let frames=std.num.min(played*p.a.speed/100,p.a.rendered)
+        after=(p.a.base+ticks_at(frames,p.a.rate))/10000
+    }
+    log("display=${renderer_name(active_renderer(g))} dxgi_ok=$ok dxgi_presents=${count[0]} dx12_completed=$completed uploaded=${p.v.uploaded} video_ms=${p.v.pts/10000} media_ms=${p.t.media/10000} voice=$voice audio_after_ms=$after comment_ms=${p.overlay.clock}")
 }

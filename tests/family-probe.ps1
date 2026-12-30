@@ -37,7 +37,10 @@ function Invoke-ContractTrial {
     $start.RedirectStandardError = $true
     foreach ($argument in '--profile-dir',$profile,'--demo') { $start.ArgumentList.Add($argument) }
     $start.Environment['BLOOD_TRACE'] = '1'
-    if ($Step -eq 'stall') {
+    if ($Step -in 'select','unsupported','restart','restore') {
+        $start.Environment['BLOODCUE_CONTRACT'] = '1'
+        $start.Environment['BLOODCUE_RENDER_STEP'] = $Step
+    } elseif ($Step -eq 'stall') {
         $start.Environment['BLOODCUE_CONTRACT'] = '1'
         $start.Environment['BLOODCUE_STALL_CASE'] = $CaseName
         $start.Environment['BLOODCUE_STALL_MS'] = "$WaitMs"
@@ -66,7 +69,12 @@ function Invoke-ContractTrial {
                 Write-Host "$Name $line"
             }
         }
-        if ($Step -in 'contract','resize') {
+        if ($Step -in 'select','unsupported','restart','restore') {
+            foreach ($line in $trace -split '\r?\n') {
+                if ($line -cmatch '^(renderer=|display=|error=)') { Write-Host "$Name $line" }
+            }
+        }
+        if ($Step -in 'contract','resize','restart') {
             $drags = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^event=dialog_drag ' })
             foreach ($line in $drags) { Write-Host "$Name $line" }
             if ($env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $p.ExitCode -eq 0) {
@@ -143,6 +151,13 @@ function Test-Product([string]$label, [string]$sha) {
         }
         if ($failures) { throw "$failures of $ResizeTrials resize trials failed" }
         return
+    }
+    foreach ($step in 'select','unsupported','restart','restore') {
+        $markers = @("contract=renderer-$step")
+        if ($step -eq 'restart') {
+            $markers += @('contract=renderer-both-buffers-exact','contract=renderer-fallback-and-resume')
+        }
+        Invoke-ContractTrial $exe $label $step 'Render' $markers
     }
     $voice = Invoke-ContractTrial $exe $label 'contract' 'Controls' $contract
     # Keep each timed operation isolated. A deliberately depleted reader
