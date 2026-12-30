@@ -190,11 +190,15 @@ def parse(lines, product, speed):
 
 
 def play(exe, product, movie, isolated, speed, software, seek=False, *,
-         renderer=None, audible=False, trace=None):
-    profile(isolated, product, renderer=renderer, audible=audible)
+         renderer=None, audible=False, trace=None, pcm_probe=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BLOOD_", "BLOODCUE_"))}
     env.update(BLOOD_TRACE="1", BLOOD_POC_SPEED=str(speed), BLOOD_POC_SECONDS="7" if seek else "5",
                BLOOD_SOFTWARE="1" if software else "0")
+    if pcm_probe:
+        if exe.name != f"BloodCue{product}Probe.exe" or audible or not seek or renderer is None:
+            raise ValueError("Synthetic PCM is restricted to the isolated HD probe")
+        env.update(BLOODCUE_DAILY="1", BLOODCUE_ENGINE="renderer-pcm")
+    profile(isolated, product, renderer=renderer, audible=audible)
     cmd = [exe, "--profile-dir", isolated, movie if movie else "--demo"]
     before = time.perf_counter_ns()
     with subprocess.Popen(cmd, cwd=exe.parent, env=env, stdout=subprocess.PIPE,

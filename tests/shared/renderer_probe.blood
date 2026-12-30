@@ -142,6 +142,29 @@ priv fn render_restart(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,Fr
     select_renderer(mut app,.D3D11)
 }
 
+// The same 1080p60 fixtures, profile, timed exit and arrow-key seeks as
+// the packaged player trial. The endpoint alone is a 48 kHz test clock.
+priv fn renderer_pcm_probe(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
+    if !q.explicit || q.demo==ACCEPT_FILES {return 95u8}
+    let app=App {}
+    if (try setup(mut app,q)) is .Err(_) {return 96u8}
+    defer {cleanup(mut app)}
+    if !app.m.config.offline || !app.m.config.muted || app.m.timeout!=7 {return 97u8}
+    let start=Win.ticks()
+    let sampled=false
+    while !app.m.done {
+        let step=player_step(mut app,start) ?? return 98u8
+        if step is .Exit {break}
+        if !sampled && app.p.stats.started!=0 && std.perf.now_ns()-app.p.stats.started>=1600000000 {
+            if app.p.a.master!=0 || !probe_pcm_progress(app.p) {return 99u8}
+            sampled=true
+        }
+    }
+    if !sampled || !no_browser(app) || !probe_pcm_progress(app.p) {return 100u8}
+    log("contract=renderer-hd-pcm")
+    0u8
+}
+
 priv fn renderer_probe(q:Launch,step:str) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
     if step=="select" && !atomic_write(join_path(q.profile,"settings.json"),
         std.json.encode(Settings {offline:true}),.Create) {return 91u8}

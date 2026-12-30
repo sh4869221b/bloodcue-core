@@ -76,6 +76,12 @@ if ($LASTEXITCODE -ne 0) { throw '描画または音声の検証に失敗しま�
 
 動きの多い 5 Mbps の合成素材を使う場合は、同じコマンドに `--motion dist/daily-motion.mp4 $motionSha` を加えます。`$motionSha` は `(Get-Content dist/SHA256SUMS.txt -Last 1).Split(' ')[0]` で取得します。動画を CPU 変換に固定する場合だけ `--software` を追加します。DXGI アダプターや音声端点がない環境では対応する `--require-*` を外して検査できます。その結果はハードウェア・音声ありの記録と分けます。
 
+### Windows CI の音声試験の読み方
+
+通常の ZIP の試験は `verified` の `audio` と `audio_samples` に実際の音声端点の利用結果が出ます。音声端点のない環境では `audio=false`、`audio_samples=0` となり、実音声の検証には使えません。
+
+別の検査用 EXE を使う `verified-synthetic-pcm` では、5 Mbps の 1080p60 動画から Media Foundation で実際に PCM を読み、倍速時も音程を保つ処理を通します。出力だけを独立した 48 kHz のテスト時計に差し替え、1 倍・2 倍で合図音の周波数、バッファー枯渇の有無、左右シークと提示後の時刻差を検査します。この結果には実際の音声端点やスピーカーの遅延は含まれません。検査用 EXE は実機確認用 ZIP に含めません。
+
 ## 同じ確認を Local と Stream で行う
 
 | 操作 | 期待する動作 |

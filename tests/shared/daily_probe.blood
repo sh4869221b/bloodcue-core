@@ -167,6 +167,7 @@ priv fn daily_frames(mut app:App,now:u64) -> bool needs {Win,Com,FrameRead,std.U
 }
 
 priv fn probe_daily(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    if env("BLOODCUE_ENGINE")=="renderer-pcm" {return renderer_pcm_probe(q)}
     if !q.demo || !q.explicit || basename(q.media)!="sync.mp4" {return 151u8}
     let preview=join_path(parent_dir(q.media),"daily.png")
     if !daily_wic(preview) {return 152u8}

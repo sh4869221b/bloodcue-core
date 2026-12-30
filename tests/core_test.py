@@ -178,6 +178,15 @@ class DailyPlayback(unittest.TestCase):
 
 
 class Renderer(unittest.TestCase):
+    def test_an_output_clock_cannot_be_substituted_for_the_packaged_player(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name, audible in (("BloodCueLocal.exe", False), ("BloodCueLocalProbe.exe", True)):
+                with self.assertRaisesRegex(ValueError, "Synthetic PCM"):
+                    daily.play(root / name, "Local", None, root / "profile", 2, True, seek=True,
+                               renderer="D3D12", audible=audible, pcm_probe=True)
+                self.assertFalse((root / "profile").exists())
+
     def test_explicit_preferences_are_separate_from_legacy_settings(self):
         import json
         with tempfile.TemporaryDirectory() as temp:
