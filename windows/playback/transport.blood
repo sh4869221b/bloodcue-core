@@ -13,19 +13,23 @@ priv fn attempt_seek(mut app:App,requested:u64) -> bool needs {Win,Com,std.Unsaf
     let end=app.p.t.length
     let plan = bloodcue.seek_plan(requested, end)
     let target = plan.position
-    let tracing=app.p.stats.trace && app.p.v.path is .Native12
+    let indexed=needs_view(app.p.views,app.p.t.media,target)
+    let tracing=app.p.stats.trace && (app.p.v.path is .Native12 || app.p.views.source!="")
     let start=if tracing {std.perf.now_ns()} else {0u64}
     let serial=app.p.v.avc.completed
     let wait=app.p.v.avc.wait_ns
     defer {resume_reads(app.p.v.queue);resume_reads(app.p.a.queue)}
-    if !hold_reads(app.p.v.queue) || !hold_reads(app.p.a.queue) || !video_seek(mut app.p.v,target) {
+    if !position_readers(mut app.p,app.g.manager,target,indexed) {
         tell(mut app.m,SEEK_REFUSED,true)
         app.s.dirty=true
         return false
     }
     let parked=if tracing {std.perf.now_ns()} else {0u64}
-    let ready=prime_seek(mut app.p,mut app.g,target)
-    if ready && tracing {
+    let ready=prime_seek(mut app.p,mut app.g,target,indexed)
+    if tracing && app.p.views.source!="" {
+        log("event=stream_seek target=$target indexed=$indexed ready=$ready position_us=${(parked-start)/1000} prime_us=${(std.perf.now_ns()-parked)/1000}")
+    }
+    if ready && tracing && app.p.v.path is .Native12 {
         let finish=std.perf.now_ns()
         let a=app.p.v.avc
         let item=a.state.slots[a.state.shown]

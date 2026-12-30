@@ -37,6 +37,7 @@ priv struct Stats {
 }
 priv struct Playback {
     retired:Vec<Job>=[]
+    views:SeekViews=SeekViews {}
     t: bloodcue.Timeline = bloodcue.Timeline {}
     a: Audio = Audio {}
     v: Video = Video {}
@@ -139,14 +140,16 @@ priv fn change_rate(mut p: Playback, speed: bloodcue.SpeedPercent) -> bool needs
 
 /// Decode and align both streams without publishing a title, moving
 /// the live clock, or making a staged source voice audible.
-priv fn prepare_seek(mut p: Playback, mut g: Graphics, target: u64) -> bool needs { Win, Com, std.Unsafe } {
+priv fn prepare_seek(mut p: Playback, mut g: Graphics, target: u64, positioned:bool) -> bool needs { Win, Com, std.Unsafe } {
+    let tracing=p.stats.trace && p.views.source!=""
+    let start=if tracing {std.perf.now_ns()} else {0u64}
     if p.audio_ok { drop_voice(mut p.a) }
     if p.t.state == .Ended { p.t.state = .Playing }
     p.dirty = true
     p.stats.last = 0
     bloodcue.anchor(mut p.t,target,std.perf.now_ns())
     if p.audio_ok {
-        let accepted=seek_reader(p.a.reader,target)
+        let accepted=positioned || seek_reader(p.a.reader,target)
         if accepted {discard_reads(p.a.queue)}
         if !accepted || !new_voice(mut p.a,target,p.t.speed) || !prime_audio(mut p.a) {
             retire_reader(mut p.retired,mut p.a.queue,mut p.a.reader)
@@ -155,6 +158,10 @@ priv fn prepare_seek(mut p: Playback, mut g: Graphics, target: u64) -> bool need
             p.t.source=.Wall
         }
     }
+    // Time whole phases, including any I/O they await. Individual read
+    // maxima alone cannot explain a seek through a long video preroll.
+    let picture=if tracing {std.perf.now_ns()} else {0u64}
+    let uploaded=p.v.uploaded
     // Drain decoder preroll in bounded batches before starting the voice.
     for i in 0..128u64 {
         if !frame(mut p.v,mut g,target) { return false }
@@ -163,15 +170,18 @@ priv fn prepare_seek(mut p: Playback, mut g: Graphics, target: u64) -> bool need
         } else if picture_pending(p.v) || p.v.eof || (p.v.ready && p.v.pts >= target) { break }
     }
     if !p.v.ready || (p.v.path is .Native12 && !native_seek_ready(p.v,target)) {return false}
+    if tracing {
+        log("event=stream_prime target=$target audio_us=${(picture-start)/1000} picture_us=${(std.perf.now_ns()-picture)/1000} uploads=${p.v.uploaded-uploaded}")
+    }
     p.t.source = if p.audio_ok && p.a.count > 0 { .Voice } else { .Wall }
     // Publish the new comment time before the next render, even on pause.
     p.stats.comment_ms = target/10000
     bloodcue.anchor(mut p.t,target,std.perf.now_ns())
     true
 }
-priv fn prime_seek(mut p: Playback, mut g: Graphics, target: u64) -> bool needs { Win, Com, std.Unsafe } {
+priv fn prime_seek(mut p: Playback, mut g: Graphics, target: u64, positioned:bool) -> bool needs { Win, Com, std.Unsafe } {
     p.seek_voice_pending=false
-    if !prepare_seek(mut p,mut g,target) {return false}
+    if !prepare_seek(mut p,mut g,target,positioned) {return false}
     if p.t.source == .Voice && p.t.state == .Playing {
         // Start the primed voice only after the first native image is presented.
         if g.scene!=0 {p.seek_voice_pending=true}

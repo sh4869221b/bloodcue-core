@@ -110,7 +110,9 @@ priv fn service_recovery12(mut app:App) -> bool needs {Win,Callbacks,Com,std.Uns
         let manager=if !software && app.g.vd!=0 && app.g.vc!=0 && env("BLOOD_SOFTWARE")!="1" {
             app.g.manager
         } else {0u64}
-        app.repair=prepare_reader(app.p.v.source,manager,1,false,true)
+        let active=app.p.views.active
+        let source=if active==0 {app.p.v.source.clone()} else {"${app.p.v.source}?view=$active"}
+        app.repair=prepare_reader(source,manager,1,false,true)
         if app.repair.task.thread!=0 {return true}
     }
     log("recovery=failed reason=reader")
