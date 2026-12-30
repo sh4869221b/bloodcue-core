@@ -13,10 +13,14 @@ priv fn related_wire(req:HttpsRequest,line:str) -> Vec<u8> needs {Win} fails {Ht
     }
     if req.host!=browse.TREE_HOST || req.limit!=browse.TREE_LIMIT {fail .Cancelled}
     let query="relatives?_offset=0&_limit=20&with_meta=1&_sort=-id"
-    let parents=r#"{"total":2,"contents":[{"globalId":"sm10","title":"合成の映像","contentKind":"video","visibleStatus":"visible"},{"globalId":"nc2","title":"合成の効果音","contentKind":"commons","visibleStatus":"visible"}]}"#
+    let parents=r#"{"total":21,"contents":[{"globalId":"sm10","title":"合成の映像","contentKind":"video","visibleStatus":"visible"},{"globalId":"nc2","title":"合成の効果音","contentKind":"commons","commonsMaterialKind":"audio","visibleStatus":"visible"}]}"#
     let first=r#"{"total":21,"contents":[{"globalId":"sm15","title":"別の映像","contentKind":"video","visibleStatus":"visible"},{"globalId":"sm16","title":"hidden","contentKind":"video","visibleStatus":"hidden"}]}"#
     let empty=r#"{"total":0,"contents":[]}"#
     let data=match req.path {
+        "/v1/tree/sm9/relatives/parents?_offset=20&_limit=20&with_meta=1&_sort=-id" =>
+            r#"{"parents":{"total":21,"contents":[{"globalId":"nc87","title":"合成の動画素材","contentKind":"commons","commonsMaterialKind":"video","visibleStatus":"visible"}]}}"#
+        "/v1/tree/sm9/relatives/parents?_offset=0&_limit=20&with_meta=1&_sort=-id" =>
+            "{\"parents\":$parents}"
         "/v1/tree/sm9/relatives/children?_offset=20&_limit=20&with_meta=1&_sort=-id&only_mine=0" =>
             r#"{"children":{"total":21,"contents":[{"globalId":"im87","title":"最後の絵","contentKind":"illust","visibleStatus":"visible"}]}}"#
         "/v1/tree/sm9/relatives/children?_offset=0&_limit=20&with_meta=1&_sort=-id&only_mine=0" =>
@@ -84,9 +88,18 @@ priv fn related_probe(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,std
     if !child_click(mut app,TITLE_HINT,TREE_NEXT) || !wait_related(mut app,i) ||
         app.windows[i].count!=1 || app.windows[i].overview.related.data.children.number!=1 ||
         app.windows[i].overview.related.data.children.items[0].id!="im87" ||
-        in_window(app.windows[i].s,TREE_NEXT) || !child_click(mut app,TITLE_HINT,TREE_PREV) ||
-        !wait_related(mut app,i) || app.windows[i].count!=2 ||
-        !child_click(mut app,TITLE_HINT,TREE_PARENTS) || app.windows[i].overview.related.children {return false}
+        in_window(app.windows[i].s,TREE_NEXT) || in_window(app.windows[i].s,TREE_OPEN) ||
+        in_window(app.windows[i].s,TREE_DETAIL) || !in_window(app.windows[i].s,TREE_COPY) {return false}
+    if !child_click(mut app,TITLE_HINT,TREE_PARENTS) || app.windows[i].count!=2 ||
+        !child_click(mut app,TITLE_HINT,TREE_NEXT) || !wait_related(mut app,i) || app.windows[i].count!=1 ||
+        app.windows[i].overview.related.data.parents.items[0].id!="nc87" ||
+        in_window(app.windows[i].s,TREE_OPEN) || in_window(app.windows[i].s,TREE_DETAIL) ||
+        !in_window(app.windows[i].s,TREE_COPY) {return false}
+    if !child_click(mut app,TITLE_HINT,TREE_CHILDREN) || app.windows[i].count!=1 ||
+        !child_click(mut app,TITLE_HINT,TREE_PREV) || !wait_related(mut app,i) || app.windows[i].count!=2 ||
+        !child_click(mut app,TITLE_HINT,TREE_PARENTS) || app.windows[i].count!=1 ||
+        !child_click(mut app,TITLE_HINT,TREE_PREV) || !wait_related(mut app,i) ||
+        app.windows[i].count!=2 || app.windows[i].overview.related.children {return false}
     log("probe=tree-tab-keyboard-paging")
     if ACCEPT_FILES {
         if in_window(app.windows[i].s,TREE_OPEN) || in_window(app.windows[i].s,TREE_DETAIL) {return false}
@@ -110,14 +123,20 @@ priv fn related_probe(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,std
     if ACCEPT_FILES {app.m.video_id="sm13"} else {app.m.watch_id="sm13"}
     if !wait_related(mut app,i) || !advance_test(mut app,800) || !app.windows[i].overview.related.loaded ||
         app.windows[i].overview.related.data.parents.total!=0 || app.windows[i].count!=0 {return false}
-    app.m.config.offline=true
     if ACCEPT_FILES {app.m.video_id="sm14"} else {app.m.watch_id="sm14"}
-    if !advance_test(mut app,90) || !app.windows[i].overview.related.offline ||
-        app.windows[i].overview.related.job.thread!=0 || app.windows[i].overview.related.loaded {return false}
-    app.m.config.offline=false
     if !wait_related(mut app,i) || app.windows[i].overview.related.failure!=.Some(.Busy) ||
         app.tree_after<=Win.ticks() || !child_click(mut app,TITLE_HINT,TREE_REFRESH) ||
-        app.windows[i].overview.related.job.thread!=0 || !close_child(mut app,TITLE_HINT) {return false}
+        app.windows[i].overview.related.job.thread!=0 || app.p.t.media!=pos {return false}
+    log("probe=tree-rate-limit-preserved")
+    // Stream closes the current delivery in offline mode. Local retains
+    // its file and position. Neither may keep or fetch the previous list.
+    app.m.config.offline=true
+    if !advance_test(mut app,90) || i>=app.windows.len() || !app.windows[i].overview.related.offline ||
+        app.windows[i].overview.related.job.thread!=0 || app.windows[i].overview.related.loaded ||
+        !close_child(mut app,TITLE_HINT) {return false}
+    if ACCEPT_FILES {
+        if app.m.media!=q.media || app.p.t.media!=pos || app.p.t.state!=.Paused {return false}
+    } else if app.m.media!="" || app.m.watch_id!="" {return false}
     log("probe=tree-empty-offline-stale-rate-limit")
-    no_browser(app) && !signed_in(app.account) && app.p.t.media==pos
+    no_browser(app) && !signed_in(app.account)
 }

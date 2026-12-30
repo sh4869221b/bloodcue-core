@@ -26,7 +26,7 @@ priv fn tree_response(q:browse.TreeQuery,bytes:[u8]) -> TreeReply {
 /// reaches WinHTTP. All response projection happens on this worker.
 priv fn fetch_tree(q:browse.TreeQuery,cancel:u64) -> TreeReply needs {Win} {
     if q.id==browse.DEMO_ID {
-        return tree_response(q,r#"{"meta":{"status":200},"data":{"parents":{"total":2,"contents":[{"contentKind":"video","globalId":"sm9000000000000000002","title":"映像と音の同期テスト","visibleStatus":"visible"},{"contentKind":"commons","globalId":"nc9000000000000000003","title":"合図の効果音","visibleStatus":"visible"}]},"children":{"total":1,"contents":[{"contentKind":"video","globalId":"sm9000000000000000004","title":"弾幕を重ねた同期デモ","visibleStatus":"visible"}]}}}"#)
+        return tree_response(q,r#"{"meta":{"status":200},"data":{"parents":{"total":2,"contents":[{"contentKind":"video","globalId":"sm9000000000000000002","title":"映像と音の同期テスト","visibleStatus":"visible"},{"contentKind":"commons","commonsMaterialKind":"audio","globalId":"nc9000000000000000003","title":"合図の効果音","visibleStatus":"visible"}]},"children":{"total":1,"contents":[{"contentKind":"video","globalId":"sm9000000000000000004","title":"弾幕を重ねた同期デモ","visibleStatus":"visible"}]}}}"#)
     }
     let .Some(path)=browse.tree_path(q) else {return tree_failure(.Invalid)}
     let req=HttpsRequest {host:browse.TREE_HOST,path,limit:browse.TREE_LIMIT}

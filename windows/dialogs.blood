@@ -100,10 +100,16 @@ priv fn set_input(mut d:Dialog,text:str,focus:bool) needs {Win} {
     if focus {d.s.focus=EDIT_FIELD}
     d.s.dirty=true
 }
+priv fn dialog_heading(section:DialogSection) -> str {
+    if section is .Overview(.Related) {"動画情報・関連作品"} else {dialog_title(section_kind(section))}
+}
 priv fn change_tab(mut d: Dialog, section: DialogSection, m: Model) needs { Win } {
     if section_kind(d.section) != section_kind(section) { return }
     if section is .Overview(_) {clear_pointer(mut d.s)}
     prepare_tab(mut d,section,m)
+    if section is .Overview(_) {
+        let _=Win.title(d.s.hwnd,wide("${dialog_heading(section)}  ·  $PRODUCT_NAME"))
+    }
     let _=Win.set_focus(d.s.hwnd)
 }
 priv fn prepare_tab(mut d:Dialog,section:DialogSection,m:Model) {
@@ -210,7 +216,7 @@ priv fn present_dialog(mut app: App, request: WindowRequest, activation:Activati
     // Stop the source clock before that work. The regular reconciliation
     // after service_dialogs also releases the pause if creation fails.
     if app.m.config.pause_dialogs && app.dialog_pause==.Idle {sync_dialog_pause(mut app,true)}
-    let title=wide("${dialog_title(kind)}  ·  $PRODUCT_NAME")
+    let title=wide("${dialog_heading(page)}  ·  $PRODUCT_NAME")
     let d=Dialog {section: page, prior_focus:app.s.focus,media:app.m.media.clone()}
     if app.m.full && reading_window(page) {d.visibility=.Temporary}
     let f=if kind == .Login {960.0f32} else if kind == .Comments {774.0f32} else if kind == .VideoId {470.0f32} else {612.0f32}
@@ -321,7 +327,7 @@ priv fn draw_dialog(mut d:Dialog,app:App) -> bool needs {Win,Com,std.Unsafe} {
     let top = if tab_count(kind) > 0 { 94.0f32 } else { 52.0f32 }
     box(d.s.paint,rect(0.0,0.0,w,top),t.bar)
     box(d.s.paint,rect(0.0,top-1.0,w,1.0),t.line)
-    draw_text(mut d.s,rect(21.0,5.0,w-42.0,43.0),dialog_title(kind),18.0,t.text,0,true)
+    draw_text(mut d.s,rect(21.0,5.0,w-42.0,43.0),dialog_heading(d.section),18.0,t.text,0,true)
     if d.section is .Settings(_) {dialog_tabs(mut d.s,["一般","速度","コメント","過去・ログイン"],tab_index(d.section))}
     if d.section is .Overview(_) {dialog_tabs(mut d.s,["概要欄","関連作品"],tab_index(d.section))}
     if d.section is .Saved(_) {dialog_tabs(mut d.s,["登録済み","視聴履歴","履歴の管理"],tab_index(d.section))}

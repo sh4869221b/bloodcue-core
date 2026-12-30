@@ -30,6 +30,7 @@ priv fn related_error(reason:browse.Failure) -> str {
         .Refused => "この一覧へのアクセスが拒否されました"
         .Missing => "コンテンツツリーが見つかりません"
         .Busy => "時間をおいてから再試行してください"
+        .Incomplete => "作品数が変わりました。「更新」で再取得できます"
         _ => browse.problem(reason)
     }
 }

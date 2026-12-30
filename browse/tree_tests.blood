@@ -20,7 +20,7 @@ test "Commons uses the video global ID and a single bounded page without cookies
 
 test "Commons projects only public labels and constructs actions for each kind from globalId" {
     let q=TreeQuery {id:"so12"}
-    let raw=r#"{"meta":{"status":200},"data":{"parents":{"total":3,"contents":[{"id":94,"contentKind":"video","globalId":"sm2","title":"星\nの\u202e森","visibleStatus":"visible","watchURL":"https://example.invalid","description":"private"},{"contentKind":"commons","globalId":"nc53","title":"効果音","visibleStatus":"visible"},{"contentKind":"live","globalId":"lv87","visibleStatus":"visible"}]},"children":{"total":41,"contents":[{"contentKind":"video","globalId":"nm4","visibleStatus":"visible"},{"contentKind":"video","globalId":"ss5","visibleStatus":"visible"},{"contentKind":"illust","globalId":"im37","visibleStatus":"visible"}]}}}"#
+    let raw=r#"{"meta":{"status":200},"data":{"parents":{"total":3,"contents":[{"id":94,"contentKind":"video","globalId":"sm2","title":"星\nの\u202e森","visibleStatus":"visible","watchURL":"https://example.invalid","description":"private"},{"contentKind":"commons","globalId":"nc53","commonsMaterialKind":"audio","title":"効果音","visibleStatus":"visible"},{"contentKind":"live","globalId":"lv87","visibleStatus":"visible"}]},"children":{"total":41,"contents":[{"contentKind":"video","globalId":"nm4","visibleStatus":"visible"},{"contentKind":"video","globalId":"ss5","visibleStatus":"visible"},{"contentKind":"illust","globalId":"im37","visibleStatus":"visible"}]}}}"#
     let tree=decode_tree(q,raw)?
     let p=tree.parents
     let c=tree.children
@@ -28,6 +28,9 @@ test "Commons projects only public labels and constructs actions for each kind f
     assert !tree_more(p) && tree_more(c)
     assert p.items[0].video && p.items[0].title=="星 の森" && work_link(p.items[0])=="https://www.nicovideo.jp/watch/sm2"
     assert !p.items[1].video && work_link(p.items[1])=="https://commons.nicovideo.jp/works/nc53"
+    assert p.items[1].kind=="コモンズ・音声素材"
+    let material=decode_tree(q,raw.replace("audio","video"))?.parents.items[1]
+    assert material.kind=="コモンズ・動画素材" && !material.video
     assert p.items[2].title=="lv87" && p.items[2].kind=="生放送"
     assert c.items[0].video && !c.items[1].video && c.items[1].kind=="ショート" && c.items[2].kind=="イラスト"
     assert !decode_tree(q,raw.replace("video","video "))?.parents.items[0].video
@@ -51,7 +54,7 @@ test "page direction and server offsets survive sparse pages, zero results and i
     assert !tree_more(decode_tree(q,empty.replace("41","40"))?.children)
     assert !tree_more(TreePage {number:PAGE_CAP,total:std.u64.MAX})
     assert (try decode_tree(q,empty.replace("children","parents"))) is .Err(.Invalid)
-    assert (try decode_tree(q,empty.replace("41","20"))) is .Err(.Missing)
+    assert (try decode_tree(q,empty.replace("41","20"))) is .Err(.Incomplete)
     assert (try decode_tree(q,empty.replace("41","21").replace("[]","[1,2]"))) is .Err(.Invalid)
     q.page=0
     assert decode_tree(q,empty.replace("41","0"))?.children.total==0

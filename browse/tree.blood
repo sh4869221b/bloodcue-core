@@ -85,7 +85,16 @@ priv fn public_work(c: std.json.Cursor) -> Work fails {std.json.Bad} {
         "manga" => "マンガ"
         "3d" => "ニコニ立体"
         "live_game" => "ニコ生ゲーム"
-        "commons" => "ニコニ・コモンズ"
+        "commons" => {
+            let material=if c.opt_field("commonsMaterialKind")? is .Some(m) {m.as_str() ?? ""} else {""}
+            match material {
+                "declaration" => "コモンズ・ライセンス"
+                "image" => "コモンズ・画像素材"
+                "audio" => "コモンズ・音声素材"
+                "video" => "コモンズ・動画素材"
+                _ => "ニコニ・コモンズ"
+            }
+        }
         _ => "作品"
     }
     let title=field(c,"title",256)
@@ -96,7 +105,7 @@ priv fn public_work(c: std.json.Cursor) -> Work fails {std.json.Bad} {
 priv fn tree_page(node: std.json.Cursor, number: u64) -> TreePage fails {std.json.Bad, Failure} {
     if !bloodcue.unique_fields(node)? {fail Failure.Invalid}
     let total=node.field("total")?.as_u64()?
-    if number>0 && number*TREE_SIZE>=total {fail Failure.Missing}
+    if number>0 && number*TREE_SIZE>=total {fail Failure.Incomplete}
     let rows=node.field("contents")?
     let page=TreePage {number,total}
     loop {
