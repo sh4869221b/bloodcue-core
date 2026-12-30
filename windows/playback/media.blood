@@ -78,8 +78,9 @@ priv fn open_reader(path:str,manager:u64,stream:MediaStream,compressed:bool) -> 
         if Com.native_type(slot(r,5),r,VIDEO,0,mut p)<0 || p[0]==0 {fail .Format}
         let native=p[0]
         defer {release(native)}
-        if !compressed_h264(native) {
-            log("error=unsupported-native-codec")
+        let codec=compressed_codec(native)
+        if codec!="H264" {
+            log("error=unsupported-native-codec codec=$codec")
             fail .Format
         }
         if failed(Com.set_type(slot(r,7),r,VIDEO,0,native),"MF-compressed-H264") {fail .Format}
@@ -222,7 +223,7 @@ priv fn video_seek(mut v: Video, target: u64) -> bool needs { Win, Com, std.Unsa
     discard_reads(v.queue)
     release(v.pending)
     v.pending = 0
-    if v.path is .Native12 {v.avc.state=AvcState {};v.avc.input_end=false}
+    if v.path is .Native12 {v.avc.state=AvcState {serial:v.avc.completed};v.avc.input_end=false}
     v.waiting = false
     v.eof = false
     v.ready = false

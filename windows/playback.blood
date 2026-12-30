@@ -180,7 +180,8 @@ priv fn prime_seek(mut p: Playback, mut g: Graphics, target: u64) -> bool needs 
         if g.dx12.device!=0 {p.seek_voice_pending=true}
         else if !play_audio(mut p.a,true) {lose_audio(mut p)}
     }
-    if g.dx12.device!=0 && p.stats.trace {p.stats.next_report=0}
+    // Sample the first post-seek Present for all three renderers.
+    if p.stats.trace {p.stats.next_report=0}
     update_title(p)
     report(p,"seek")
     true

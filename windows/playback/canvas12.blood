@@ -1,8 +1,8 @@
 namespace player
 
 // No D3D11 adapter discovery or D2D swap target on this branch. The
-// D3D12 device, its DXGI adapter and swap chain all belong to this HWND.
-priv fn choose_native12(mut g:Graphics,dialog:bool) -> bool needs {Win,Com,std.Unsafe} {
+// player chooses the adapter once, including on multi-GPU systems.
+priv fn choose_native12(mut g:Graphics) -> bool needs {Win,Com,std.Unsafe} {
     if TARGET_ARM64 {return false}
     g.dx12.module=load_direct12()
     if g.dx12.module==0 {return false}
@@ -23,8 +23,8 @@ priv fn choose_native12(mut g:Graphics,dialog:bool) -> bool needs {Win,Com,std.U
             let id:[u64;1]=[0]
             let _=Com.dx_descriptor(slot(device,43),device,mut id)
             let same=desc[37]==id[0]
-            if !dialog {log("candidate=D3D12 ${describe_adapter(adapter)} same_adapter=$same")}
-            if same && (dialog || allow_scene12(device)) {
+            log("candidate=D3D12 ${describe_adapter(adapter)} same_adapter=$same")
+            if same && allow_scene12(device) {
                 g.dx12.device=device
                 g.adapter12=adapter
                 return true
@@ -33,11 +33,27 @@ priv fn choose_native12(mut g:Graphics,dialog:bool) -> bool needs {Win,Com,std.U
         }
         release(adapter)
     }
-    if !dialog {log("error=no-D3D12-H264-adapter")}
+    log("error=no-D3D12-H264-adapter")
     false
 }
+// Give each dialog its own swap chain, list, descriptors, fence and
+// glyph cache. Sharing the device and immutable PSO keeps every window
+// on the decoding GPU without compiling shaders during playback.
+priv fn dialog_canvas12(hwnd:u64,mut g:Graphics,main:Graphics) -> bool needs {Win,Com,std.Unsafe} {
+    g.target=.Dialog
+    g.dx12.module=load_direct12()
+    if g.dx12.module==0 || main.scene==0 {return false}
+    for value in [main.adapter12,main.dx12.device,main.dx12.root,main.dx12.pipeline] {
+        let _=Com.release(slot(value,1),value) // IUnknown::AddRef
+    }
+    g.adapter12=main.adapter12
+    g.dx12.device=main.dx12.device
+    g.dx12.root=main.dx12.root
+    g.dx12.pipeline=main.dx12.pipeline
+    open_canvas12(hwnd,mut g,true)
+}
 priv fn open_canvas12(hwnd:u64,mut g:Graphics,dialog:bool) -> bool needs {Win,Com,std.Unsafe} {
-    if !choose_native12(mut g,dialog) {return false}
+    if !dialog && (!choose_native12(mut g) || !scene_pipeline12(mut g.dx12)) {return false}
     let dev=g.dx12.device
     let p:[u64;1]=[0]
     if failed(Com.dx_create(slot(dev,8),dev,[0,0,0,0],IID_ID3D12CommandQueue,mut p),"D3D12-scene-queue") {return false}
@@ -46,7 +62,7 @@ priv fn open_canvas12(hwnd:u64,mut g:Graphics,dialog:bool) -> bool needs {Win,Co
     if failed(Com.dx_fence(slot(dev,36),dev,0,0,IID_ID3D12Fence,mut p),"D3D12-scene-fence") {return false}
     g.dx12.done=p[0]
     g.dx12.event=Win.create_event(0,0,0,0)
-    if g.dx12.event==0 || !scene_pipeline12(mut g.dx12) {return false}
+    if g.dx12.event==0 {return false}
     if failed(Com.dx_create(slot(dev,14),dev,[0,2,1,0],IID_ID3D12DescriptorHeap,mut p),"D3D12-scene-SRV") {return false}
     g.dx12.srv=p[0]
     if failed(Com.dx_create(slot(dev,14),dev,[2,2,0,0],IID_ID3D12DescriptorHeap,mut p),"D3D12-scene-RTV") {return false}

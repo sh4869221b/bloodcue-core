@@ -45,6 +45,7 @@ priv fn raw_pixels12(g:Graphics,video:Video) -> Vec<u8> needs {Win,Com,FrameRead
     defer {unmap12(resource,0)}
     let width=view.w.to_u64()
     let rows=view.h.to_u64()
+    log("probe=nv12-readback diagnostic=true decoded_cpu_transfer=true bytes=${rows*width*3/2} y_subresource=$index uv_subresource=${index+v.surfaces}")
     let data=Vec.zeroed_u8(rows*width*3/2)
     for y in 0..rows*3/2 {
         let off=if y<rows {(view.y.to_u64()+y)*pitch} else {uv+(view.y.to_u64()/2+y-rows)*pitch}
@@ -87,7 +88,8 @@ priv fn hardware_probe12(mut app:App,q:Launch,origin:u64) -> bool needs {Win,Cal
         return false
     }
     if !check_seek_start(mut app) || !contract_settings_resize(mut app) ||
-        !contract_moving_windows(mut app) || !native_window(app.g) || !probe_pcm_progress(app.p) {
+        !contract_moving_windows(mut app) || !app.p.seek_voice_pending || !advance_test(mut app,220) ||
+        app.p.seek_voice_pending || !native_window(app.g) || !probe_pcm_progress(app.p) {
         log("probe=hardware-playback-failed")
         return false
     }
@@ -97,7 +99,7 @@ priv fn hardware_probe12(mut app:App,q:Launch,origin:u64) -> bool needs {Win,Cal
     // Seek forwards and backwards, including an IDR and P/B pictures.
     for frame in [120u64,373u64,65u64,300u64] {
         let position=(frame*bloodcue.SECOND+30)/60
-        let target=origin+position+if frame==300 {0u64} else {10000u64}
+        let target=origin+position+if frame==300 && origin==0 {0u64} else {10000u64}
         let before=app.p.v.avc.completed
         if !attempt_seek(mut app,target) || !advance_test(mut app,100) || !native_window(app.g) ||
             app.p.v.avc.completed<=before || app.p.v.avc.status!=0 || !app.p.v.ready ||
@@ -112,7 +114,8 @@ priv fn hardware_probe12(mut app:App,q:Launch,origin:u64) -> bool needs {Win,Cal
             return false
         }
     }
-    if !scene_compare12(mut app,(origin+5*bloodcue.SECOND)/10000) || !native_window(app.g) || !no_browser(app) || app.p.a.underruns!=0 {return false}
+    let clock=app.p.t.media/10000
+    if !scene_compare12(mut app,clock) || !native_window(app.g) || !no_browser(app) || app.p.a.underruns!=0 {return false}
     log("contract=renderer-hardware-pixels")
     true
 }

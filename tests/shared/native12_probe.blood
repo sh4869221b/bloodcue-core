@@ -10,6 +10,8 @@ priv fn check_avc_file(path:str,width:u64,hls:bool) -> bool needs {Win,Com,std.U
     if Com.out_index(slot(r,6),r,VIDEO,mut p)<0 || p[0]==0 {return false}
     let t=p[0]
     defer {release(t)}
+    let rate=compressed_rate12(t)
+    log("probe=compressed-rate width=$width hls=$hls frame_num=${rate[0]} frame_den=${rate[1]} bitrate=${rate[2]}")
     let config=avc_type(t) ?? {log("probe=avc-type");return false}
     let state=AvcState {}
     let origin=0u64
@@ -313,7 +315,9 @@ priv fn scene_compare12(mut app:App,clock:u64) -> bool needs {Win,Com,FrameRead,
 priv fn scene_window12(mut app:App,key:u64,kind:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     if !child_shortcut(mut app,key,kind) {return false}
     let i=child_index(app,kind)
-    if i>=app.windows.len() || !native_window(app.windows[i].g) {return false}
+    if i>=app.windows.len() || !native_window(app.windows[i].g) || app.windows[i].g.dx12.device!=app.g.dx12.device ||
+        app.windows[i].g.dx12.pipeline!=app.g.dx12.pipeline || app.windows[i].g.swap==app.g.swap ||
+        app.windows[i].g.dx12.queue==app.g.dx12.queue {return false}
     let before=scene_read(app.windows[i].g.scene).draws
     let hwnd=app.windows[i].s.hwnd
     if Win.place(hwnd,0,34,48,810,704,0x04)==0 || !advance_test(mut app,220) ||

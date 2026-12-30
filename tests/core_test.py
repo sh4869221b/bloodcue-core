@@ -246,11 +246,11 @@ class Renderer(unittest.TestCase):
                         f" native_draws={completed} glyph_runs={completed * 4} underruns=0")
             if native:
                 rows[i] += (f" output_id=55 same_output=true decode_slot=3 shown_serial={completed-2}"
-                            " display_y_subresource=1 display_uv_subresource=9")
+                            " shown_type=B display_y_subresource=1 display_uv_subresource=9")
         if native:
             stream = "tier=2 support_flags=1 configuration_flags=5 coded_w=1920 coded_h=1088"
             rows.extend(["candidate=D3D12 adapter=hardware vendor_id=32902 device_id=123 same_adapter=true",
-                         f"support=VIDEO_DECODE_SUPPORT stage=stream codec=H264 format=NV12 hr=0 {stream}",
+                         f"support=VIDEO_DECODE_SUPPORT stage=stream codec=H264 format=NV12 hr=0 frame_num=60 frame_den=1 bitrate=3000000 {stream}",
                          "texture=NV12 same_device=true width=1920 height=1088 array_size=8 mips=1 format=103 flags=0",
                          "texture=NV12 same_device=true width=1920 height=1088 array_size=8 mips=1 format=103 flags=72",
                          f"h264=accepted profile=100 {stream} align32=true reference_only=true same_device=true "
@@ -265,17 +265,22 @@ class Renderer(unittest.TestCase):
         data = self.playback(renderer.NATIVE)
         result = renderer.inspect_trace(data, renderer.NATIVE, require_audio=True, require_hardware=True)
         self.assertEqual(result["decode_completed"], 150)
+        self.assertEqual(result["pre_seek"]["decode_completed"], 90)
+        self.assertEqual(result["pre_seek"]["uploaded"], 84)
         self.assertEqual(result["actual"], renderer.NATIVE)
         self.assertFalse(result["fallback"])
-        for old, new in (("video=GPU", "video=CPU"), ("tier=2", "tier=0"), ("profile=100", "profile=110"),
+        for old, new in (("video=GPU", "video=CPU"), ("tier=2", "tier=0"), ("tier=2", "tier=3"),
+                         ("profile=100", "profile=110"),
                          ("vendor_id=32902", "vendor_id=5140"), ("decode=D3D12Video", "decode=MF-D3D11"),
                          ("convert=D3D12", "convert=D3D11VP"), ("compose=D3D12", "compose=D2D"),
                          ("d2d_target=false", "d2d_target=true"), ("d3d11_device=false", "d3d11_device=true"),
                          ("decode_status=0", "decode_status=1"), ("decode_completed=60", "decode_completed=30"),
+                         ("frame_num=60", "frame_num=30"), ("frame_den=1", "frame_den=0"),
                          ("support_flags=1", "support_flags=0"), ("configuration_flags=5", "configuration_flags=1"),
                          ("gpu_copy=false", "gpu_copy=true"), ("decoded_cpu_transfer=false", "decoded_cpu_transfer=true"),
                          ("same_adapter=true", "same_adapter=false"), ("same_device=true", "same_device=false"),
                          ("display_uv_subresource=9", "display_uv_subresource=12"), ("decode_slot=3", "decode_slot=8"),
+                         ("shown_type=B", "shown_type=?"), ("shown_serial=98 ", "shown_serial=90 "),
                          ("same_output=true", "same_output=false"), ("visible_h=1080", "visible_h=1088"),
                          ("format=103 flags=72", "format=103 flags=0"), ("bitstream=cpu-upload", "bitstream=other"),
                          ("native_draws=90", "native_draws=89"), ("glyph_runs=240", "glyph_runs=120"),

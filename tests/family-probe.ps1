@@ -94,7 +94,7 @@ function Invoke-ContractTrial {
             }
             if ($Step -eq 'nonflat') {
                 $linesAll = @($trace -split '\r?\n')
-                if (-not ($linesAll -cmatch '^error=H264-(sequence-header|parameters)$') -or
+                if (-not ($linesAll -cmatch '^error=H264-(sequence-header|parameters) issue=unsupported$') -or
                     -not ($linesAll -cmatch '^renderer=D3D11 requested=D3D12Native fallback=true reason=format ') -or
                     ($linesAll -cmatch '^h264=accepted')) { throw 'Invalid fallback for non-flat H.264 PPS' }
             }

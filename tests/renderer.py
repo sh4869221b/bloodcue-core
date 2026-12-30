@@ -45,9 +45,13 @@ def native_surfaces(rows, device):
             or int(a["tier"]) not in (1, 2, 3) or not int(a["support_flags"]) & 1
             or int(a["profile"]) not in (66, 77, 100) or int(a["color_space"]) not in (6, 7, 8, 9)):
         raise ValueError("H.264/NV12 stream was not supported")
+    num, den, bitrate = (int(f[k]) for k in ("frame_num", "frame_den", "bitrate"))
+    if (den <= 0 or num < 0 or bitrate < 0 or (not num and den != 1)
+            or (num and not 59.9 <= num / den <= 60.1)):
+        raise ValueError("Unexpected 1080p60 decode support query")
     config = int(a["configuration_flags"])
     count = int(a["array_size"])
-    if (config & ~15 or str(bool(config & 1)).lower() != a["align32"]
+    if (config & ~15 or (int(a["tier"]) == 3 and config & 4) or str(bool(config & 1)).lower() != a["align32"]
             or str(bool(config & 4)).lower() != a["reference_only"] or not 2 <= count <= 16
             or a["same_device"] != "true" or a["same_adapter"] != "true" or int(a["output_id"]) <= 0
             or a["output_format"] != "NV12" or a["bitstream"] != "cpu-upload" or a["statistics"] != "readback"
@@ -62,17 +66,24 @@ def native_surfaces(rows, device):
             (r["same_device"], int(r["width"]), int(r["height"]), int(r["array_size"]),
              int(r["format"]), int(r["mips"])) != ("true", 1920, 1088, count, 103, 1) for r in textures):
         raise ValueError("Missing NV12 texture or reference-only allocation")
+    last_completed, after_seek = 0, False
     for row in rows:
+        if row.get("event") == "seek":
+            after_seek = True
         if "display" not in row:
             continue
         y = int(row["display_y_subresource"])
         if (row["same_output"] != "true" or row["output_id"] != a["output_id"]
                 or not 0 <= int(row["decode_slot"]) < count or not 0 <= y < count
                 or int(row["display_uv_subresource"]) != y + count
-                or not 0 < int(row["shown_serial"]) <= int(row["decode_completed"])):
+                or row.get("shown_type") not in ("IDR", "I", "P", "B")
+                or not 0 < int(row["shown_serial"]) <= int(row["decode_completed"])
+                or (after_seek and int(row["shown_serial"]) <= last_completed)):
             raise ValueError("Decoded array or displayed subresource mismatch")
-    return {k: a[k] for k in ("profile", "tier", "support_flags", "configuration_flags", "array_size",
+        last_completed, after_seek = int(row["decode_completed"]), False
+    data = {k: a[k] for k in ("profile", "tier", "support_flags", "configuration_flags", "array_size",
                               "reference_only", "align32", "output_id", "decoded_cpu_transfer", "gpu_copy")}
+    return dict(data, frame_num=num, frame_den=den, bitrate=bitrate)
 
 
 def pipeline_details(rows, requested, check_native=False, require_hardware=False):
@@ -142,6 +153,7 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
     surfaces = native_surfaces(rows, device) if renderer == NATIVE else {}
     timings = {}
     frames, steady, resumed = [], [], []
+    before_seek = {}
     audio_deltas = []
     target = None
     landed = []
@@ -175,8 +187,8 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
                 or (renderer != "D3D11" and (not 0 < fence < 2**64-1 or (frames and fence <= frames[-1][1])))):
             raise ValueError(f"Invalid presentation {row}")
         if target is not None:
-            # Normally up to 500 ms between samples (1 s of content at
-            # 2x). A D3D12 seek additionally traces the very first image.
+            # Each mode traces the first post-seek image. D3D12 also
+            # defers the primed voice until after its first Present.
             if not target - 150 <= pts <= target + 1500:
                 raise ValueError("Seeked video did not reach the requested position")
             if renderer != "D3D11" and row["voice"] == "true":
@@ -189,6 +201,7 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
         frames.append(frame)
         if jumps == 0:
             steady.append(frame)
+            before_seek = dict(**timings, dxgi_presents=present, uploaded=uploaded, media_ms=media)
         if jumps == 2:
             resumed.append(frame)
         if media >= 300:
@@ -210,7 +223,7 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
         raise ValueError(f"Sampled audio/video difference exceeded 150 media ms: {audio_deltas}")
     return dict(requested=device["requested"], actual=renderer, fallback=device["fallback"] == "true",
                 decode=pipeline["decode"], convert=pipeline["convert"], compose=pipeline["compose"],
-                present=pipeline["present"], **timings, **surfaces,
+                present=pipeline["present"], pre_seek=before_seek, **timings, **surfaces,
                 adapter=device["adapter"], warp=device["warp"], vendor_id=int(device.get("vendor_id", 0)),
                 device_id=int(device.get("device_id", 0)), dxgi_presents=frames[-1][0],
                 dx12_completed=frames[-1][1], display_samples=len(frames),
@@ -259,7 +272,8 @@ def run(args):
                                 print(label, line, flush=True)
                     summary = {k: row[k] for k in ("video", "audio", "elapsed_ms", "media_ms", "uploaded",
                                "comment_frames", "cues", "visible_max", "p95_ms", "peak_lag_ms", "underruns",
-                               "forward_ms", "back_ms", "decoded", "skipped", "presents", "presents_s",
+                               "forward_ms", "back_ms", "forward_present_ms", "back_present_ms",
+                               "decoded", "skipped", "presents", "presents_s",
                                "steady_cpu_one_core_pct", "start_ms", "over25ms")}
                     summary["uploaded_fps"] = 1000 * row["uploaded"] / row["elapsed_ms"]
                     result = dict(trial=repeat + 1, speed=speed, **summary, **observed)
@@ -274,7 +288,7 @@ def run(args):
                 if group:
                     values = {k: round(median(t[k] for t in group), 3) for k in (
                         "uploaded_fps", "presents_s", "p95_ms", "peak_lag_ms", "forward_ms", "back_ms",
-                        "steady_cpu_one_core_pct", "underruns")}
+                        "forward_present_ms", "back_present_ms", "steady_cpu_one_core_pct", "underruns")}
                     print("median", speed, mode, len(group), json.dumps(values), flush=True)
         if args.logs:
             report = dict(product=args.product, archive_sha256=args.sha256.lower(), video_sha256=digest.lower(),

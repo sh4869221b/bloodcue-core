@@ -335,11 +335,9 @@ priv fn resize_graphics(mut g: Graphics, width: u32, height: u32) -> bool needs 
     create_target(mut g)
 }
 
-/// Secondary windows own a D2D HWND target or an independent native
-/// swap chain. Neither path creates a player, decoder or audio voice.
-priv fn dialog_graphics(hwnd:u64,mut g:Graphics,native:bool) -> bool needs {Win,Com,std.Unsafe} {
+/// D3D11 and mixed-mode secondary windows use a D2D HWND target.
+priv fn dialog_graphics(hwnd:u64,mut g:Graphics) -> bool needs {Win,Com,std.Unsafe} {
     g.target=.Dialog
-    if native {return open_canvas12(hwnd,mut g,true)}
     let p: [u64;1]=[0]
     if Win.d2d(0,IID_ID2D1Factory,0,mut p)<0 { return false }
     g.d2d=p[0]

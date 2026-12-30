@@ -8,7 +8,7 @@ priv fn fallback_dialog12(mut d:Dialog) -> bool needs {Win,Com,std.Unsafe} {
     d.s.paint=Paint {}
     release_graphics(mut d.g)
     d.s.dirty=true
-    dialog_graphics(d.s.hwnd,mut d.g,false) && refresh_size(mut d.s,mut d.g)
+    dialog_graphics(d.s.hwnd,mut d.g) && refresh_size(mut d.s,mut d.g)
 }
 
 priv fn recover_native12(mut app:App,reason:str) -> bool needs {Win,Com,std.Unsafe} {

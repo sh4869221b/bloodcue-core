@@ -47,7 +47,7 @@ Core の `workspace.blood` は `bloodcue` と `browse` を列挙します。Loca
 
 ### ネイティブのデコードと描画
 
-1. `canvas12.blood` は DXGI から候補を列挙し、ソフトウェアアダプターを除外します。ID3D12Device5、ID3D12VideoDevice、H.264 のデコードプロファイルと NV12 出力、DirectWrite ファクトリー、シェーダー、ウィンドウ別のスワップチェーンを初期化します。起動時の能力検出に加え、動画を開くたびに実際の符号化サイズを検査します。
+1. `canvas12.blood` は DXGI から候補を列挙し、ソフトウェアアダプターを除外します。ID3D12Device5、ID3D12VideoDevice、H.264 のデコードプロファイルと NV12 出力、DirectWrite ファクトリー、シェーダー、ウィンドウ別のスワップチェーンを初期化します。起動時の能力検出に加え、動画を開くたびに実際の符号化サイズと、取得できたフレームレート・ビットレートを照会条件に使います。補助窓は本体と同じデバイスと描画用パイプラインを共有し、キュー、スワップチェーン、文字キャッシュは窓ごとに持ちます。
 2. `media.blood` の映像リーダーは MF の自動変換を無効にし、H.264 の圧縮サンプルを取得します。`h264_headers.blood` と `h264_slices.blood` が SPS、PPS、スライスを検査します。入力には avcC と Annex B を扱い、短い DXVA スライス制御データと開始コード付きの連続したビットストリームを作ります。末尾だけを 128 バイト境界にそろえます。
 3. `h264_dpb.blood` はデコード順で短期参照を管理します。表示中、表示待ち、参照中の各要件を区別し、参照不要かつ表示にも不要なスロットだけを再利用します。B フレームをタイムスタンプ順に表示し、追い付き時も圧縮パケットを間引きません。
 4. `video12.blood` はドライバーの[デコード階層](https://learn.microsoft.com/en-us/windows/win32/api/d3d12video/ne-d3d12video-d3d12_video_decode_tier)と[構成フラグ](https://learn.microsoft.com/en-us/windows/win32/api/d3d12video/ne-d3d12video-d3d12_video_decode_configuration_flags)に応じて NV12 配列、必要に応じて参照専用の配列も作ります。両面の状態を遷移し、VIDEO_DECODE キューの `DecodeFrame`、完了フェンス、[デコード統計](https://learn.microsoft.com/en-us/windows/win32/api/d3d12video/ns-d3d12video-d3d12_query_data_video_decode_statistics)の Status 0 を確認してから画像を参照可能にします。通常再生で CPU に戻すのは統計値です。

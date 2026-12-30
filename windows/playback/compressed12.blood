@@ -1,9 +1,43 @@
 namespace player
 
-priv fn compressed_h264(t:u64) -> bool needs {Com,std.Unsafe} {
+priv const MF_MT_FRAME_RATE:Guid=Guid {a:0x4e443d2cc459a2e8,b:0xb07b6c15e5fe32b1}
+priv const MF_MT_AVG_BITRATE:Guid=Guid {a:0x4d9efb0d20332624,b:0x2e106c78f6cb0dbd}
+
+priv fn compressed_rate12(t:u64) -> [u32;3] needs {Com,std.Unsafe} {
+    let frame:[u64;1]=[0]
+    let bitrate:[u32;1]=[0]
+    if Com.get_num(slot(t,8),t,MF_MT_FRAME_RATE,mut frame)<0 || (frame[0]>>32)==0 || (frame[0]&0xffffffff)==0 {
+        frame[0]=1
+    }
+    if Com.get_u32(slot(t,7),t,MF_MT_AVG_BITRATE,mut bitrate)<0 {bitrate[0]=0}
+    [(frame[0]>>32).to_u32(),(frame[0]&0xffffffff).to_u32(),bitrate[0]]
+}
+
+priv fn codec12(sub:[u32;4]) -> str {
+    if pair(sub[0],sub[1])==0x4ff856223f40f4f0 && pair(sub[2],sub[3])==0x5eee4b587aa1d8b6 {return "H264-ES"}
+    if sub[1]!=0x00100000 || pair(sub[2],sub[3])!=MF_H264.b {return "other"}
+    match sub[0] {
+        0x34363248=>"H264"
+        0x43564548|0x53564548=>"HEVC"
+        0x31305641=>"AV1"
+        0x30395056=>"VP9"
+        _=>"other"
+    }
+}
+priv fn compressed_codec(t:u64) -> str needs {Com,std.Unsafe} {
     let sub:[u32;4]=[0;4]
-    Com.get_guid(slot(t,10),t,MF_MT_SUBTYPE,mut sub)>=0 &&
-        pair(sub[0],sub[1])==MF_H264.a && pair(sub[2],sub[3])==MF_H264.b
+    if Com.get_guid(slot(t,10),t,MF_MT_SUBTYPE,mut sub)<0 {return "unknown"}
+    codec12(sub)
+}
+priv fn report_avc_error(stage:str,reason:SpsIssue) needs {Win} {
+    let issue=match reason {
+        .InvalidNal=>"invalid"
+        .Truncated=>"truncated"
+        .OutOfRange=>"range"
+        .UnsupportedProfile=>"unsupported"
+        .MissingSignal=>"missing"
+    }
+    log("error=H264-$stage issue=$issue")
 }
 priv fn sample_bytes12(sample:u64) -> Vec<u8> needs {Win,Com,std.Unsafe} {
     let p:[u64;1]=[0]
@@ -20,7 +54,7 @@ priv fn sample_bytes12(sample:u64) -> Vec<u8> needs {Win,Com,std.Unsafe} {
     move data
 }
 priv fn avc_type(t:u64) -> AvcConfig needs {Com,std.Unsafe} fails {SpsIssue} {
-    if !compressed_h264(t) {fail .UnsupportedProfile}
+    if compressed_codec(t)!="H264" {fail .UnsupportedProfile}
     let extra=Vec.zeroed_u8(65536)
     let n:[u32;1]=[0]
     // Some segmented inputs instead deliver both parameter sets with
@@ -49,8 +83,10 @@ priv fn stage_native12(dev:u64,mut dest:Graphics,mut v:Video,sample:u64,pts:u64)
     if dev==0 || Com.out_index(slot(v.reader,6),v.reader,VIDEO,mut p)<0 || p[0]==0 {return false}
     let t=p[0]
     defer {release(t)}
-    v.avc.config=avc_type(t) ?? {log("error=H264-sequence-header");return false}
-    let unit=avc_access_unit(mut v.avc.config,sample_bytes12(sample)) ?? {log("error=H264-parameters");return false}
+    v.avc.config=try {avc_type(t)?} catch {e=>{report_avc_error("sequence-header",e);return false}}
+    let unit=try {avc_access_unit(mut v.avc.config,sample_bytes12(sample))?} catch {
+        e=>{report_avc_error("parameters",e);return false}
+    }
     if !unit.header.idr {log("error=H264-missing-IDR");return false}
     let seq=v.avc.config.sequence
     let size:[u64;1]=[0]
@@ -72,7 +108,7 @@ priv fn stage_native12(dev:u64,mut dest:Graphics,mut v:Video,sample:u64,pts:u64)
     v.path=.Native12
     v.avc.first_pts=pts
     v.avc.color_space=match conversion(v.color) {.Limited601=>6u32,.Full601=>7u32,.Limited709=>8u32,.Full709=>9u32}
-    if !init_video12(mut v.avc,dev) || !decode_unit12(mut v.avc,unit,pts) {return false}
+    if !init_video12(mut v.avc,dev,compressed_rate12(t)) || !decode_unit12(mut v.avc,unit,pts) {return false}
     display_avc(mut v.avc.state,oldest_avc(v.avc.state))
     dest.surface.raster=Raster {w:v.view.w,h:v.view.h}
     let a=v.avc
@@ -96,7 +132,9 @@ priv fn consume_avc12(mut v:Video,packet:DecodedPacket) -> bool needs {Win,Com,s
     v.avc.input_end=packet.info.end
     if packet.ptr==0 {return true}
     let t=std.perf.now_ns()
-    let unit=avc_access_unit(mut v.avc.config,sample_bytes12(packet.ptr)) ?? {log("error=H264-slice");return false}
+    let unit=try {avc_access_unit(mut v.avc.config,sample_bytes12(packet.ptr))?} catch {
+        e=>{report_avc_error("slice",e);return false}
+    }
     let parsed=std.perf.now_ns()
     if !decode_unit12(mut v.avc,unit,packet.info.pts) {return false}
     v.reads.process=std.num.max(v.reads.process,parsed-t)
@@ -137,4 +175,12 @@ priv fn frame12(mut v:Video,time:u64) -> bool needs {Win,Com,std.Unsafe} {
     if selected {v.uploaded+=1}
     v.eof=v.avc.input_end && v.avc.state.waiting==0
     v.ready || !v.eof
+}
+
+test "native media types distinguish H264 access units from elementary streams and other codecs" {
+    assert codec12([0x34363248,0x00100000,0xaa000080,0x719b3800])=="H264"
+    assert codec12([0x34363248,0x00100000,0xaa000080,0])=="other"
+    assert codec12([0x3f40f4f0,0x4ff85622,0x7aa1d8b6,0x5eee4b58])=="H264-ES"
+    assert codec12([0x43564548,0x00100000,0xaa000080,0x719b3800])=="HEVC"
+    assert codec12([0x31305641,0x00100000,0xaa000080,0x719b3800])=="AV1"
 }

@@ -92,25 +92,26 @@ priv fn unmap12(resource:u64,written:u64) needs {Com,std.Unsafe} {
     Com.unmap12(slot(resource,9),resource,0,[0,written])
 }
 
-// D3D12_FEATURE_DATA_VIDEO_DECODE_SUPPORT. Zero rates let the driver
-// choose worst-case decoder heap sizing. Do not rely on a codec GUID
-// alone: check the actual coded dimensions, format, tier and flags.
-priv fn video_support12(video:u64,w:u32,h:u32,stage:str) -> [u32;16] needs {Win,Com,std.Unsafe} {
+// D3D12_FEATURE_DATA_VIDEO_DECODE_SUPPORT. Supply the compressed MF
+// type's frame rate and bit rate to the support query and decoder heap.
+// The initial adapter probe has no media type yet (0/1 fps, 0 bps).
+priv fn video_support12(video:u64,w:u32,h:u32,stage:str,rate:[u32;3]) -> [u32;16] needs {Win,Com,std.Unsafe} {
     let features:[u32;16]=[0,0x1b81be68,0x11d3a0c7,0xc00084b9,0xc5732e4f,0,0,
-        w,h,VIDEO_NV12,0,1,0,0,0,0]
+        w,h,VIDEO_NV12,rate[0],rate[1],rate[2],0,0,0]
     let hr=Com.video_check(slot(video,3),video,0,mut features,64)
     if hr<0 {features[13]=0}
-    log("support=VIDEO_DECODE_SUPPORT stage=$stage codec=H264 format=NV12 coded_w=$w coded_h=$h hr=$hr support_flags=${features[13]} configuration_flags=${features[14]} tier=${features[15]}")
+    log("support=VIDEO_DECODE_SUPPORT stage=$stage codec=H264 format=NV12 coded_w=$w coded_h=$h frame_num=${rate[0]} frame_den=${rate[1]} bitrate=${rate[2]} hr=$hr support_flags=${features[13]} configuration_flags=${features[14]} tier=${features[15]}")
     features
 }
 priv fn supported12(f:[u32;16]) -> bool {
-    (f[13]&1)!=0 && f[15]>=1 && f[15]<=3 && f[14]&0xfffffff0==0
+    (f[13]&1)!=0 && f[15]>=1 && f[15]<=3 && f[14]&0xfffffff0==0 &&
+        (f[15]!=3 || (f[14]&4)==0)
 }
 priv fn native_avc12(dev:u64) -> bool needs {Win,Com,std.Unsafe} {
     let video=query(dev,IID_ID3D12VideoDevice)
     if video==0 {log("support=VIDEO_DECODE_SUPPORT stage=adapter video_device=false");return false}
     defer {release(video)}
-    supported12(video_support12(video,1920,1088,"adapter")) || supported12(video_support12(video,480,272,"adapter"))
+    supported12(video_support12(video,1920,1088,"adapter",[0,1,0])) || supported12(video_support12(video,480,272,"adapter",[0,1,0]))
 }
 priv fn nv12_array12(dev:u64,w:u32,h:u32,n:u64,flags:u64) -> u64 needs {Win,Com,std.Unsafe} {
     if w==0 || h==0 || w>2048 || h>1152 || n==0 || n>AVC_SLOTS {return 0}
@@ -133,7 +134,10 @@ priv fn nv12_array12(dev:u64,w:u32,h:u32,n:u64,flags:u64) -> u64 needs {Win,Com,
     p[0]
 }
 
-priv fn init_video12(mut v:Video12,dev:u64) -> bool needs {Win,Com,std.Unsafe} {
+priv fn decode_height12(coded:u32,flags:u32) -> u32 {
+    if (flags&1)!=0 {(coded+31)/32*32} else {coded}
+}
+priv fn init_video12(mut v:Video12,dev:u64,rate:[u32;3]) -> bool needs {Win,Com,std.Unsafe} {
     let seq=v.config.sequence
     let video=query(dev,IID_ID3D12VideoDevice)
     if video==0 {return false}
@@ -142,12 +146,12 @@ priv fn init_video12(mut v:Video12,dev:u64) -> bool needs {Win,Com,std.Unsafe} {
     v.surfaces=avc_surface_count(seq)
     v.w=(seq.mb_w*16).to_u32()
     v.h=(seq.mb_h*16).to_u32()
-    let f=video_support12(video,v.w,v.h,"stream")
+    let f=video_support12(video,v.w,v.h,"stream",rate)
     if !supported12(f) {log("error=H264-D3D12-support");return false}
     v.support=f[13]
     v.tier=f[15]
     v.flags=f[14]
-    if (v.flags&1)!=0 {v.h=(v.h+31)/32*32}
+    v.h=decode_height12(v.h,v.flags)
     let p:[u64;1]=[0]
     if failed(Com.dx_create(slot(video,4),video,f[0..7],IID_ID3D12VideoDecoder,mut p),"D3D12-decoder") {return false}
     v.decoder=p[0]
@@ -231,8 +235,21 @@ priv fn bitstream12(v:Video12,unit:AvcUnit) -> [u64;29] {
     input[28]=v.heap
     input
 }
+priv fn decode_destination12(v:Video12,index:u64) -> [u64;6] {
+    let output:[u64;6]=[v.output,index,0,0,0,0]
+    if v.reference!=0 {
+        output[2]=1
+        output[3]=v.reference
+        // Same size, NV12 format and DXGI color space on both
+        // surfaces. No range or matrix conversion in the decode pass.
+        output[4]=pair(index.to_u32(),v.color_space)
+        output[5]=v.color_space.to_u64()
+    }
+    output
+}
 priv fn submit_decode12(mut v:Video12,plan:AvcPlan,unit:AvcUnit) -> bool needs {Win,Com,std.Unsafe} {
-    if plan.slot>=v.surfaces || plan.pp.len()!=1040 || unit.controls.len()>1280 ||
+    if plan.slot>=v.surfaces || plan.pp.len()!=1040 || unit.slices==0 || unit.slices>AVC_SLICES ||
+       unit.controls.len()!=10*unit.slices ||
        unit.payload.len()==0 || unit.payload.len()>VIDEO_BITSTREAM || unit.payload.len()%128!=0 {return false}
     let ptr=mapped12(v.bitstream,0)
     if ptr==0 {return false}
@@ -241,15 +258,7 @@ priv fn submit_decode12(mut v:Video12,plan:AvcPlan,unit:AvcUnit) -> bool needs {
     Win.copy_in(v.raw,plan.pp,1040)
     Win.copy_in(v.raw+1264,unit.controls,unit.controls.len())
     let arguments=bitstream12(v,unit)
-    let output:[u64;6]=[v.output,plan.slot,0,0,0,0]
-    if v.reference!=0 {
-        output[2]=1
-        output[3]=v.reference
-        // Same size, NV12 format and DXGI color space on both
-        // surfaces. No range or matrix conversion in the decode pass.
-        output[4]=pair(plan.slot.to_u32(),v.color_space)
-        output[5]=v.color_space.to_u64()
-    }
+    let output=decode_destination12(v,plan.slot)
     let list=v.list
     if failed(Com.unlock(slot(v.allocator,8),v.allocator),"D3D12-reset-video-allocator") ||
        failed(Com.video_reset(slot(list,10),list,v.allocator),"D3D12-reset-video-list") {return false}
@@ -290,9 +299,31 @@ test "video decode support requires the actual format flag and tier" {
     f[13]=1
     f[14]=5
     assert supported12(f)
+    f[15]=3
+    assert !supported12(f)
+    f[14]=1
+    assert supported12(f)
     f[15]=0
     assert !supported12(f)
     f[15]=1
     f[14]=32
     assert !supported12(f)
+}
+
+test "D3D12 compressed input and reference only output match the Windows x64 ABI" {
+    let v=Video12 {raw:4096,output:81,bitstream:55,surfaces:8,heap:73,color_space:9}
+    let unit=AvcUnit {slices:2,payload:Vec.zeroed_u8(256),controls:Vec.zeroed_u8(20)}
+    let input=bitstream12(v,unit)
+    assert input[0]==3 && input[1]==(1040u64<<32) && input[2]==4096
+    assert input[3]==((224u64<<32)|1) && input[4]==5136
+    assert input[5]==((20u64<<32)|2) && input[6]==5360
+    assert input[21]==8 && input[22]==6656 && input[23]==6784 && input[24]==0
+    assert input[25]==55 && input[26]==0 && input[27]==256 && input[28]==73
+    let normal=decode_destination12(v,3)
+    assert normal[0]==81 && normal[1]==3 && normal[2]==0 && normal[3]==0
+    v.reference=82
+    let separate=decode_destination12(v,3)
+    assert separate[0]==81 && separate[1]==3 && separate[2]==1 && separate[3]==82
+    assert separate[4]==((9u64<<32)|3) && separate[5]==9
+    assert decode_height12(720,0)==720 && decode_height12(720,5)==736 && decode_height12(1088,1)==1088
 }

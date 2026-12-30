@@ -12,6 +12,8 @@ priv struct AvcSlot {
     serial:u64=0
     pending:bool=false
     reference:bool=false
+    kind:u64=0
+    idr:bool=false
 }
 priv struct AvcState {
     slots:[AvcSlot;16]=[AvcSlot {};16]
@@ -72,7 +74,9 @@ priv fn avc_short_refs(state:AvcState,s:AvcSequence,h:AvcSlice,mut plan:AvcPlan)
             if oldest==AVC_SLOTS || item.serial<state.slots[oldest].serial {oldest=i}
         } else if !item.pending && i!=state.shown && plan.slot==AVC_SLOTS {plan.slot=i}
     }
-    if plan.slot>=limit || (!h.idr && state.serial==0) || (h.kind!=2 && n==0) {fail .InvalidNal}
+    // A seek preserves the feedback counter but discards all references.
+    // Require an independent IDR to start each new decode sequence.
+    if plan.slot>=limit || (n==0 && (!h.idr || h.kind!=2 || !h.reference)) {fail .InvalidNal}
     if !h.reference || h.idr {return}
     if !h.adaptive {
         if n==s.refs && oldest<limit {plan.remove=avc_mask(oldest)}
@@ -175,7 +179,7 @@ priv fn commit_avc(mut state:AvcState,plan:AvcPlan,h:AvcSlice,pts:u64) {
         state.frame=h.frame
     }
     state.slots[plan.slot]=AvcSlot {frame:h.frame,top:plan.top,bottom:plan.bottom,pts,
-        serial:state.serial,reference:h.reference,pending:true}
+        serial:state.serial,reference:h.reference,pending:true,kind:h.kind,idr:h.idr}
     state.waiting+=1
 }
 priv fn oldest_avc(state:AvcState) -> u64 {
@@ -198,10 +202,14 @@ test "H264 short references wrap and a B picture is displayed before its future 
     let unit=AvcUnit {slices:1,header:AvcSlice {reference:true,idr:true,kind:2}}
     let idr=plan_avc(state,c,unit)?
     assert idr.pp.len()==1040 && idr.pp[0]==119 && idr.pp[2]==67 && idr.pp[172]==253 && idr.pp[16]==255
+    let seek=AvcState {serial:200}
+    let first=plan_avc(seek,c,unit)?
+    assert first.pp[12]==201 && first.pp[16]==255
     commit_avc(mut state,idr,unit.header,0)
     display_avc(mut state,0)
     unit.header=AvcSlice {reference:true,frame:1,lsb:6}
     unit.intra=false
+    assert (try plan_avc(seek,c,unit)) is .Err(.InvalidNal)
     let future=plan_avc(state,c,unit)?
     assert future.pp[16]==0 && future.pp[208]==3 && future.top==6
     commit_avc(mut state,future,unit.header,300)
