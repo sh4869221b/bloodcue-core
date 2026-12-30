@@ -13,6 +13,7 @@ sys.path.insert(0, str(CORE / 'tools'))
 from package import check_documents, FILES
 import pin
 import daily
+import renderer
 import portable
 
 
@@ -174,6 +175,65 @@ class DailyPlayback(unittest.TestCase):
             daily.parse(lines, "Local", 1)
         with self.assertRaises(ValueError):
             daily.parse(lines[:-1], "Local", 2)
+
+
+class Renderer(unittest.TestCase):
+    def test_explicit_preferences_are_separate_from_legacy_settings(self):
+        import json
+        with tempfile.TemporaryDirectory() as temp:
+            for product, folder in (("Stream", "BloodCueStream"), ("Local", "NiconeonBlood")):
+                for mode in (None, "D3D11", "D3D12"):
+                    root = Path(temp) / str(mode)
+                    daily.profile(root, product, renderer=mode, audible=mode is not None)
+                    state = root / folder
+                    config = json.loads((state / "settings.json").read_bytes())
+                    self.assertNotIn("renderer", config)
+                    self.assertEqual(config["muted"], mode is None)
+                    self.assertTrue(config["offline"])
+                    if mode:
+                        self.assertEqual(json.loads((state / "renderer.json").read_bytes()),
+                                         dict(version=1, renderer=mode))
+                        self.assertEqual(config["volume"], 10)
+                    else:
+                        self.assertFalse((state / "renderer.json").exists())
+
+    def playback(self, mode="D3D12"):
+        rows = [f"renderer={mode} requested={mode} fallback=false reason=startup warp=false adapter=hardware"]
+        for i in range(1, 6):
+            if i == 4:
+                rows += ["event=seek", "event=seek"]
+            fence = 30*i if mode == "D3D12" else 0
+            rows.append(f"display={mode} dxgi_ok=true dxgi_presents={30*i} dx12_completed={fence} "
+                        f"uploaded={28*i} video_ms={500*i-10} media_ms={500*i} "
+                        f"voice=true audio_after_ms={500*i+10} comment_ms={500*i}")
+        return rows
+
+    def test_real_progress_and_audio_are_distinct(self):
+        for mode in renderer.MODES:
+            result = renderer.inspect_trace(self.playback(mode), mode, require_hardware=True, require_audio=True)
+            self.assertEqual(result["dxgi_presents"], 150)
+            self.assertEqual(result["dx12_completed"], 150 if mode == "D3D12" else 0)
+            self.assertEqual(result["audio_minus_pts_ms"], [20, 20])
+            self.assertEqual(result["resumed_samples"], 2)
+        silent = [r.replace("voice=true", "voice=false") for r in self.playback()]
+        self.assertIsNone(renderer.inspect_trace(silent, "D3D12")["audio_minus_pts_ms"])
+        with self.assertRaises(ValueError):
+            renderer.inspect_trace(silent, "D3D12", require_audio=True)
+
+    def test_fail_on_silent_fallback_frozen_pixels_or_missing_draws(self):
+        good = self.playback()
+        for bad in [good[:3], good[:-1], good + [good[0]], self.playback("D3D11")]:
+            with self.assertRaises(ValueError):
+                renderer.inspect_trace(bad, "D3D12")
+        for original, changed in [("fallback=false", "fallback=true"), ("warp=false", "warp=true"),
+                                  ("adapter=hardware", "adapter=software"), ("dxgi_ok=true", "dxgi_ok=false"),
+                                  ("dxgi_presents=60", "dxgi_presents=30"), ("uploaded=140", "uploaded=112"),
+                                  ("video_ms=2490", "video_ms=1990"), ("display=D3D12", "display=D3D11"),
+                                  ("dx12_completed=60", "dx12_completed=30"),
+                                  ("dx12_completed=150", "dx12_completed=18446744073709551615"),
+                                  ("comment_ms=500", "comment_ms=120")]:
+            with self.subTest(field=original), self.assertRaises(ValueError):
+                renderer.inspect_trace([r.replace(original, changed) for r in good], "D3D12", require_hardware=True)
 
 
 class GitPin(unittest.TestCase):

@@ -55,7 +55,8 @@ def check_entry(blob, label):
         raise ValueError("Unknown BloodCue product")
     for marker in (b"BLOODCUE_PROFILE_STEP", b"BLOODCUE_CONTRACT", b"BLOODCUE_TEST_DIR",
                    b"synthetic-app-test", b"probe=profile-", b"ExecuteScript",
-                   b"BLOODCUE_PAST_TRIAL", b"SendInput", b"SetCursorPos", b"probe=pcm-clock-"):
+                   b"BLOODCUE_PAST_TRIAL", b"BLOODCUE_RENDER_STEP", b"contract=renderer-",
+                   b"SendInput", b"SetCursorPos", b"probe=pcm-clock-"):
         if marker in blob or marker.decode().encode("utf-16-le") in blob:
             raise ValueError("Inspection or scripting feature in application entry")
     folded = blob.lower()
@@ -63,7 +64,8 @@ def check_entry(blob, label):
     if not toolchain:
         raise ValueError("Missing Blood version in workspace")
     for marker in (f"Blood {toolchain[1]}".encode("ascii"), b"session.v1", b"CryptProtectData", b"CryptUnprotectData",
-                   b"account.nicovideo.jp", b"UIAutomationCore.DLL"):
+                   b"account.nicovideo.jp", b"UIAutomationCore.DLL", b"D3D12CreateDevice",
+                   b"D3DCompile", b"SV_VertexID", b"renderer.json"):
         if marker.lower() not in folded:
             raise ValueError(f"Missing common player component {marker!r}")
     for marker, target in ((b"delivery.domand.nicovideo.jp", "Stream"),

@@ -154,6 +154,11 @@ Invoke-PlayerTrial -Movie '' -Speed '1' -ExpectedCues 12 -Name 'demo-d3d12' -Dir
 & python (Join-Path $PSScriptRoot 'packaged_dialogs.py') --exe $binary --product $label
 if ($LASTEXITCODE -ne 0) { throw 'Shipped window playback check failed.' }
 
+# Exercise the exact candidate ZIP under both modes, including fresh PTS
+# and comment clocks after real arrow-key seeks on 1080p60 input.
+& python (Join-Path $PSScriptRoot 'renderer.py') $label $archive $Sha256
+if ($LASTEXITCODE -ne 0) { throw 'Renderer playback or post-seek progress failed.' }
+
 if ($Stream) {
     Invoke-PlayerTrial -Movie '' -Speed '1' -ExpectedCues 12 -Name 'demo-normal'
     Invoke-PlayerTrial -Movie '' -Speed '2' -ExpectedCues 12 -Name 'demo-fast'

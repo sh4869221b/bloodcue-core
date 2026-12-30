@@ -32,10 +32,27 @@ priv fn renderer_status(g:Graphics) -> str {
     let mode=if g.fallback {"  ·  D3D12 から自動切替"} else {""}
     "使用中   ${renderer_name(active_renderer(g))}$driver$mode"
 }
-priv fn log_renderer(g:Graphics,reason:str) needs {Win} {
+priv const IID_IDXGIAdapter1:Guid=Guid {a:0x4626383929038f61,b:0x051a01796808fd91}
+
+// Describe the adapter chosen by DXGI. The WARP retry flag alone does not
+// identify every software adapter. Avoid device names, LUIDs and paths.
+priv fn adapter_info(device:u64) -> str needs {Com,std.Unsafe} {
+    let adapter=matching_adapter(device)
+    if adapter==0 {return "adapter=unknown"}
+    defer {release(adapter)}
+    let v1=query(adapter,IID_IDXGIAdapter1)
+    if v1==0 {return "adapter=unknown"}
+    defer {release(v1)}
+    // DXGI_ADAPTER_DESC1 (Windows x64 and arm64), 312 bytes.
+    let desc:[u64;39]=[0;39]
+    if Com.out(slot(v1,10),v1,mut desc)<0 {return "adapter=unknown"}
+    let kind=if (desc[38]&2)!=0 {"software"} else {"hardware"}
+    "adapter=$kind vendor_id=${desc[32]&0xffffffff} device_id=${desc[32]>>32}"
+}
+priv fn log_renderer(g:Graphics,reason:str) needs {Win,Com,std.Unsafe} {
     let active=renderer_name(active_renderer(g))
     let requested=if g.fallback {"D3D12"} else {active.clone()}
-    log("renderer=$active requested=$requested fallback=${g.fallback} reason=$reason warp=${g.warp}")
+    log("renderer=$active requested=$requested fallback=${g.fallback} reason=$reason warp=${g.warp} ${adapter_info(g.dev)}")
 }
 
 test "renderer opt-in is separate, strict and defaults to D3D11" {

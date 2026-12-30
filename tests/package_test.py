@@ -48,6 +48,7 @@ class FamilyArchive(unittest.TestCase):
         with self.subTest(label=label):
             diagnostic = (DIST / f"BloodCue{label}Probe.exe").read_bytes()
             self.assertIn(b"BLOODCUE_PROFILE_STEP", diagnostic)
+            self.assertIn(b"BLOODCUE_RENDER_STEP", diagnostic)
             with self.assertRaisesRegex(ValueError, "Inspection"):
                 check_entry(diagnostic, label)
 

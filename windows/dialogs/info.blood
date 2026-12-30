@@ -82,7 +82,7 @@ priv fn diagnostic_text(record:Diagnosis,now:u64,os:str) -> str {
         .Idle | .Failed(_) | .Waiting | .Cancelled | .Stopped => "未確定"
     }
     let elapsed = if record.stage is .Waiting { now - record.since } else { record.elapsed }
-    "$PRODUCT_NAME   $PROJECT_VERSION\r\n$COMMIT_ID\r\n$os\r\nアプリ   Windows $ARCH_LABEL\r\n再生方式   Media Foundation / $method\r\n経路   ${describe_route(record.route).label}\r\n段階   ${stage.label}\r\n準備時間   ${elapsed/1000}.${(elapsed%1000)/100} 秒\r\nエラー分類   ${stage.problem}"
+    "$PRODUCT_NAME   $PROJECT_VERSION\r\n$COMMIT_ID\r\n$os\r\nアプリ   Windows $ARCH_LABEL\r\n映像デコード   Media Foundation / $method\r\n経路   ${describe_route(record.route).label}\r\n段階   ${stage.label}\r\n準備時間   ${elapsed/1000}.${(elapsed%1000)/100} 秒\r\nエラー分類   ${stage.problem}"
 }
 priv fn set_clip_value(format:u32,value:[u16]) -> bool needs {Win} {
     if format==0 {return false}
@@ -148,7 +148,7 @@ priv fn draw_info(mut d:Dialog,app:App,b:Rect) needs {Com,std.Unsafe} {
     if d.notice!=0 {draw_notice(mut d,b);return}
     let w=b.w
     let t=d.s.palette
-    let y=scroll_content(mut d,b,if d.more {417.0f32} else {383.0f32})
+    let y=scroll_content(mut d,b,if d.more {449.0f32} else {383.0f32})
     if d.more {
         let lines=d.detail.split("\r\n")
         for i in 0..lines.len() {
@@ -156,11 +156,12 @@ priv fn draw_info(mut d:Dialog,app:App,b:Rect) needs {Com,std.Unsafe} {
             fit_label(mut d.s,r,lines[i],14.0,t.text,i==0)
             hit(mut d.s,40000+i,r,lines[i],false)
         }
-        option_hint(mut d.s,y+294.0,"コピーした内容は他のアプリからも読み取れます")
-        option_hint(mut d.s,y+318.0,"パス・動画ID・コメント・認証情報は含みません")
-        button(mut d.s,DIALOG_BACK,rect(20.0,y+356.0,77.0,35.0),"戻る",false)
-        button(mut d.s,INFO_REFRESH,rect(w-294.0,y+356.0,84.0,35.0),"更新",false)
-        primary(mut d.s,COPY_INFO,rect(w-200.0,y+356.0,178.0,35.0),"表示内容をコピー")
+        let footer=y+lines.len().to_f32()*32.0
+        option_hint(mut d.s,footer+6.0,"コピーした内容は他のアプリからも読み取れます")
+        option_hint(mut d.s,footer+30.0,"パス・動画ID・コメント・認証情報は含みません")
+        button(mut d.s,DIALOG_BACK,rect(20.0,footer+68.0,77.0,35.0),"戻る",false)
+        button(mut d.s,INFO_REFRESH,rect(w-294.0,footer+68.0,84.0,35.0),"更新",false)
+        primary(mut d.s,COPY_INFO,rect(w-200.0,footer+68.0,178.0,35.0),"表示内容をコピー")
     } else {
         draw_text(mut d.s,rect(22.0,y+5.0,w-44.0,56.0),PRODUCT_NAME,28.0,t.text,0,true)
         option_title(mut d.s,y+63.0,"$PROJECT_VERSION     Windows $ARCH_LABEL    ·    署名なし")
@@ -181,7 +182,8 @@ priv fn info_action(app:App,mut d:Dialog,id:u64) needs {Win} {
         show_notice(mut d,id)
     } else if id==DETAILS || id==INFO_REFRESH {
         d.notice=0
-        d.detail=diagnostic_text(app.m.diagnostics,Win.ticks(),"${os_build()}   ·   描画 ${renderer_status(app.g)}")
+        let common=diagnostic_text(app.m.diagnostics,Win.ticks(),os_build())
+        d.detail="$common\r\n主画面の描画   ${renderer_status(app.g)}"
         d.more=true
         d.s.scroll=0
         d.s.focus=INFO_REFRESH

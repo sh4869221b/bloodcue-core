@@ -84,11 +84,17 @@ def folder(root, video=VIDEO):
     return movie
 
 
-def profile(root, product):
+def profile(root, product, *, renderer=None, audible=False):
     local = product == "Local"
     state = root / ("NiconeonBlood" if local else "BloodCueStream")
     state.mkdir(parents=True)
     settings = dict(version=1, offline=True, comments=True, fps=60, muted=True)
+    if renderer is not None:
+        if renderer not in ("D3D11", "D3D12"):
+            raise ValueError("Unexpected renderer")
+        (state / "renderer.json").write_text(json.dumps(dict(version=1, renderer=renderer)), encoding="utf-8")
+    if audible:
+        settings.update(muted=False, volume=10)
     panel = dict(version=1, show=True, thumbs=True, videos_only=local)
     (state / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
     name = "file-panel.json" if local else "catalog-panel.json"
@@ -183,8 +189,9 @@ def parse(lines, product, speed):
     return dict(video=video, audio=t["audio_master"], **result)
 
 
-def play(exe, product, movie, isolated, speed, software, seek=False):
-    profile(isolated, product)
+def play(exe, product, movie, isolated, speed, software, seek=False, *,
+         renderer=None, audible=False, trace=None):
+    profile(isolated, product, renderer=renderer, audible=audible)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BLOOD_", "BLOODCUE_"))}
     env.update(BLOOD_TRACE="1", BLOOD_POC_SPEED=str(speed), BLOOD_POC_SECONDS="7" if seek else "5",
                BLOOD_SOFTWARE="1" if software else "0")
@@ -201,6 +208,8 @@ def play(exe, product, movie, isolated, speed, software, seek=False):
         old = 0
         try:
             for line in proc.stdout:
+                if trace is not None:
+                    trace.append(line.rstrip())
                 if line.startswith("event=start "):
                     start = (time.perf_counter_ns() - before) / 1e6
                 if line.startswith("event=tick "):
