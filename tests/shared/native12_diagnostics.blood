@@ -1,0 +1,145 @@
+namespace player
+
+// Probe only. Enable process-local DRED before creating any D3D12 device.
+// No registry changes, optional feature installation or forced crash dumps.
+priv const IID_DRED_SETTINGS:Guid=Guid {a:0x40306b9b82bc481c,b:0x631edfd1e37edbae}
+priv const IID_DRED:Guid=Guid {a:0x47915ae898931d33,b:0x714e93a2731a3caa}
+priv const IID_DEBUG12:Guid=Guid {a:0x474b6846344488b7,b:0xe045824427f089b9}
+priv const IID_INFO12:Guid=Guid {a:0x483fc3870742a90b,b:0x5814e6e4a73046b9}
+
+priv fn configure_dred12() -> u64 needs {Win,Com,FrameRead,std.Unsafe} {
+    let module=load_direct12()
+    if module==0 {log("dred=unavailable reason=module");return 0}
+    let fp=Win.proc_address(module,"D3D12GetDebugInterface\0")
+    if fp==0 {log("dred=unavailable reason=interface");return module}
+    let p:[u64;1]=[0]
+    let hr=FrameRead.debug12(fp,IID_DRED_SETTINGS,mut p)
+    if hr>=0 && p[0]!=0 {
+        FrameRead.enable12(slot(p[0],3),p[0],2)
+        FrameRead.enable12(slot(p[0],4),p[0],2)
+        release(p[0])
+        log("dred=enabled breadcrumbs=true page_fault=true")
+    } else {log("dred=unavailable hr=$hr")}
+    if env("BLOODCUE_DEBUG_LAYER")=="1" {
+        let result=FrameRead.debug12(fp,IID_DEBUG12,mut p)
+        if result>=0 && p[0]!=0 {
+            Com.begin(slot(p[0],3),p[0])
+            release(p[0])
+            log("debug=enabled")
+        } else {log("debug=unavailable hr=$result")}
+    }
+    module
+}
+
+// Refuse to execute a list with debug-layer validation errors. Print
+// numeric IDs only. Descriptions can include pointers or local paths.
+priv fn info_messages12(device:u64) -> bool needs {Win,Com,std.Unsafe} {
+    let queue=query(device,IID_INFO12)
+    if queue==0 {return true}
+    defer {release(queue)}
+    let count=Com.dx_word(slot(queue,9),queue)
+    let errors=0u64
+    for i in 0..std.num.min(count,256u64) {
+        let length:[u64;1]=[0]
+        if Com.info_message12(slot(queue,5),queue,i,0,mut length)<0 || length[0]<32 || length[0]>1048576 {return false}
+        let storage=Win.alloc(64,length[0])
+        if storage==0 {return false}
+        defer {let _=Win.free(storage)}
+        if Com.info_message12(slot(queue,5),queue,i,storage,mut length)<0 || length[0]<32 {return false}
+        let message=std.ffi.Ptr.from_raw<u32>(storage)
+        let severity=message.read_at(1)
+        let id=message.read_at(2)
+        if severity<=2 {log("debug=message severity=$severity id=$id")}
+        if severity<=1 {errors+=1}
+    }
+    log("debug=validation messages=$count errors=$errors")
+    Com.begin(slot(queue,4),queue)
+    errors==0 && count<=256
+}
+
+// Keep at most the first 4096 draw types, in submission order. The
+// trace is borrowed only for this one offline startup session.
+@derive(Copy)
+priv struct SceneTrace12 {
+    layers:u64=0
+    count:u64=0
+    types:[u64;4]=[0;4]
+}
+priv fn trace_reset12(mut trace:SceneTrace12) {
+    trace=SceneTrace12 {layers:trace.layers}
+}
+priv fn trace_layer12(mut trace:SceneTrace12,layer:u64) needs {std.Unsafe} {
+    if trace.layers==0 {return}
+    if trace.count<4096 {std.ffi.MutPtr.from_raw<u8>(trace.layers).write_at(trace.count,layer.to_u8())}
+    trace.types[layer]+=1
+    trace.count+=1
+}
+priv fn trace_check12(trace:SceneTrace12,device:u64) -> bool needs {Win,Com,std.Unsafe} {
+    if trace.layers==0 {return true}
+    log("probe=startup-submit draws=${trace.count} shapes=${trace.types[0]} nv12=${trace.types[1]} glyphs=${trace.types[2]} photos=${trace.types[3]}")
+    info_messages12(device)
+}
+priv fn draw_name12(trace:SceneTrace12,n:u64) -> str needs {std.Unsafe} {
+    if trace.layers==0 || n>=4096 || n>=trace.count {return "unknown"}
+    match std.ffi.Ptr.from_raw<u8>(trace.layers).read_at(n) {
+        0=>"shape"
+        1=>"nv12"
+        2=>"glyph"
+        3=>"photo"
+        _=>"unknown"
+    }
+}
+
+// D3D12_AUTO_BREADCRUMB_NODE on x64. Report the closest completed
+// command and its successor. Driver reordering means this is evidence
+// about progress, not a guarantee of which command caused a fault.
+priv fn report_node12(ptr:u64,list:u64,trace:SceneTrace12) -> u64 needs {Win,std.Unsafe} {
+    let node=std.ffi.Ptr.from_raw<u64>(ptr)
+    let this_list=list!=0 && node.read_at(4)==list
+    let count=std.ffi.Ptr.from_raw<u32>(ptr+48).read().to_u64()
+    let last=node.read_at(7)
+    let ops=node.read_at(8)
+    let next=node.read_at(9)
+    if count==0 || count>65536 || last==0 || ops==0 {
+        log("dred=node scene=$this_list recorded=$count history=false")
+        return next
+    }
+    let done=std.ffi.Ptr.from_raw<u32>(last).read().to_u64()
+    let commands=std.ffi.Ptr.from_raw<u32>(ops)
+    log("dred=node scene=$this_list recorded=$count completed=$done history=true")
+    if done>count {return next}
+    let ordinal=0u64
+    for i in 0..std.num.min(done+1,count) {
+        let op=commands.read_at(i)
+        if i+1>=done {
+            let layer=if op==3 && this_list {draw_name12(trace,ordinal)} else {"none"}
+            let finished=i<done
+            log("dred=operation index=$i op=$op completed=$finished draw_index=$ordinal layer=$layer")
+        }
+        if op==3 {ordinal+=1}
+    }
+    next
+}
+
+priv fn report_removed12(device:u64,list:u64,trace:SceneTrace12) needs {Win,Com,std.Unsafe} {
+    let reason=Com.unlock(slot(device,37),device)
+    log("dred=device hr=$reason")
+    if reason>=0 {return}
+    let dred=query(device,IID_DRED)
+    if dred==0 {log("dred=unavailable reason=device");return}
+    defer {release(dred)}
+    let head:[u64;1]=[0]
+    let hr=Com.out(slot(dred,3),dred,mut head)
+    log("dred=breadcrumbs hr=$hr available=${hr>=0 && head[0]!=0}")
+    if hr>=0 {
+        let ptr=head[0]
+        let n=0u64
+        while ptr!=0 && n<12 {
+            ptr=report_node12(ptr,list,trace)
+            n+=1
+        }
+    }
+    let fault:[u64;3]=[0;3]
+    let result=Com.out(slot(dred,4),dred,mut fault)
+    log("dred=page-fault hr=$result fault=${result>=0 && fault[0]!=0} existing=${result>=0 && fault[1]!=0} freed=${result>=0 && fault[2]!=0}")
+}

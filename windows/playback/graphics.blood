@@ -198,7 +198,7 @@ priv fn recover_renderer(mut app:App,reason:str) -> bool needs {Win,Com,std.Unsa
 }
 
 priv fn init_graphics(hwnd:u64,mut g:Graphics,renderer:Renderer) -> bool needs {Win,Com,std.Unsafe} {
-    if renderer==.Native12 {return open_canvas12(hwnd,mut g,false)}
+    if renderer==.Native12 {return open_canvas12(hwnd,mut g,0)}
     if !open_devices(hwnd,mut g,renderer) {return false}
     let mt = query(g.dev,IID_ID3D10Multithread)
     if mt != 0 { let _ = Com.toggle(slot(mt,5),mt,1); release(mt) }

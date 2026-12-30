@@ -384,7 +384,9 @@ priv fn run_scene12(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,Frame
     log("contract=renderer-scene-windows")
     if !child_shortcut(mut app,188,SETTINGS) || !native_window(app.g) {return false}
     let settings=child_hwnd(app,SETTINGS)
+    log("probe=scene-intentional-device-removal")
     Com.begin(slot(app.g.dx12.device,58),app.g.dx12.device)
+    report_removed12(app.g.dx12.device,app.g.dx12.lists[0],SceneTrace12 {})
     if !draw_main(mut app,Win.ticks()) || !app.g.fallback || active_renderer(app.g)!=.D3D11 ||
         !app.p.v.recovering || app.g.requested!=.Native12 {log("probe=scene-removal");return false}
     let began=Win.ticks()

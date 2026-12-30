@@ -1,5 +1,10 @@
 namespace player
 
+// Descriptors 0/1 are NV12, 2 is the glyph atlas, 3 onward are bitmaps.
+// Only tables used by a given draw are bound. No GPU virtual addresses
+// or null video descriptors are ever exposed to a scene shader.
+priv const PHOTO_LIMIT12:u64=512
+
 // Immediate D3D12 painter. One command list per draw. All COM objects
 // outlive the completed graphics fence. Paint is borrowed by UI helpers;
 // its scene is a single, window-owned block, never a pointer into App.
@@ -21,7 +26,15 @@ priv struct Scene12 {
     renderer:u64=0
     atlas:u64=0
     cpu:u64=0
-    gpu:u64=0
+    passes:Passes12=Passes12 {}
+    trace:SceneTrace12=SceneTrace12 {}
+    active:u64=0
+    device:u64=0
+    heap_cpu:u64=0
+    heap_gpu:u64=0
+    stride:u64=0
+    photos:u64=0
+    photo_count:u64=0
     capacity:u64=0
     used:u64=0
     layouts:u64=0
@@ -51,32 +64,41 @@ priv fn scene_failure(addr:u64) needs {std.Unsafe} {
 priv fn pixels12(r:Rect,scale:f32) -> Rect {
     rect(r.x*scale,r.y*scale,r.w*scale,r.h*scale)
 }
-priv fn draw_primitive12(s:Scene12,extent:Rect,shape:Rect,color:[f32;4],mode:[f32;4],
-                         size:[f32;2],crop:Rect,bytes:u64) needs {Com,std.Unsafe} {
+priv fn draw_primitive12(mut s:Scene12,extent:Rect,shape:Rect,color:[f32;4],mode:[f32;4],
+                         size:[f32;2],crop:Rect,layer:u64) needs {Com,std.Unsafe} {
     if s.broken || s.list==0 || extent.w<=0.0 || extent.h<=0.0 || s.clip.w<=0.0 || s.clip.h<=0.0 ||
         extent.x>=right(s.clip) || extent.y>=bottom(s.clip) || right(extent)<=s.clip.x || bottom(extent)<=s.clip.y {return}
     let constants:[f32;24]=[extent.x,extent.y,extent.w,extent.h,color[0],color[1],color[2],color[3],
         shape.x,shape.y,shape.w,shape.h,mode[0],mode[1],mode[2],mode[3],
         s.width,s.height,size[0],size[1],crop.x,crop.y,crop.w,crop.h]
     let list=s.list
-    if bytes!=0 {Com.dx_table(slot(list,40),list,2,bytes)}
+    if layer!=s.active {
+        Com.dx_signature(slot(list,25),list,s.passes.states[layer]) // SetPipelineState
+        Com.dx_signature(slot(list,30),list,s.passes.roots[layer])
+        if layer==1 {Com.dx_table(slot(list,32),list,1,s.heap_gpu)}
+        if layer==2 {Com.dx_table(slot(list,32),list,1,s.heap_gpu+2*s.stride)}
+        s.active=layer
+    }
+    if layer==3 {Com.dx_table(slot(list,32),list,1,s.heap_gpu+(2+s.photo_count)*s.stride)}
     Com.draw_constants(slot(list,36),list,0,24,constants,0)
+    trace_layer12(mut s.trace,layer)
     Com.dx_draw(slot(list,12),list,6,1,0,0)
-    if bytes!=0 {Com.dx_table(slot(list,40),list,2,s.gpu)}
 }
 priv fn scene_box(addr:u64,r:Rect,radius:f32,thick:f32,color:u32,alpha:f32) needs {Com,std.Unsafe} {
     let s=scene_read(addr)
     let shape=pixels12(r,s.scale)
     let stroke=thick*s.scale
-    draw_primitive12(s,inset(shape,-1.0-0.5*stroke),shape,rgba(color,alpha),
+    draw_primitive12(mut s,inset(shape,-1.0-0.5*stroke),shape,rgba(color,alpha),
         [0.0,radius*s.scale,stroke,0.0],[0.0,0.0],Rect {},0)
+    scene_write(addr,s)
 }
 priv fn scene_line(addr:u64,x:f32,y:f32,u:f32,v:f32,thick:f32,color:u32) needs {Com,std.Unsafe} {
     let s=scene_read(addr)
     let shape=pixels12(rect(x,y,u,v),s.scale)
     let stroke=thick*s.scale
     let box=pixels12(rect(minf(x,u),minf(y,v),maxf(x,u)-minf(x,u),maxf(y,v)-minf(y,v)),s.scale)
-    draw_primitive12(s,inset(box,-1.0-0.5*stroke),shape,rgba(color,1.0),[4.0,0.0,stroke,0.0],[0.0,0.0],Rect {},0)
+    draw_primitive12(mut s,inset(box,-1.0-0.5*stroke),shape,rgba(color,1.0),[4.0,0.0,stroke,0.0],[0.0,0.0],Rect {},0)
+    scene_write(addr,s)
 }
 priv fn intersect12(a:Rect,b:Rect) -> Rect {
     let x=maxf(a.x,b.x)
@@ -107,22 +129,46 @@ priv fn scene_clip(addr:u64,r:Rect,push:bool) needs {Com,std.Unsafe} {
 priv fn scene_picture(addr:u64,video:Video,area:Rect) needs {Com,std.Unsafe} {
     let s=scene_read(addr)
     let nv=video.avc
-    if nv.output==0 || nv.state.shown>=nv.surfaces {scene_failure(addr);return}
+    if nv.output==0 || nv.state.shown>=nv.surfaces || nv.output!=s.picture ||
+        nv.surfaces!=s.planes || nv.state.shown!=s.slice {scene_failure(addr);return}
     let shape=pixels12(area,s.scale)
     let c=coefficients(video.color)
     let denom=65280.0f32
     let factors=[c.red_v.to_f32()/denom,c.green_u.to_f32()/denom,c.green_v.to_f32()/denom,c.blue_u.to_f32()/denom]
     let view=video.view
     let crop=rect(view.x.to_f32(),view.y.to_f32(),view.w.to_f32(),view.h.to_f32())
-    draw_primitive12(s,shape,shape,factors,[1.0,0.0,c.bias.to_f32(),c.scale.to_f32()/denom],
-        [nv.w.to_f32(),nv.h.to_f32()],crop,0)
+    draw_primitive12(mut s,shape,shape,factors,[1.0,0.0,c.bias.to_f32(),c.scale.to_f32()/denom],
+        [nv.w.to_f32(),nv.h.to_f32()],crop,1)
+    scene_write(addr,s)
+}
+// R32_UINT buffer SRV. D3D12_SHADER_RESOURCE_VIEW_DESC.Buffer starts at
+// byte 16 on x64. FirstElement=0, NumElements covers only this allocation.
+priv fn ink_view12(bytes:u64) -> [u32;10] {
+    [42,1,5768,0,0,0,(bytes/4).to_u32(),0,0,0]
+}
+priv fn drop_photos12(mut s:Scene12) needs {Com,std.Unsafe} {
+    let refs=std.ffi.Ptr.from_raw<u64>(s.photos)
+    for i in 0..s.photo_count {release(refs.read_at(i))}
+    s.photo_count=0
 }
 priv fn scene_image(addr:u64,image:u64,r:Rect) needs {Com,std.Unsafe} {
     let s=scene_read(addr)
+    if s.broken || s.list==0 {return}
+    if image==0 || s.photo_count>=PHOTO_LIMIT12 {scene_failure(addr);return}
+    let desc:[u64;7]=[0;7]
+    let _=Com.dx_descriptor(slot(image,10),image,mut desc)
+    let bytes=desc[2]
+    if desc[0].to_u32()!=1 || bytes<12 || bytes>67108872 || bytes%4!=0 {scene_failure(addr);return}
+    // update_visible may evict a cached bitmap after recording, before
+    // ExecuteCommandLists. Retain it and a distinct SRV until this fence.
+    let _=Com.release(slot(image,1),image)
+    std.ffi.MutPtr.from_raw<u64>(s.photos).write_at(s.photo_count,image)
+    let handle=s.heap_cpu+(3+s.photo_count)*s.stride
+    Com.draw_view(slot(s.device,18),s.device,image,ink_view12(bytes),handle)
+    s.photo_count+=1
     let shape=pixels12(r,s.scale)
-    let gpu=Com.dx_word(slot(image,11),image)
-    if gpu==0 {scene_failure(addr);return}
-    draw_primitive12(s,shape,shape,[1.0;4],[3.0,0.0,0.0,0.0],[0.0,0.0],Rect {},gpu)
+    draw_primitive12(mut s,shape,shape,[1.0;4],[3.0,0.0,0.0,0.0],[0.0,0.0],Rect {},3)
+    scene_write(addr,s)
 }
 
 priv fn scene_thumbnail(dev:u64,w:u64,h:u64,bgra:[u8]) -> Thumb needs {Win,Com,std.Unsafe} {
@@ -140,4 +186,12 @@ test "nested native scissors intersect in client pixels and reject disjoint area
     let a=intersect12(rect(2.0,3.0,9.0,7.0),pixels12(rect(2.0,0.0,10.0,4.0),1.5))
     assert a.x==3.0 && a.y==3.0 && a.w==8.0 && a.h==3.0
     assert intersect12(a,rect(20.0,0.0,20.0,30.0)).w==0.0
+}
+
+test "bounded native glyph and thumbnail SRVs have no extra bytes or raw access" {
+    let atlas=ink_view12(33554432)
+    let photo=ink_view12(8+9*5*4)
+    assert atlas[0]==42 && atlas[1]==1 && atlas[2]==5768
+    assert atlas[4]==0 && atlas[5]==0 && atlas[6]==8388608
+    assert photo[6]==47 && photo[7]==0 && photo[8]==0
 }

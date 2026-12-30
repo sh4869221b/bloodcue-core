@@ -19,6 +19,26 @@ $trial = Join-Path $env:LOCALAPPDATA ('BloodCue-Trial-' + [guid]::NewGuid().ToSt
 
 **主な確認点** は映像・音・コメントの同期、フレームの進行、細部の見え方です。混合はメイン画面の最終描画と提示を D3D12 に変更します。ネイティブは対応する H.264 のデコードからウィンドウへの提示まで D3D12 を使います。[描画の分担と制約](BLOOD.md)も参照してください。
 
+### デバイス喪失後は起動画面だけを先に確認する
+
+前回の実機では、動画復号前の最初の描画で `DXGI_ERROR_DEVICE_HUNG` が発生しました。新しいビルドでは、先に Local の `*-native-video-probe-*` を別フォルダーに展開し、ルートで PowerShell 7.2 以降から次を **1 回だけ** 実行します。PR に記載された同じビルドのハッシュを使います。Stream では対応する成果物とハッシュに変更します。
+
+~~~powershell
+$label = 'Local'
+$probeSha = '診断 EXE の SHA-256'
+$motionSha = 'daily-motion.mp4 の SHA-256'
+$startup = Join-Path $env:TEMP ("BloodCue-Startup-" + [guid]::NewGuid().ToString('N'))
+./bloodcue-core/tests/native-video.ps1 -Product $label -ProbeSha256 $probeSha -MotionSha256 $motionSha -OutputDirectory $startup -StartupOnly -DebugLayer
+~~~
+
+新規のオフライン保存先で、準備中の画面からフェンス 1 と最初の提示、読込を中止した空画面、マスクの両端・透明な縁・サムネイルの保持を検査します。復号・音声・速度測定は行いません。`verified=hardware-startup-graphics-only` の場合に限り、次に下の「別の診断版で実機の復号画素を照合する」を行い、その後に通常版を比較します。`-CheckAvailability` は CI の描画確認用で、実機では指定しません。
+
+**失敗したら再試行せず**、`$startup/native-startup.log` を保管します。試験用 EXE はデバイス生成前にプロセス内で [DRED](https://learn.microsoft.com/en-us/windows/win32/direct3d12/use-dred) を要求します。`-DebugLayer` は導入済みのデバッグレイヤーを使い、見つからない場合は `debug=unavailable` を記録します。OS・レジストリ・ドライバー設定は変えません。
+
+- `debug=message` に重大度と ID を記録します。記録段階のエラーを検出したリストは送信しません。
+- `dred=device` の HRESULT、`dred=node` の記録数と完了数、`dred=operation` の前後の命令を確認します。命令番号 3 は描画、12 はクリア、15 はリソース状態遷移です。取得できる場合は描画対象も記録します。ドライバーの並べ替えなどがあるため、最後の命令だけでは原因を確定できません。
+- `dred=page-fault` はページフォールトと関連する使用中・解放済み割り当ての有無を示します。取得可否は HRESULT で確認します。GPU アドレスや生のメッセージ本文は収集しません。
+
 ### 手動で切り替えて確認する
 
 1. Local と Stream で別々の `$trial` を作ります。同じ製品では切替前後で同じ `$trial` を使います。**Ctrl+, → 一般 → End → 描画方式** で、初回の「使用中」が **D3D11** であることを確認します。

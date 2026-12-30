@@ -1,15 +1,20 @@
 #requires -Version 7.2
-# Optional hardware-only probe. Test the packaged ZIP with renderer.py first.
+# Run -StartupOnly once on a new GPU or after a removal. Stop on failure.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateSet('Local','Stream')][string]$Product,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$ProbeSha256,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$MotionSha256,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [switch]$CheckAvailability
+    [switch]$CheckAvailability,
+    [switch]$StartupOnly,
+    [switch]$DebugLayer
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($DebugLayer -and !$StartupOnly) { throw 'DebugLayer is for the one-shot startup test only' }
+$kind = if ($StartupOnly) { if ($CheckAvailability) { 'startup-ci' } else { 'startup' } } else { 'hardware' }
+$logFile = if ($StartupOnly) { 'native-startup.log' } else { 'native-video.log' }
 . (Join-Path $PSScriptRoot 'login-storage.ps1')
 $dist = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../dist')).Path
 $binary = "BloodCue${Product}Probe.exe"
@@ -40,18 +45,22 @@ try {
     foreach ($arg in '--profile-dir',$profile,'--demo') { $start.ArgumentList.Add($arg) }
     $start.Environment['BLOOD_TRACE'] = '1'
     $start.Environment['BLOODCUE_CONTRACT'] = '1'
-    $start.Environment['BLOODCUE_RENDER_STEP'] = 'hardware'
-    $start.Environment['BLOODCUE_SAVE_FRAMES'] = '1'
+    $start.Environment['BLOODCUE_RENDER_STEP'] = $kind
+    if ($DebugLayer) { $start.Environment['BLOODCUE_DEBUG_LAYER'] = '1' }
+    if (!$StartupOnly) { $start.Environment['BLOODCUE_SAVE_FRAMES'] = '1' }
     $p = [Diagnostics.Process]::Start($start)
     try {
         $stdout = $p.StandardOutput.ReadToEndAsync()
         $stderr = $p.StandardError.ReadToEndAsync()
-        if (!$p.WaitForExit(100000)) { throw 'Hardware probe timed out' }
+        $timeout = if ($StartupOnly) { 45000 } else { 100000 }
+        $timedOut = !$p.WaitForExit($timeout)
+        if ($timedOut) { $p.Kill($true); $p.WaitForExit() }
         $trace = $stdout.GetAwaiter().GetResult()
-        $lines = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^(renderer|display|pipeline|event|h264|error|contract|probe|recovery|candidate|support|texture)=' })
-        $lines | Set-Content -LiteralPath (Join-Path $dest 'native-video.log') -Encoding utf8
-        $lines | Where-Object { $_ -cmatch '^(renderer|pipeline|error|contract|h264|probe|candidate|support|texture)=' } | Write-Output
+        $lines = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^(renderer|display|pipeline|event|h264|error|contract|probe|recovery|candidate|support|texture|dred|debug)=' })
+        $lines | Set-Content -LiteralPath (Join-Path $dest $logFile) -Encoding utf8
+        $lines | Where-Object { $_ -cmatch '^(renderer|pipeline|error|contract|h264|probe|candidate|support|texture|dred|debug)=' } | Write-Output
         $code = $p.ExitCode
+        if ($timedOut) { throw "Probe timed out. Do not retry. See $logFile." }
     } finally {
         if (!$p.HasExited) { $p.Kill($true); $p.WaitForExit() }
         $p.Dispose()
@@ -59,6 +68,24 @@ try {
     $folder = Join-Path $profile $state
     Assert-LoginStorage $folder
     $devices = @($lines | Where-Object { $_ -cmatch '^renderer=' })
+    if ($StartupOnly) {
+        $first = @($lines -cmatch '^probe=startup-frame index=1 fence=1 presented=[1-9]\d* draws=1 glyphs=[1-9]\d* uploaded=0 nv12=0$')
+        $second = @($lines -cmatch '^probe=startup-frame index=2 fence=(?:[2-9]|[1-9]\d+) presented=(?:[2-9]|[1-9]\d+) draws=(?:[2-9]|[1-9]\d+) glyphs=[1-9]\d* uploaded=0 nv12=0$')
+        $submits = @($lines -cmatch '^probe=startup-submit draws=[1-9]\d* shapes=[1-9]\d* nv12=0 glyphs=[1-9]\d* photos=\d+$')
+        if ($code -ne 0 -or $devices.Count -ne 1 -or
+            $devices[0] -cnotmatch '^renderer=D3D12Native requested=D3D12Native fallback=false reason=startup .* compose=D3D12 present=D3D12 d3d11_device=false d2d_target=false$' -or
+            (!$CheckAvailability -and $devices[0] -cnotmatch 'warp=false adapter=hardware vendor_id=(?!5140 |0 )\d+ ') -or
+            $lines -cnotcontains "contract=renderer-$kind" -or
+            $lines -cnotcontains 'probe=startup-edges pixels=13 atlas_bytes=33554432 photos_held=2 released=2' -or
+            !($lines -cmatch '^candidate=D3D12 .* same_adapter=true$') -or !($lines -cmatch '^dred=(enabled|unavailable) ') -or
+            $lines -cmatch '^(h264=|debug=message severity=[01] |debug=validation .* errors=[1-9]|error=|dred=device )' -or
+            $first.Count -ne 1 -or $second.Count -ne 1 -or $submits.Count -lt 3) {
+            throw "Startup failed, probe exit $code. Stop without repeating. See native-startup.log."
+        }
+        if ($CheckAvailability) { Write-Output 'verified=ci-startup-graphics-only' }
+        else { Write-Output 'verified=hardware-startup-graphics-only' }
+        return
+    }
     if ($CheckAvailability -and $code -eq 94 -and $devices.Count -eq 1 -and
         $devices[0] -cmatch '^renderer=D3D11 requested=D3D12Native fallback=true reason=init ' -and
         $lines -ccontains 'error=no-D3D12-H264-adapter' -and $lines -ccontains 'probe=hardware-selection-failed') {

@@ -190,7 +190,11 @@ priv fn renderer_pcm_probe(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} 
 }
 
 priv fn renderer_probe(q:Launch,step:str) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
-    if step=="hardware" && (!atomic_write(join_path(q.profile,"settings.json"),
+    let startup=step=="startup" || step=="startup-ci"
+    let diagnostic=startup || step=="scene" || step=="hardware"
+    let module=if diagnostic {configure_dred12()} else {0u64}
+    defer {if module!=0 {let _=Win.dll_free(module)}}
+    if (step=="hardware" || startup) && (!atomic_write(join_path(q.profile,"settings.json"),
         std.json.encode(Settings {offline:true,muted:true}),.Create) ||
         !atomic_write(join_path(q.profile,"renderer.json"),renderer_json(.Native12),.Create)) {return 91u8}
     if step=="select" && !atomic_write(join_path(q.profile,"settings.json"),
@@ -198,6 +202,11 @@ priv fn renderer_probe(q:Launch,step:str) -> u8 needs {Win,Callbacks,Com,FrameRe
     let app=App {}
     if (try setup(mut app,q)) is .Err(_) {return 92u8}
     defer {cleanup(mut app)}
+    if startup {
+        if !startup_probe12(mut app,step=="startup-ci") {log("probe=startup-failed");return 94u8}
+        log("contract=renderer-$step")
+        return 0u8
+    }
     if step=="scene" {
         if !run_scene12(mut app,q) || !no_browser(app) {return 94u8}
         log("contract=renderer-scene")
@@ -233,10 +242,10 @@ priv fn renderer_probe(q:Launch,step:str) -> u8 needs {Win,Callbacks,Com,FrameRe
 
 priv fn allow_scene12(device:u64) -> bool needs {Win,Com,std.Unsafe} {
     let step=env("BLOODCUE_RENDER_STEP")
-    step=="scene" || step=="nonflat" || (step!="unsupported-native" && native_avc12(device))
+    step=="scene" || step=="startup-ci" || step=="nonflat" || (step!="unsupported-native" && native_avc12(device))
 }
 
 priv fn allow_adapter12(flags:u64) -> bool needs {Win} {
     let step=env("BLOODCUE_RENDER_STEP")
-    flags&2==0 || step=="scene" || step=="nonflat"
+    flags&2==0 || step=="scene" || step=="startup-ci" || step=="nonflat"
 }

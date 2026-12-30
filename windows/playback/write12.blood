@@ -130,16 +130,22 @@ priv fn free_scene12(addr:u64) needs {Win,Com,std.Unsafe} {
     if addr==0 {return}
     let s=scene_read(addr)
     if s.layouts!=0 {reset_text12(mut s)}
+    drop_photos12(mut s)
+    for i in 0..4u64 {
+        release(s.passes.states[i])
+        release(s.passes.roots[i])
+    }
     if s.cpu!=0 {unmap12(s.atlas,s.capacity)}
     release(s.atlas)
     release(s.write)
     let _=Win.free(addr)
 }
-priv fn new_scene12(device:u64,dw:u64,dialog:bool) -> u64 needs {Win,Com,std.Unsafe} {
+priv fn new_scene12(device:u64,dw:u64,heap:u64,parent:u64) -> u64 needs {Win,Com,std.Unsafe} {
     let header=std.mem.size_of<Scene12>()
     let labels=LABEL_LIMIT12*std.mem.size_of<Label12>()
     let masks=MASK_LIMIT12*std.mem.size_of<Mask12>()
-    let addr=Win.alloc(64,header+96+labels+masks+32*std.mem.size_of<Rect>())
+    let clips=32*std.mem.size_of<Rect>()
+    let addr=Win.alloc(64,header+96+labels+masks+clips+8*PHOTO_LIMIT12)
     if addr==0 {return 0}
     let ctx=addr+header
     let table=std.ffi.MutPtr.from_raw<u64>(ctx)
@@ -149,14 +155,20 @@ priv fn new_scene12(device:u64,dw:u64,dialog:bool) -> u64 needs {Win,Com,std.Uns
         Com.run12_snap().raw(),Com.run12_transform().raw(),Com.run12_scale().raw(),
         Com.run12_glyph().raw(),Com.run12_style().raw(),Com.run12_style().raw(),Com.run12_object().raw()]
     for i in 0..10u64 {table.write_at(i+2,entries[i])}
-    let capacity=if dialog {8388608u64} else {33554432u64}
+    let capacity=if parent!=0 {8388608u64} else {33554432u64}
     let state=Scene12 {renderer:ctx,layouts:ctx+96,masks:ctx+96+labels,clips:ctx+96+labels+masks,
-        capacity,write:query(dw,IID_IDWriteFactory2)}
+        capacity,write:query(dw,IID_IDWriteFactory2),device,photos:ctx+96+labels+masks+clips,
+        heap_cpu:heap_start(heap,9),heap_gpu:heap_start(heap,10),stride:Com.dx_increment(slot(device,15),device,0).to_u64()}
     state.atlas=buffer12(device,capacity,2,GENERIC_READ12)
     state.cpu=mapped12(state.atlas,0)
-    if state.cpu!=0 {state.gpu=Com.dx_word(slot(state.atlas,11),state.atlas)}
+    let ok=state.write!=0 && state.cpu!=0 && state.heap_cpu!=0 && state.heap_gpu!=0 && state.stride!=0
+    if ok {
+        if parent!=0 {state.passes=share_passes12(parent)}
+        else {ok=scene_pipeline12(device,mut state.passes)}
+    }
     scene_write(addr,state)
-    if state.write==0 || state.cpu==0 || state.gpu==0 {free_scene12(addr);return 0}
+    if !ok {free_scene12(addr);return 0}
+    Com.draw_view(slot(device,18),device,state.atlas,ink_view12(capacity),state.heap_cpu+2*state.stride)
     addr
 }
 priv fn draw_layout12(addr:u64,x:f32,y:f32,layout:u64,snap:bool) needs {Com,std.Unsafe} {
@@ -197,7 +209,8 @@ priv fn draw_layout12(addr:u64,x:f32,y:f32,layout:u64,snap:bool) needs {Com,std.
     for i in entry.first..entry.end {
         let m=masks.read_at(i)
         let r=rect(ox+m.x.to_f32(),oy+m.y.to_f32(),m.w.to_f32(),m.h.to_f32())
-        draw_primitive12(s,inset(r,-1.0),r,s.ink,[2.0,0.0,0.0,m.offset.to_f32()],[0.0,0.0],Rect {},0)
+        if m.w==0 || m.h==0 || m.offset%4!=0 || m.offset+m.w*m.h>s.used {scene_failure(addr);return}
+        draw_primitive12(mut s,inset(r,-1.0),r,s.ink,[2.0,0.0,0.0,m.offset.to_f32()],[0.0,0.0],Rect {},2)
         s.glyphs+=1
     }
     scene_write(addr,s)

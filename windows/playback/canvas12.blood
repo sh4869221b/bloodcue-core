@@ -43,17 +43,16 @@ priv fn dialog_canvas12(hwnd:u64,mut g:Graphics,main:Graphics) -> bool needs {Wi
     g.target=.Dialog
     g.dx12.module=load_direct12()
     if g.dx12.module==0 || main.scene==0 {return false}
-    for value in [main.adapter12,main.dx12.device,main.dx12.root,main.dx12.pipeline] {
+    for value in [main.adapter12,main.dx12.device] {
         let _=Com.release(slot(value,1),value) // IUnknown::AddRef
     }
     g.adapter12=main.adapter12
     g.dx12.device=main.dx12.device
-    g.dx12.root=main.dx12.root
-    g.dx12.pipeline=main.dx12.pipeline
-    open_canvas12(hwnd,mut g,true)
+    open_canvas12(hwnd,mut g,main.scene)
 }
-priv fn open_canvas12(hwnd:u64,mut g:Graphics,dialog:bool) -> bool needs {Win,Com,std.Unsafe} {
-    if !dialog && (!choose_native12(mut g) || !scene_pipeline12(mut g.dx12)) {return false}
+priv fn open_canvas12(hwnd:u64,mut g:Graphics,parent:u64) -> bool needs {Win,Com,std.Unsafe} {
+    let dialog=parent!=0
+    if !dialog && !choose_native12(mut g) {return false}
     let dev=g.dx12.device
     let p:[u64;1]=[0]
     if failed(Com.dx_create(slot(dev,8),dev,[0,0,0,0],IID_ID3D12CommandQueue,mut p),"D3D12-scene-queue") {return false}
@@ -63,7 +62,7 @@ priv fn open_canvas12(hwnd:u64,mut g:Graphics,dialog:bool) -> bool needs {Win,Co
     g.dx12.done=p[0]
     g.dx12.event=Win.create_event(0,0,0,0)
     if g.dx12.event==0 {return false}
-    if failed(Com.dx_create(slot(dev,14),dev,[0,2,1,0],IID_ID3D12DescriptorHeap,mut p),"D3D12-scene-SRV") {return false}
+    if failed(Com.dx_create(slot(dev,14),dev,[0,(3+PHOTO_LIMIT12).to_u32(),1,0],IID_ID3D12DescriptorHeap,mut p),"D3D12-scene-SRV") {return false}
     g.dx12.srv=p[0]
     if failed(Com.dx_create(slot(dev,14),dev,[2,2,0,0],IID_ID3D12DescriptorHeap,mut p),"D3D12-scene-RTV") {return false}
     g.dx12.rtv=p[0]
@@ -72,8 +71,13 @@ priv fn open_canvas12(hwnd:u64,mut g:Graphics,dialog:bool) -> bool needs {Win,Co
     let size=if dialog {14.0f32} else {28.0f32}
     if failed(Com.font(slot(g.dw,15),g.dw,wide(font_family(g.dw)),0,400,0,5,size,wide("ja-jp"),mut p),"DWrite-font") {return false}
     g.font=p[0]
-    g.scene=new_scene12(dev,g.dw,dialog)
+    g.scene=new_scene12(dev,g.dw,g.dx12.srv,parent)
     if g.scene==0 {return false}
+    let passes=scene_read(g.scene).passes
+    g.dx12.root=passes.roots[0]
+    g.dx12.pipeline=passes.states[0]
+    let _=Com.release(slot(g.dx12.root,1),g.dx12.root)
+    let _=Com.release(slot(g.dx12.pipeline,1),g.dx12.pipeline)
     let swap=swap_for_window(g.adapter12,g.dx12.queue,hwnd,g.px,g.py)
     if swap==0 {return false}
     defer {release(swap)}
@@ -99,31 +103,29 @@ priv fn canvas_buffers12(mut d:Direct12,swap:u64) -> bool needs {Win,Com,std.Uns
 }
 
 // The previous draw was fenced before this shader-visible heap is edited.
-// Use a null pair for a library/empty screen and all secondary windows.
+// An empty screen or a secondary window never needs a video SRV.
 priv fn bind_nv12(g:Graphics,resource:u64,index:u64,count:u64) needs {Com,std.Unsafe} {
     let s=scene_read(g.scene)
+    if s.broken || s.list!=0 || (resource!=0 && (index>=count || count>AVC_SLOTS)) {scene_failure(g.scene);return}
     s.picture=resource
     s.slice=index
     s.planes=count
-    let dev=g.dx12.device
-    let cpu=heap_start(g.dx12.srv,9)
-    let stride=Com.dx_increment(slot(dev,15),dev,0).to_u64()
-    if cpu==0 || stride==0 || (resource!=0 && (index>=count || count>AVC_SLOTS)) {scene_failure(g.scene);return}
-    for i in 0..2u64 {
-        // DXGI_FORMAT_R8_UNORM and R8G8_UNORM, one slice at mip zero.
-        let format=if i==0 {61u32} else {49u32}
-        // Null views have no planar resource. For either typed null
-        // descriptor only plane zero exists, including R8G8_UNORM.
-        let plane=if resource==0 {0u32} else {i.to_u32()}
-        let desc:[u32;10]=[format,5,5768,0,0,1,index.to_u32(),1,plane,0]
-        Com.draw_view(slot(dev,18),dev,resource,desc,cpu+i*stride)
+    if resource!=0 {
+        for i in 0..2u64 {
+            // DXGI_FORMAT_R8_UNORM and R8G8_UNORM, one slice at mip zero.
+            let format=if i==0 {61u32} else {49u32}
+            let desc:[u32;10]=[format,5,5768,0,0,1,index.to_u32(),1,i.to_u32(),0]
+            Com.draw_view(slot(s.device,18),s.device,resource,desc,s.heap_cpu+i*s.stride)
+        }
     }
     scene_write(g.scene,s)
 }
+
 priv fn begin_canvas12(g:Graphics,scale:f32,bg:u32) needs {Com,std.Unsafe} {
     if g.target is .Dialog {bind_nv12(g,0,0,0)}
     let s=scene_read(g.scene)
     if s.broken {return}
+    if s.list!=0 || s.photo_count!=0 {scene_failure(g.scene);return}
     let d=g.dx12
     let list=d.lists[0]
     let index=Com.dx_index(slot(g.swap,36),g.swap).to_u64()
@@ -134,6 +136,8 @@ priv fn begin_canvas12(g:Graphics,scale:f32,bg:u32) needs {Com,std.Unsafe} {
     s.width=g.px.to_f32()
     s.height=g.py.to_f32()
     s.depth=0
+    s.active=0
+    trace_reset12(mut s.trace)
     s.clip=rect(0.0,0.0,s.width,s.height)
     s.list=list
     s.back=d.buffers[index]
@@ -142,8 +146,6 @@ priv fn begin_canvas12(g:Graphics,scale:f32,bg:u32) needs {Com,std.Unsafe} {
     if s.picture!=0 {nv_barrier12(list,26,s.picture,s.slice,s.planes,DX_COMMON,DX_PIXEL_RESOURCE)}
     Com.dx_signature(slot(list,30),list,d.root)
     Com.dx_array(slot(list,28),list,1,[d.srv])
-    Com.dx_table(slot(list,32),list,1,heap_start(d.srv,10))
-    Com.dx_table(slot(list,40),list,2,s.gpu)
     Com.dx_viewport(slot(list,21),list,1,[0.0,0.0,s.width,s.height,0.0,1.0])
     Com.dx_scissor(slot(list,22),list,1,[0,0,g.px,g.py])
     Com.dx_targets(slot(list,46),list,1,[rtv],0,0)
@@ -163,14 +165,20 @@ priv fn end_canvas12(g:Graphics) -> bool needs {Win,Com,std.Unsafe} {
         log("error=D3D12-scene-fence hr=${Com.unlock(slot(d.device,37),d.device)}")
         return false
     }
-    if failed(Com.unlock(slot(list,9),list),"D3D12-scene-end") {return false}
+    if failed(Com.unlock(slot(list,9),list),"D3D12-scene-end") || !trace_check12(s.trace,d.device) {return false}
     let started=std.perf.now_ns()
     Com.dx_array(slot(d.queue,10),d.queue,1,[list])
-    if !wait_for_draw12(d,last+1) {Com.begin(slot(d.device,58),d.device);return false}
+    if !wait_for_draw12(d,last+1) {
+        // Preserve the original removal reason. Only cancel a still-live
+        // device when the wait itself failed, before releasing resources.
+        if Com.unlock(slot(d.device,37),d.device)>=0 {Com.begin(slot(d.device,58),d.device)}
+        return false
+    }
     let wait=std.perf.now_ns()-started
     s.wait_ns+=wait
     s.peak_ns=std.num.max(s.peak_ns,wait)
     s.draws+=1
+    drop_photos12(mut s)
     s.list=0
     scene_write(g.scene,s)
     true

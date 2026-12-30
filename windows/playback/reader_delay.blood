@@ -24,3 +24,10 @@ priv fn allow_scene12(device:u64) -> bool needs {Win,Com,std.Unsafe} {
 }
 
 priv fn allow_adapter12(flags:u64) -> bool {flags&2==0}
+
+// Only the separate probe has a command trace or a D3D12 debug interface.
+@derive(Copy)
+priv struct SceneTrace12 {}
+priv fn trace_reset12(mut _trace:SceneTrace12) {}
+priv fn trace_layer12(mut _trace:SceneTrace12,_layer:u64) {}
+priv fn trace_check12(_trace:SceneTrace12,_device:u64) -> bool {true}

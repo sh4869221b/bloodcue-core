@@ -3,6 +3,8 @@ namespace player
 // Probe binary only. Read just the synthetic application's BGRA back
 // buffer between EndDraw and Present. Never capture desktop or web data.
 priv extern service FrameRead {
+    @indirect fn debug12(fp:u64,iid:Guid,@ptr mut out:[u64]) -> i32
+    @indirect fn enable12(fp:u64,settings:u64,enable:u32)
     @indirect fn copy12(fp:u64,list:u64,@ptr dst:[u64],x:u32,y:u32,z:u32,@ptr src:[u64],box:u64)
     @indirect fn map12(fp:u64,buffer:u64,index:u32,@ptr range:[u64],@ptr mut data:[u64]) -> i32
     @indirect fn unmap12(fp:u64,buffer:u64,index:u32,@ptr range:[u64])
