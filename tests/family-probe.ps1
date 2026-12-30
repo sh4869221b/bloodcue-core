@@ -86,10 +86,20 @@ function Invoke-ContractTrial {
         }
         if ($Step -in 'select','unsupported','restart','select-native','unsupported-native','nonflat','scene','restore' -or ($Step -eq 'resize' -and $Direct12Resize)) {
             foreach ($line in $trace -split '\r?\n') {
-                if ($line -cmatch '^(renderer=|display=|error=|candidate=|support=|texture=|h264=|recovery=)') { Write-Host "$Name $line" }
+                if ($line -cmatch '^(renderer=|display=|error=|candidate=|support=|texture=|h264=|recovery=|dred=)') { Write-Host "$Name $line" }
                 if ($line -cmatch '^event=tick ') {
                     $clock = $line.Split(' ') | Where-Object { $_ -cmatch '^(?:rate_pct|media_ms|audio_ms|played|submitted_out|queued|underruns)=\d+$' }
                     Write-Host "$Name audio_sample $clock"
+                }
+            }
+            if ($Step -eq 'scene') {
+                # Only the synthetic recovery test explicitly removes its device.
+                # The startup-only hardware probe must never manufacture a loss.
+                $sceneLog = @($trace -split '\r?\n')
+                if ($sceneLog -cnotcontains 'probe=scene-intentional-device-removal' -or
+                    !($sceneLog -cmatch '^dred=device hr=-\d+$') -or
+                    !($sceneLog -cmatch '^dred=(?:breadcrumbs hr=|unavailable reason=device)')) {
+                    throw 'Missing removal diagnostics for the synthetic D3D12 scene'
                 }
             }
             if ($Step -eq 'nonflat') {
