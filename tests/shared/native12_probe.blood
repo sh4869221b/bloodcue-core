@@ -297,7 +297,7 @@ priv fn test_frame12(mut app:App,path:str) -> bool needs {Win,Callbacks,Com,Fram
 }
 
 priv fn native_window(g:Graphics) -> bool {
-    g.scene!=0 && g.dx12.device!=0 && g.dx12.device11==0 && g.dev==0 && g.ctx==0 && g.manager==0 && g.d2d==0 && g.rt==0
+    g.scene!=0 && g.dx12.device!=0 && g.dev==0 && g.ctx==0 && g.manager==0 && g.d2d==0 && g.rt==0
 }
 
 // At 1:1, even x and vertically constant chroma have an exact independent
@@ -456,7 +456,7 @@ priv fn run_scene12(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,Frame
     let settings=child_hwnd(app,SETTINGS)
     log("probe=scene-intentional-device-removal")
     Com.begin(slot(app.g.dx12.device,58),app.g.dx12.device)
-    report_removed12(app.g.dx12.device,app.g.dx12.lists[0],SceneTrace12 {})
+    report_removed12(app.g.dx12.device,app.g.dx12.list,SceneTrace12 {})
     if !draw_main(mut app,Win.ticks()) || !app.g.fallback || active_renderer(app.g)!=.D3D11 ||
         !app.p.v.recovering || app.g.requested!=.Native12 {log("probe=scene-removal");return false}
     let began=Win.ticks()

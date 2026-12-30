@@ -150,7 +150,6 @@ priv extern service Win {
     fn media_type(@ptr mut arg0: [u64]) -> i32 = "MFCreateMediaType"
     fn wave(arg0: u64, @ptr mut arg1: [u64], @ptr mut arg2: [u32], arg3: u32) -> i32 = "MFCreateWaveFormatExFromMFMediaType"
     fn free_wave(arg0: u64) = "CoTaskMemFree"
-    fn device_only(adapter:u64,kind:u32,module:u64,flags:u32,levels:u64,count:u32,sdk:u32,@ptr mut dev:[u64],level:u64,@ptr mut ctx:[u64]) -> i32 = "D3D11CreateDevice"
     fn device(arg0: u64, arg1: u32, arg2: u64, arg3: u32, arg4: u64, arg5: u32, arg6: u32, @ptr arg7: [u64], @ptr mut arg8: [u64], @ptr mut arg9: [u64], arg10: u64, @ptr mut arg11: [u64]) -> i32 = "D3D11CreateDeviceAndSwapChain"
     fn d2d(arg0: u32, arg1: Guid, arg2: u64, @ptr mut arg3: [u64]) -> i32 = "D2D1CreateFactory"
     fn dwrite(arg0: u32, arg1: Guid, @ptr mut arg2: [u64]) -> i32 = "DWriteCreateFactory"
@@ -253,17 +252,15 @@ priv extern service Com {
     @indirect fn map12(fp:u64,resource:u64,index:u32,@ptr range:[u64],@ptr mut address:[u64]) -> i32
     @indirect fn unmap12(fp:u64,resource:u64,index:u32,@ptr range:[u64])
     @indirect fn video_reset(fp:u64,list:u64,allocator:u64) -> i32
-    // DXGI, D3D11.4, D3D12 and D3DCompiler. D3D12 exports are optional
-    // and resolved only for the selected experimental main-window path.
-    @indirect fn swap_hwnd(fp:u64,factory:u64,device_or_queue:u64,hwnd:u64,@ptr desc:[u32],fullscreen:u64,restrict_to:u64,@ptr mut swap:[u64]) -> i32
+    // DXGI, D3D12 and D3DCompiler. D3D12 exports are optional
+    // and resolved only for the selected experimental renderer.
+    @indirect fn swap_hwnd(fp:u64,factory:u64,queue:u64,hwnd:u64,@ptr desc:[u32],fullscreen:u64,restrict_to:u64,@ptr mut swap:[u64]) -> i32
     @indirect fn dx_device(fp:u64,adapter:u64,level:u32,iid:Guid,@ptr mut out:[u64]) -> i32
     @indirect fn dx_create(fp:u64,dev:u64,@ptr desc:[u32],iid:Guid,@ptr mut out:[u64]) -> i32
     @indirect fn dx_pipeline(fp:u64,dev:u64,@ptr desc:[u64],iid:Guid,@ptr mut out:[u64]) -> i32
     @indirect fn dx_root(fp:u64,dev:u64,node:u32,code:u64,bytes:u64,iid:Guid,@ptr mut out:[u64]) -> i32
     @indirect fn dx_list(fp:u64,dev:u64,node:u32,kind:u32,allocator:u64,pso:u64,iid:Guid,@ptr mut out:[u64]) -> i32
     @indirect fn dx_texture(fp:u64,dev:u64,@ptr heap:[u32],flags:u32,@ptr desc:[u64],state:u32,clear:u64,iid:Guid,@ptr mut out:[u64]) -> i32
-    @indirect fn dx_handle(fp:u64,dev:u64,object:u64,attrs:u64,access:u32,name:u64,@ptr mut out:[u64]) -> i32
-    @indirect fn dx_open(fp:u64,dev:u64,handle:u64,iid:Guid,@ptr mut out:[u64]) -> i32
     @indirect fn dx_fence(fp:u64,dev:u64,initial:u64,flags:u32,iid:Guid,@ptr mut out:[u64]) -> i32
     @indirect fn dx_sync(fp:u64,queue:u64,fence:u64,value:u64) -> i32
     @indirect fn dx_event(fp:u64,fence:u64,value:u64,event:u64) -> i32

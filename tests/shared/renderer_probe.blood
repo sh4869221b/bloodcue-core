@@ -1,7 +1,7 @@
 namespace player
 
 priv fn load_direct12() -> u64 needs {Win} {
-    if env("BLOODCUE_RENDER_STEP")=="unsupported" {return 0}
+    if env("BLOODCUE_RENDER_STEP")=="missing-runtime" {return 0}
     Win.load_dll(wide("d3d12.dll"),0,0x800)
 }
 
@@ -44,10 +44,10 @@ priv fn read_buffer12(d:Direct12,back:u64,w:u32,h:u32) -> Vec<u8> needs {Win,Com
     move pixels
 }
 
-priv fn check_final_pixels(mut app:App,mode:Renderer,mut captures:Vec<Vec<u8>>) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+priv fn check_reference11(mut app:App) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
     if app.p.t.state!=.Paused || !app.m.demo || !app.m.config.offline || !no_browser(app) {return false}
-    if active_renderer(app.g)!=mode || app.p.t.media!=5*bloodcue.SECOND || app.m.full {return false}
-    // Hold pointer, focus and transient UI constant across device recovery.
+    if active_renderer(app.g)!=.D3D11 || app.p.t.media!=5*bloodcue.SECOND || app.m.full {return false}
+    // Hold pointer, focus and transient UI constant across repeated renders.
     app.s.focus=0
     app.s.hot=0
     app.s.down=0
@@ -65,51 +65,45 @@ priv fn check_final_pixels(mut app:App,mode:Renderer,mut captures:Vec<Vec<u8>>) 
         app.s.width=app.g.px.to_f32()/scale
         app.s.height=app.g.py.to_f32()/scale
     }
-    let seen=0u32
     let previous=0u32
     for i in 0..2u64 {
         app.s.palette=if i==0 {Theme {}} else {light_palette()}
         app.s.scale=if i==0 {1.0f32} else {1.5f32}
         app.s.width=app.g.px.to_f32()/app.s.scale
         app.s.height=app.g.py.to_f32()/app.s.scale
-        if !draw_main(mut app,Win.ticks()) || active_renderer(app.g)!=mode || app.p.overlay.active.len()==0 {return false}
-        let swap=app.g.swap
-        if mode==.D3D12 {
-            let index=Com.dx_index(slot(swap,36),swap)
-            if index>=2 || !submit_frame12(app.g.dx12,swap) {return false}
-            let result=read_buffer12(app.g.dx12,app.g.dx12.buffers[index.to_u64()],app.g.px,app.g.py)
-            if result.len()==0 || result!=read_frame(app.g) {log("probe=render-pixel-mismatch");return false}
-            let crc=std.hash.crc32c(result)
-            if i>0 && crc==previous {return false}
-            log("probe=render-pass-$i-buffer-$index-crc-$crc")
-            previous=crc
-            seen|=1u32<<index
-            captures.push(move result)
-        } else {
-            // The reference is a real D3D11 swap buffer after the recovery.
-            // Compare every byte, including the video, comments and controls.
-            if captures.len()!=2 || captures[i]!=read_frame(app.g) {
-                log("probe=render-reference-mismatch-$i")
-                return false
-            }
-            if env("BLOODCUE_SAVE_FRAMES")=="1" {
-                let scale=100+50*i
-                let file=join_path(app.m.profile,"frame-$scale-${app.g.px}x${app.g.py}.bgra")
-                if !atomic_write(file,captures[i],.Create) {return false}
-            }
+        let tick=Win.ticks()
+        if !draw_main(mut app,tick) || active_renderer(app.g)!=.D3D11 || app.p.overlay.active.len()==0 {return false}
+        let result=read_frame(app.g)
+        if result.len()==0 || result.len()!=4*app.g.px.to_u64()*app.g.py.to_u64() ||
+            !draw_main(mut app,tick) || result!=read_frame(app.g) {log("probe=render-reference-mismatch-$i");return false}
+        let crc=std.hash.crc32c(result)
+        if i>0 && crc==previous {return false}
+        previous=crc
+        log("probe=render-reference-$i-crc-$crc")
+        if env("BLOODCUE_SAVE_FRAMES")=="1" {
+            let scale=100+50*i
+            let file=join_path(app.m.profile,"frame-$scale-${app.g.px}x${app.g.py}.bgra")
+            if !atomic_write(file,result,.Create) {return false}
         }
+        let swap=app.g.swap
         if Com.present(slot(swap,8),swap,1,0)!=0 {return false}
     }
-    mode==.D3D11 || seen==3
+    true
 }
 
 priv fn select_renderer(mut app:App,desired:Renderer) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     let active=active_renderer(app.g)
-    let id=match desired {.D3D11=>RENDERER_ID,.D3D12=>RENDERER_ID+1,.Native12=>RENDERER_ID+2}
+    let id=if desired==.D3D11 {RENDERER_ID} else {RENDERER_ID+1}
     if !child_shortcut(mut app,188,SETTINGS) || !child_click(mut app,SETTINGS,TAB_ID) ||
-        !child_click(mut app,SETTINGS,id) || !close_child(mut app,SETTINGS) {return false}
+        !child_click(mut app,SETTINGS,id) {return false}
+    let i=child_index(app,SETTINGS)
+    if i>=app.windows.len() || !in_window(app.windows[i].s,RENDERER_ID) ||
+        !in_window(app.windows[i].s,RENDERER_ID+1) || in_window(app.windows[i].s,RENDERER_ID+2) ||
+        !close_child(mut app,SETTINGS) {return false}
     let doc=open_doc(app.renderer_file.path,1024)
-    doc.writable && load_renderer(mut doc)==desired && app.renderer==desired && active_renderer(app.g)==active
+    let pref=renderer_preference(mut doc)
+    doc.writable && doc.raw==renderer_json(desired) && !pref.migrate && pref.mode==desired &&
+        app.renderer==desired && active_renderer(app.g)==active
 }
 
 priv fn check_seek_start(mut app:App) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
@@ -135,35 +129,15 @@ priv fn check_seek_start(mut app:App) -> bool needs {Win,Callbacks,Com,FrameRead
     true
 }
 
-priv fn render_restart(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
-    if app.renderer!=.D3D12 || active_renderer(app.g)!=.D3D12 || app.g.fallback {return false}
+priv fn render_baseline(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
     if !probe_audio_clock(mut app,q.media) {log("probe=render-audio-failed");return false}
-    if !check_seek_start(mut app) {log("probe=render-seek-start-failed");return false}
     if !contract_settings_resize(mut app) {log("probe=render-resize-failed");return false}
     if !contract_moving_windows(mut app) {log("probe=render-windows-failed");return false}
     if !contract_transport(mut app) {log("probe=render-transport-failed");return false}
-    let captures:Vec<Vec<u8>>=[]
     if !attempt_seek(mut app,5*bloodcue.SECOND) || !size_player(mut app,1099,693) ||
-        !check_final_pixels(mut app,.D3D12,mut captures) {return false}
-    log("contract=renderer-both-buffers-exact")
-    let device=app.g.dev
-    let picture=app.g.surface.texture
-    let reader=app.p.v.reader
-    let voice=app.p.a.voice
-    // Force the real D3D12 device into its removed state. Recovery has to
-    // happen through draw_main, retaining the reader, picture and clock.
-    Com.begin(slot(app.g.dx12.device,58),app.g.dx12.device)
-    if !draw_main(mut app,Win.ticks()) || !app.g.fallback || active_renderer(app.g)!=.D3D11 ||
-        app.g.dev!=device || app.g.surface.texture!=picture || app.p.v.reader!=reader ||
-        app.p.a.voice!=voice || app.p.t.media!=5*bloodcue.SECOND || app.renderer!=.D3D12 {return false}
-    if !check_final_pixels(mut app,.D3D11,mut captures) {return false}
-    log("contract=renderer-d3d11-d3d12-exact")
-    let count=swap_count(app.g)
-    let uploaded=app.p.v.uploaded
-    if !test_key(mut app,app.s.hwnd,32) || !advance_test(mut app,460) ||
-        swap_count(app.g)<=count || app.p.v.uploaded<=uploaded || app.p.t.media<=5*bloodcue.SECOND {return false}
-    log("contract=renderer-fallback-and-resume")
-    select_renderer(mut app,.D3D11)
+        !check_reference11(mut app) {return false}
+    log("contract=renderer-d3d11-pixels")
+    true
 }
 
 // The same 1080p60 fixtures, profile, timed exit and arrow-key seeks as
@@ -197,7 +171,7 @@ priv fn renderer_probe(q:Launch,step:str) -> u8 needs {Win,Callbacks,Com,FrameRe
     if (step=="hardware" || startup) && (!atomic_write(join_path(q.profile,"settings.json"),
         std.json.encode(Settings {offline:true,muted:true}),.Create) ||
         !atomic_write(join_path(q.profile,"renderer.json"),renderer_json(.Native12),.Create)) {return 91u8}
-    if step=="select" && !atomic_write(join_path(q.profile,"settings.json"),
+    if step=="baseline" && !atomic_write(join_path(q.profile,"settings.json"),
         std.json.encode(Settings {offline:true}),.Create) {return 91u8}
     let app=App {}
     if (try setup(mut app,q)) is .Err(_) {return 92u8}
@@ -218,21 +192,18 @@ priv fn renderer_probe(q:Launch,step:str) -> u8 needs {Win,Callbacks,Com,FrameRe
         app.m.pending_demo=true
     }
     if !wait_playing(mut app) || !no_browser(app) {return 93u8}
-    let native=app.renderer==.D3D11 && active_renderer(app.g)==.D3D11 && !app.g.fallback
+    let default11=app.renderer==.D3D11 && active_renderer(app.g)==.D3D11 && !app.g.fallback
     let passed=match step {
         "hardware"=>hardware_probe12(mut app,q,0)
-        "select"=>native && select_renderer(mut app,.D3D12)
-        "unsupported"=>app.renderer==.D3D12 && active_renderer(app.g)==.D3D11 &&
-            app.g.fallback && swap_count(app.g)>0 && app.p.v.uploaded>=2
-        "restart"=>render_restart(mut app,q)
+        "baseline"=>default11 && app.renderer_file.raw=="" && render_baseline(mut app,q)
+        "select-native"=>default11 && select_renderer(mut app,.Native12)
+        "missing-runtime" | "unsupported-native"=>app.renderer==.Native12 && active_renderer(app.g)==.D3D11 &&
+            app.g.fallback && swap_count(app.g)>0 && app.p.v.uploaded>=2 && !(app.p.v.path is .Native12)
         "nonflat"=>app.renderer==.Native12 && active_renderer(app.g)==.D3D11 && app.g.fallback &&
             app.m.demo && basename(app.m.media)=="nonflat.mp4" && app.p.v.ready && app.p.v.uploaded>=2 &&
             !(app.p.v.path is .Native12) && swap_count(app.g)>0 && attempt_seek(mut app,bloodcue.SECOND) &&
             advance_test(mut app,250) && app.p.v.pts>=bloodcue.SECOND
-        "select-native"=>native && select_renderer(mut app,.Native12)
-        "unsupported-native"=>app.renderer==.Native12 && active_renderer(app.g)==.D3D11 &&
-            app.g.fallback && swap_count(app.g)>0 && app.p.v.uploaded>=2
-        "restore"=>native && app.renderer_file.raw!=""
+        "restore"=>default11 && app.renderer_file.raw==renderer_json(.D3D11)
         _=>false
     }
     if !passed || !no_browser(app) {return 94u8}

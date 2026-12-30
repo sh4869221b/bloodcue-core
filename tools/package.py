@@ -61,12 +61,16 @@ def check_entry(blob, label):
         if marker in blob or marker.decode().encode("utf-16-le") in blob:
             raise ValueError("Inspection or scripting feature in application entry")
     folded = blob.lower()
+    for marker in (b"FinalRoot", b"D3D12-shared-fence", b"D3D12-share", b"D3D11-Signal", b"D3D11-open"):
+        if marker.lower() in folded:
+            raise ValueError(f"Retired renderer component {marker!r}")
     toolchain = re.search(r'toolchain: "([0-9]+\.[0-9]+\.[0-9]+)"', (ROOT / "workspace.blood").read_text())
     if not toolchain:
         raise ValueError("Missing Blood version in workspace")
     for marker in (f"Blood {toolchain[1]}".encode("ascii"), b"session.v1", b"CryptProtectData", b"CryptUnprotectData",
                    b"account.nicovideo.jp", b"UIAutomationCore.DLL", b"D3D12CreateDevice",
-                   b"D3DCompile", b"SV_VertexID", b"renderer.json"):
+                   b"D3DCompile", b"SV_VertexID", b"renderer.json", b"D3D12Native", b"VIDEO_DECODE_SUPPORT",
+                   b"scene_video"):
         if marker.lower() not in folded:
             raise ValueError(f"Missing common player component {marker!r}")
     for marker, target in ((b"delivery.domand.nicovideo.jp", "Stream"),

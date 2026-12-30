@@ -150,7 +150,6 @@ Package {
         "MFCreateMediaType",
         "MFCreateWaveFormatExFromMFMediaType",
         "CoTaskMemFree",
-        "D3D11CreateDevice",
         "D3D11CreateDeviceAndSwapChain",
         "D2D1CreateFactory",
         "DWriteCreateFactory",

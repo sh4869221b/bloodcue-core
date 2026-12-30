@@ -155,7 +155,7 @@ priv fn scene_pipeline12(dev:u64,mut passes:Passes12) -> bool needs {Win,Com,std
         let ps=scene_shader12(compile,pixels[i],"ps_5_0")
         if ps==0 {return false}
         defer {release(ps)}
-        let desc=final_pipeline(passes.roots[i],Com.dx_word(slot(vs,3),vs),Com.dx_word(slot(vs,4),vs),
+        let desc=scene_pipeline_desc12(passes.roots[i],Com.dx_word(slot(vs,3),vs),Com.dx_word(slot(vs,4),vs),
             Com.dx_word(slot(ps,3),ps),Com.dx_word(slot(ps,4),ps))
         if i!=1 {
             // Straight source alpha over an opaque render target.

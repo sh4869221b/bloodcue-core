@@ -3,12 +3,13 @@ namespace player
 // No D3D11 adapter discovery or D2D swap target on this branch. The
 // player chooses the adapter once, including on multi-GPU systems.
 priv fn choose_native12(mut g:Graphics) -> bool needs {Win,Com,std.Unsafe} {
-    if TARGET_ARM64 {return false}
+    if TARGET_ARM64 {log("error=D3D12-unsupported-architecture");return false}
     g.dx12.module=load_direct12()
-    if g.dx12.module==0 {return false}
+    if g.dx12.module==0 {log("error=no-D3D12-runtime");return false}
     let create=Win.proc_address(g.dx12.module,"D3D12CreateDevice\0")
     let p:[u64;1]=[0]
-    if create==0 || Win.dxgi_factory(IID_IDXGIFactory2,mut p)<0 {return false}
+    if create==0 {log("error=no-D3D12-create-device");return false}
+    if failed(Win.dxgi_factory(IID_IDXGIFactory2,mut p),"D3D12-DXGI-factory") {return false}
     let factory=p[0]
     defer {release(factory)}
     for i in 0..16u64 {
@@ -98,7 +99,7 @@ priv fn canvas_buffers12(mut d:Direct12,swap:u64) -> bool needs {Win,Com,std.Uns
     if failed(Com.out_guid(slot(dev,9),dev,0,IID_ID3D12CommandAllocator,mut p),"D3D12-scene-allocator") {return false}
     d.allocator=p[0]
     if failed(Com.dx_list(slot(dev,12),dev,0,0,d.allocator,d.pipeline,IID_ID3D12GraphicsCommandList,mut p),"D3D12-scene-list") {return false}
-    d.lists[0]=p[0]
+    d.list=p[0]
     Com.unlock(slot(p[0],9),p[0])>=0
 }
 
@@ -127,7 +128,7 @@ priv fn begin_canvas12(g:Graphics,scale:f32,bg:u32) needs {Com,std.Unsafe} {
     if s.broken {return}
     if s.list!=0 || s.photo_count!=0 {scene_failure(g.scene);return}
     let d=g.dx12
-    let list=d.lists[0]
+    let list=d.list
     let index=Com.dx_index(slot(g.swap,36),g.swap).to_u64()
     if index>=2 || list==0 || Com.unlock(slot(d.allocator,8),d.allocator)<0 ||
         Com.draw_reset(slot(list,10),list,d.allocator,d.pipeline)<0 {scene_failure(g.scene);return}

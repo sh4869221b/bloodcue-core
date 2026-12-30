@@ -2,7 +2,7 @@ namespace player
 
 priv fn draw_main(mut app:App,now:u64) -> bool needs { Win,Com,std.Unsafe } {
     if draw_scene(mut app,now) {return true}
-    recover_renderer(mut app,"draw") && draw_scene(mut app,now)
+    recover_native12(mut app,"draw") && draw_scene(mut app,now)
 }
 
 priv fn draw_scene(mut app:App,now:u64) -> bool needs {Win,Com,std.Unsafe} {

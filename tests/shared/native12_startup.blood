@@ -71,7 +71,7 @@ priv fn startup_probe12(mut app:App,ci:bool) -> bool needs {Win,Callbacks,Com,Fr
     if !native_window(app.g) || app.g.fallback || app.renderer!=.Native12 || !app.m.config.offline ||
         !app.m.config.muted || !refresh_player_size(mut app) || !native_window(app.g) {return false}
     let dev=app.g.dx12.device
-    let list=app.g.dx12.lists[0]
+    let list=app.g.dx12.list
     // Keep the old device queryable even if draw_main has already
     // replaced the renderer with D3D11. Stop after the first failure.
     let _=Com.release(slot(dev,1),dev)

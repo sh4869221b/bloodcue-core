@@ -1,4 +1,4 @@
-"""Compare the packaged Windows player at 1x and 2x with two or three renderers.
+"""Check D3D11 at 1x and 2x. Add --native to compare it with D3D12 Video.
 
 Uses only generated profiles and offline media. No release download or login.
 A presentation, a completed D3D12 draw and a new video frame are distinct.
@@ -14,21 +14,15 @@ import tempfile
 import daily
 
 
-MODES = ("D3D11", "D3D12")
 NATIVE = "D3D12Native"
+MODES = ("D3D11", NATIVE)
 TIMINGS = ("decode_completed", "decode_wait_us", "decode_peak_us", "read_peak_us", "draw_wait_us",
            "draw_peak_us", "present_us", "present_peak_us", "native_draws", "glyph_runs")
 
 
-def trial_order(repeat, speed, native):
-    """Rotate first/middle/last positions, then reverse for another three blocks."""
-    if not native:
-        return MODES if (repeat + speed) % 2 else tuple(reversed(MODES))
-    modes = MODES + (NATIVE,)
-    if (repeat // 3 + speed) % 2 == 0:
-        modes = tuple(reversed(modes))
-    offset = repeat % 3
-    return modes[offset:] + modes[:offset]
+def trial_order(repeat, speed):
+    """Alternate the first renderer for each run and each playback speed."""
+    return MODES if (repeat + speed) % 2 else tuple(reversed(MODES))
 
 
 def native_surfaces(rows, device):
@@ -115,6 +109,8 @@ def native_seeks(rows):
 
 
 def pipeline_details(rows, requested, check_native=False, require_hardware=False):
+    if requested not in MODES:
+        raise ValueError("Unexpected renderer request")
     devices = [r for r in rows if "renderer" in r]
     pipelines = [r for r in rows if "pipeline" in r]
     if len(devices) != 1 or len(pipelines) != 1:
@@ -135,7 +131,7 @@ def pipeline_details(rows, requested, check_native=False, require_hardware=False
         raise ValueError(f"Unexpected renderer {device}")
     native = active == NATIVE
     compose = "D3D12" if native else "D2D"
-    present = "D3D11" if active == "D3D11" else "D3D12"
+    present = "D3D12" if native else "D3D11"
     legacy = "false" if native else "true"
     if (any((r["compose"], r["present"]) != (compose, present) for r in (device, pipeline))
             or device["d3d11_device"] != legacy or device["d2d_target"] != legacy):
@@ -214,14 +210,14 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
             raise ValueError(f"Missing comment track or stale comment clock {row}")
         if (present <= 0 or (frames and present <= frames[-1][0])
                 or (renderer == "D3D11" and fence != 0)
-                or (renderer != "D3D11" and (not 0 < fence < 2**64-1 or (frames and fence <= frames[-1][1])))):
+                or (renderer == NATIVE and (not 0 < fence < 2**64-1 or (frames and fence <= frames[-1][1])))):
             raise ValueError(f"Invalid presentation {row}")
         if target is not None:
             # Each mode traces the first post-seek image. D3D12 also
             # defers the primed voice until after its first Present.
             if not target - 150 <= pts <= target + 1500:
                 raise ValueError("Seeked video did not reach the requested position")
-            if renderer != "D3D11" and row["voice"] == "true":
+            if renderer == NATIVE and row["voice"] == "true":
                 if row.get("seek_start") != "true" or media != target or not 0 <= target - pts <= 100:
                     raise ValueError("D3D12 seek voice did not start at the first presented image")
             landed.append(pts)
@@ -275,7 +271,9 @@ def run(args):
         trials = []
         for repeat in range(args.runs):
             for speed in (1, 2):
-                modes = (NATIVE,) if args.check_native else trial_order(repeat, speed, args.native)
+                modes = (NATIVE,) if args.check_native else ("D3D11",)
+                if args.native:
+                    modes = trial_order(repeat, speed)
                 for mode in modes:
                     label = f"{args.product}-{repeat + 1}-{speed}x-{mode}"
                     print("trial", label, flush=True)
@@ -333,7 +331,7 @@ def main():
     parser.add_argument("sha256", help="Expected SHA-256 of that ZIP")
     parser.add_argument("--motion", nargs=2, metavar=("CLIP", "SHA256"), help="Alternate fixture from perf/motion.py")
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--native", action="store_true", help="Require all three renderers including D3D12 Video")
+    modes.add_argument("--native", action="store_true", help="Compare D3D11 and D3D12 Video, rejecting fallback")
     modes.add_argument("--check-native", action="store_true", help="Check the native request alone, allowing explicit unsupported-adapter fallback")
     parser.add_argument("--software", action="store_true", help="Force CPU video decoding only")
     parser.add_argument("--require-hardware", action="store_true", help="Reject software or unidentified DXGI adapters")

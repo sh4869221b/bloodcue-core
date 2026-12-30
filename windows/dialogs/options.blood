@@ -103,11 +103,11 @@ priv fn draw_settings(mut d: Dialog, app: App, body: Rect, tab: SettingsTab) nee
         switch_row(mut d.s,PAUSE_DIALOGS,y+448.0,"BloodCue の別ウィンドウを開いている間は再生を一時停止する",c.pause_dialogs,true)
         draw_source_options(mut d.s,app.m,y+494.0)
         let backend_y=y+494.0+SOURCE_OPTION_HEIGHT
-        option_title(mut d.s,backend_y,"描画方式   ·   D3D12 は実験版   ·   再起動後に反映")
-        let selected=match app.renderer {.D3D11=>0u64,.D3D12=>1u64,.Native12=>2u64}
-        choice_bar(mut d.s,backend_y+31.0,["D3D11（既定）","D3D12 混合","D3D12 ネイティブ"],RENDERER_ID,selected)
+        option_title(mut d.s,backend_y,"描画方式   ·   再起動後に反映")
+        let selected=match app.renderer {.D3D11=>0u64,.Native12=>1u64}
+        choice_bar(mut d.s,backend_y+31.0,["D3D11（既定）","D3D12（実験版）"],RENDERER_ID,selected)
         option_hint(mut d.s,backend_y+68.0,renderer_status(app.g))
-        option_hint(mut d.s,backend_y+93.0,if app.renderer_file.writable {"混合は最終描画のみ。ネイティブは H.264 対応 GPU が必要。非対応時は D3D11"} else {"描画設定を読み込めないため、元のファイルを保護しています"})
+        option_hint(mut d.s,backend_y+93.0,if app.renderer_file.writable {"D3D12 は H.264 対応 GPU が必要です。非対応時は D3D11 に戻ります"} else {"描画設定を読み込めないため、元のファイルを保護しています"})
     } else if tab == .Rates {
         option_title(mut d.s,y,"再生速度   ${bloodcue.speed_text(c.speed)}×")
         option_hint(mut d.s,y+27.0,"音程を保って再生します。0.5 ～ 2 倍を小数第 2 位まで指定できます")
@@ -194,14 +194,14 @@ priv fn apply_goal(mut app:App,mut d:Dialog,n:u64) needs {Win,Com,std.Unsafe} {
 priv fn option_action(mut app: App, mut d: Dialog, id: u64, tab: SettingsTab) needs {Win,Callbacks,Com,std.Unsafe} {
     if tab==.General && choose_source_option(mut app,id) is .Some(note) {
         say(mut d,note,false)
-    } else if tab==.General && id>=RENDERER_ID && id<=RENDERER_ID+2 {
-        let next=if id==RENDERER_ID {Renderer.D3D11} else if id==RENDERER_ID+1 {Renderer.D3D12} else {Renderer.Native12}
+    } else if tab==.General && id>=RENDERER_ID && id<=RENDERER_ID+1 {
+        let next=if id==RENDERER_ID {Renderer.D3D11} else {Renderer.Native12}
         if !save_doc(mut app.renderer_file,renderer_json(next)) {
             say(mut d,"描画設定を保存できません。変更は反映されません",true)
             return
         }
         app.renderer=next
-        say(mut d,"次回起動時の描画を ${renderer_name(next)} に設定しました",false)
+        say(mut d,"次回起動時の描画を ${renderer_label(next)} に設定しました",false)
         return
     } else if id>=THEME_ID && id<THEME_ID+3 {
         app.m.config.theme=id-THEME_ID

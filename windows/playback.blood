@@ -14,14 +14,11 @@ priv struct FrameCost {
     draw:u64=0
     end_draw:u64=0
     present:u64=0
-    submit12:u64=0
 }
 
 priv struct Stats {
     started: u64 = 0
     last: u64 = 0
-    submit_ns:u64=0
-    submit_peak_ns:u64=0
     present_ns:u64=0
     present_peak_ns:u64=0
     next_report: u64 = 0
@@ -176,13 +173,11 @@ priv fn prime_seek(mut p: Playback, mut g: Graphics, target: u64) -> bool needs 
     p.seek_voice_pending=false
     if !prepare_seek(mut p,mut g,target) {return false}
     if p.t.source == .Voice && p.t.state == .Playing {
-        // A D3D12 draw may have to wait for the shared texture and for
-        // Present. Keep the primed voice stopped until the new image is
-        // submitted successfully, just as we do at initial movie startup.
-        if g.dx12.device!=0 {p.seek_voice_pending=true}
+        // Start the primed voice only after the first native image is presented.
+        if g.scene!=0 {p.seek_voice_pending=true}
         else if !play_audio(mut p.a,true) {lose_audio(mut p)}
     }
-    // Sample the first post-seek Present for all three renderers.
+    // Sample the first post-seek Present for both renderers.
     if p.stats.trace {p.stats.next_report=0}
     update_title(p)
     report(p,"seek")
@@ -214,8 +209,6 @@ priv fn record_interval(mut s:Stats,now:u64,playing:bool) {
         }
     }
     if s.trace {
-        s.submit_ns+=s.cost.submit12
-        s.submit_peak_ns=std.num.max(s.submit_peak_ns,s.cost.submit12)
         s.present_ns+=s.cost.present
         s.present_peak_ns=std.num.max(s.present_peak_ns,s.cost.present)
         s.cost=FrameCost {}

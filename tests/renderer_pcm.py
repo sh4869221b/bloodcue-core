@@ -34,21 +34,23 @@ def main():
                 label = f"{binary}-{speed}x-{mode}"
                 trace = []
                 try:
-                    row = daily.play(exe, args.product, movie, root / label, speed, True, seek=True,
+                    row = daily.play(exe, args.product, movie, root / label, speed, mode == "D3D11", seek=True,
                                      renderer=mode, trace=trace, pcm_probe=True)
                     if ("engine=synthetic-pcm-clock" not in trace or "contract=renderer-hd-pcm" not in trace
                             or row["audio"] != "true" or row["underruns"] != 0):
                         raise ValueError("Synthetic clock, pitch or audio queue check failed")
-                    observed = renderer.inspect_trace(trace, mode, expected_cues=row["cues"], require_audio=True)
+                    observed = renderer.inspect_trace(trace, mode, expected_cues=row["cues"], require_audio=True,
+                                                      check_native=mode == renderer.NATIVE)
                 finally:
                     for line in trace:
-                        if line.startswith(("renderer=", "display=", "probe=pcm-clock-", "event=seek ",
+                        if line.startswith(("renderer=", "display=", "probe=pcm-clock-", "event=seek ", "pipeline=", "error=",
                                             "engine=synthetic-pcm-clock", "contract=renderer-hd-pcm")):
                             print(label, line, flush=True)
                         elif line.startswith("event=tick "):
                             fields = daily.fields(line)
                             print(label, "queue", fields["queued"], "underruns", fields["underruns"], flush=True)
-                print("verified-synthetic-pcm", label, json.dumps(observed), flush=True)
+                status = "confirmed-fallback-pcm" if observed["fallback"] else "verified-synthetic-pcm"
+                print(status, label, json.dumps(observed), flush=True)
 
 
 if __name__ == "__main__":

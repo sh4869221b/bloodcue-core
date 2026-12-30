@@ -184,7 +184,7 @@ class Renderer(unittest.TestCase):
             for name, audible in (("BloodCueLocal.exe", False), ("BloodCueLocalProbe.exe", True)):
                 with self.assertRaisesRegex(ValueError, "Synthetic PCM"):
                     daily.play(root / name, "Local", None, root / "profile", 2, True, seek=True,
-                               renderer="D3D12", audible=audible, pcm_probe=True)
+                               renderer=renderer.NATIVE, audible=audible, pcm_probe=True)
                 self.assertFalse((root / "profile").exists())
 
     def test_synthetic_hls_needs_the_stream_probe_and_isolated_inputs(self):
@@ -201,7 +201,7 @@ class Renderer(unittest.TestCase):
         import json
         with tempfile.TemporaryDirectory() as temp:
             for product, folder in (("Stream", "BloodCueStream"), ("Local", "NiconeonBlood")):
-                for mode in (None, "D3D11", "D3D12", renderer.NATIVE):
+                for mode in (None, *renderer.MODES):
                     root = Path(temp) / str(mode)
                     daily.profile(root, product, renderer=mode, audible=mode is not None)
                     state = root / folder
@@ -216,10 +216,19 @@ class Renderer(unittest.TestCase):
                     else:
                         self.assertFalse((state / "renderer.json").exists())
 
-    def playback(self, mode="D3D12"):
+    def test_retired_request_is_not_a_benchmark_or_an_opt_in(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "trial"
+            with self.assertRaisesRegex(ValueError, "Unexpected renderer"):
+                daily.profile(path, "Local", renderer="D3D12")
+            self.assertFalse(path.exists())
+        with self.assertRaisesRegex(ValueError, "Unexpected renderer"):
+            renderer.inspect_trace(self.playback(), "D3D12")
+
+    def playback(self, mode=renderer.NATIVE):
         native = mode == renderer.NATIVE
         composition = "D3D12" if native else "D2D"
-        present = "D3D11" if mode == "D3D11" else "D3D12"
+        present = "D3D12" if native else "D3D11"
         legacy = str(not native).lower()
         rows = [f"renderer={mode} requested={mode} fallback=false reason=startup warp=false adapter=hardware "
                 f"vendor_id=32902 device_id=123 compose={composition} present={present} "
@@ -227,15 +236,15 @@ class Renderer(unittest.TestCase):
         for i in range(1, 6):
             if i == 4:
                 rows += ["event=seek media_ms=7000",
-                         f"display={mode} dxgi_ok=true dxgi_presents=100 dx12_completed={100 if mode != 'D3D11' else 0} "
+                         f"display={mode} dxgi_ok=true dxgi_presents=100 dx12_completed={100 if native else 0} "
                          "uploaded=87 video_ms=6990 media_ms=7000 voice=true audio_after_ms=7010 comment_ms=7000 comment_cues=12 "
-                         f"seek_start={str(mode != 'D3D11').lower()}",
+                         f"seek_start={str(native).lower()}",
                          "event=seek media_ms=2000"]
-            fence = 30*i if mode != "D3D11" else 0
+            fence = 30*i if native else 0
             rows.append(f"display={mode} dxgi_ok=true dxgi_presents={30*i} dx12_completed={fence} "
                         f"uploaded={28*i} video_ms={500*i-10} media_ms={500*i} "
                         f"voice=true audio_after_ms={500*i+10} comment_ms={500*i} comment_cues=12 "
-                        f"seek_start={str(i == 4 and mode != 'D3D11').lower()}")
+                        f"seek_start={str(i == 4 and native).lower()}")
         for i, line in enumerate(rows):
             if not line.startswith("display="):
                 continue
@@ -321,21 +330,24 @@ class Renderer(unittest.TestCase):
         self.assertEqual(result["actual"], "D3D11")
         self.assertEqual(result["decode"], "MF-D3D11")
 
-    def test_rotating_renderer_order_is_balanced(self):
+    def test_renderer_order_is_balanced(self):
+        self.assertEqual(renderer.MODES, ("D3D11", "D3D12Native"))
         for speed in (1, 2):
-            orders = [renderer.trial_order(i, speed, True) for i in range(6)]
-            self.assertEqual(len(set(orders)), 6)
-            for position in zip(*orders[:3]):
-                self.assertEqual(set(position), {*renderer.MODES, renderer.NATIVE})
+            orders = [renderer.trial_order(i, speed) for i in range(4)]
+            for order in orders:
+                self.assertCountEqual(order, renderer.MODES)
+            for position in zip(*orders):
+                self.assertCountEqual(position, renderer.MODES * 2)
+        self.assertNotEqual(renderer.trial_order(0, 1), renderer.trial_order(0, 2))
 
     def test_d3d12_first_seek_image_owns_the_new_audio_start(self):
         good = self.playback()
-        self.assertEqual(renderer.inspect_trace(good, "D3D12")["post_seek_audio_minus_pts_ms"], [20, 20])
+        self.assertEqual(renderer.inspect_trace(good, renderer.NATIVE)["post_seek_audio_minus_pts_ms"], [20, 20])
         for old, new in (("seek_start=true", "seek_start=false"),
                          ("event=seek media_ms=7000", "event=seek media_ms=6990"),
                          ("video_ms=6990", "video_ms=6899")):
-            with self.subTest(field=old), self.assertRaisesRegex(ValueError, "first presented image"):
-                renderer.inspect_trace([row.replace(old, new) for row in good], "D3D12", require_audio=True)
+            with self.subTest(field=old), self.assertRaisesRegex(ValueError, "first presented (image|frame)"):
+                renderer.inspect_trace([row.replace(old, new) for row in good], renderer.NATIVE, require_audio=True)
 
     def test_only_the_first_image_can_precede_the_comment_track(self):
         data = self.playback("D3D11")
@@ -356,19 +368,19 @@ class Renderer(unittest.TestCase):
         for mode in renderer.MODES:
             result = renderer.inspect_trace(self.playback(mode), mode, require_hardware=True, require_audio=True)
             self.assertEqual(result["dxgi_presents"], 150)
-            self.assertEqual(result["dx12_completed"], 150 if mode == "D3D12" else 0)
+            self.assertEqual(result["dx12_completed"], 150 if mode == renderer.NATIVE else 0)
             self.assertEqual(result["audio_minus_pts_ms"], [20, 20])
             self.assertEqual(result["resumed_samples"], 2)
             self.assertEqual(result["post_seek_pts_ms"], [6990, 1990])
         silent = [r.replace("voice=true", "voice=false") for r in self.playback()]
-        self.assertIsNone(renderer.inspect_trace(silent, "D3D12")["audio_minus_pts_ms"])
+        self.assertIsNone(renderer.inspect_trace(silent, renderer.NATIVE)["audio_minus_pts_ms"])
         with self.assertRaises(ValueError):
-            renderer.inspect_trace(silent, "D3D12", require_audio=True)
+            renderer.inspect_trace(silent, renderer.NATIVE, require_audio=True)
         for invalid in ([*self.playback(), "event=tick underruns=1"],
                         [line.replace("audio_after_ms=1010", "audio_after_ms=500") for line in self.playback()],
                         [line.replace("audio_after_ms=1010", "audio_after_ms=1300") for line in self.playback()]):
             with self.assertRaises(ValueError):
-                renderer.inspect_trace(invalid, "D3D12", require_audio=True)
+                renderer.inspect_trace(invalid, renderer.NATIVE, require_audio=True)
 
     def test_fail_on_silent_fallback_frozen_pixels_or_missing_draws(self):
         good = self.playback()
@@ -376,16 +388,16 @@ class Renderer(unittest.TestCase):
                     [line for line in good if "video_ms=6990 " not in line],
                     [line.replace("video_ms=6990", "video_ms=1500") for line in good]]:
             with self.assertRaises(ValueError):
-                renderer.inspect_trace(bad, "D3D12")
+                renderer.inspect_trace(bad, renderer.NATIVE)
         for original, changed in [("fallback=false", "fallback=true"), ("warp=false", "warp=true"),
                                   ("adapter=hardware", "adapter=software"), ("dxgi_ok=true", "dxgi_ok=false"),
                                   ("dxgi_presents=60", "dxgi_presents=30"), ("uploaded=140", "uploaded=112"),
-                                  ("video_ms=2490", "video_ms=1990"), ("display=D3D12", "display=D3D11"),
+                                  ("video_ms=2490", "video_ms=1990"), ("display=D3D12Native", "display=D3D11"),
                                   ("dx12_completed=60", "dx12_completed=30"),
                                   ("dx12_completed=150", "dx12_completed=18446744073709551615"),
                                   ("comment_ms=500", "comment_ms=120")]:
             with self.subTest(field=original), self.assertRaises(ValueError):
-                renderer.inspect_trace([r.replace(original, changed) for r in good], "D3D12", require_hardware=True)
+                renderer.inspect_trace([r.replace(original, changed) for r in good], renderer.NATIVE, require_hardware=True)
 
 
 class GitPin(unittest.TestCase):

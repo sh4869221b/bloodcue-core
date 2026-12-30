@@ -241,10 +241,8 @@ priv fn finish_frame(mut s:Screen,g:Graphics,start:u64,mut cost:FrameCost) -> bo
         cost.end_draw+=ended-drawn
     }
     if g.target is .Readback || (g.target is .Dialog && g.scene==0) {return true}
-    if g.scene==0 && g.dx12.device!=0 && !submit_frame12(g.dx12,g.swap) {return false}
-    let issued=if start!=0 && g.dx12.device!=0 && g.scene==0 {std.perf.now_ns()} else {ended}
     let hr=Com.present(slot(g.swap,8),g.swap,if g.target is .Dialog {0u32} else {1u32},0)
-    if start!=0 {cost.submit12+=issued-ended;cost.present+=std.perf.now_ns()-issued}
+    if start!=0 {cost.present+=std.perf.now_ns()-ended}
     if hr==0x087a0001 { Win.sleep(25) }
     !failed(hr,"Present")
 }

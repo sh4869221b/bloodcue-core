@@ -7,7 +7,6 @@ param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$Sha256,
     [switch]$RequireVoice,
     [switch]$SaveRendererFrames,
-    [switch]$Direct12Resize,
     [ValidateRange(0,100)][int]$ResizeTrials = 0,
     [ValidateSet('history','resume','gain','combined','disabled','profile-order','account','main-drag','read-audio','read-video','read-empty','read-shallow')]
     [string]$StallCase,
@@ -32,16 +31,12 @@ $nonflat = Join-Path $dist 'nonflat.mp4'
 if (Test-Path -LiteralPath $nonflat) { Copy-Item -LiteralPath $nonflat -Destination $trial }
 Copy-Item -LiteralPath (Join-Path $trial 'sync.mp4') -Destination (Join-Path $trial 'replacement.mp4')
 
+$renderSteps = @('baseline','select-native','missing-runtime','unsupported-native','nonflat','scene','restore')
 function Invoke-ContractTrial {
     param([string]$Exe, [string]$Name, [string]$Step, [string]$Identity, [string[]]$Markers,
           [string]$CaseName = $StallCase, [int]$WaitMs = $DelayMs)
     $profile = Join-Path $trial "BloodCue${Name}Probe-$Identity"
     $state = if ($Name -eq 'Stream') { 'BloodCueStream' } else { 'NiconeonBlood' }
-    if ($Step -eq 'resize' -and $Direct12Resize) {
-        $folder = Join-Path $profile $state
-        [void][IO.Directory]::CreateDirectory($folder)
-        '{"version":1,"renderer":"D3D12"}' | Set-Content -LiteralPath (Join-Path $folder 'renderer.json') -Encoding utf8
-    }
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $Exe
     $start.WorkingDirectory = $trial
@@ -50,11 +45,11 @@ function Invoke-ContractTrial {
     $start.RedirectStandardError = $true
     foreach ($argument in '--profile-dir',$profile,'--demo') { $start.ArgumentList.Add($argument) }
     $start.Environment['BLOOD_TRACE'] = '1'
-    if ($Step -in 'select','unsupported','restart','select-native','unsupported-native','nonflat','scene','restore') {
+    if ($Step -in $renderSteps) {
         $start.Environment['BLOODCUE_CONTRACT'] = '1'
         $start.Environment['BLOODCUE_RENDER_STEP'] = $Step
         if ($Step -eq 'scene' -and (Test-Path -LiteralPath $motion)) { $start.Environment['BLOODCUE_TEST_MOTION'] = '1' }
-        if ($Step -in 'restart','scene' -and $SaveRendererFrames) { $start.Environment['BLOODCUE_SAVE_FRAMES'] = '1' }
+        if ($Step -in 'baseline','scene' -and $SaveRendererFrames) { $start.Environment['BLOODCUE_SAVE_FRAMES'] = '1' }
     } elseif ($Step -eq 'stall') {
         $start.Environment['BLOODCUE_CONTRACT'] = '1'
         $start.Environment['BLOODCUE_STALL_CASE'] = $CaseName
@@ -84,7 +79,7 @@ function Invoke-ContractTrial {
                 Write-Host "$Name $line"
             }
         }
-        if ($Step -in 'select','unsupported','restart','select-native','unsupported-native','nonflat','scene','restore' -or ($Step -eq 'resize' -and $Direct12Resize)) {
+        if ($Step -in $renderSteps -or $Step -eq 'resize') {
             foreach ($line in $trace -split '\r?\n') {
                 if ($line -cmatch '^(renderer=|display=|error=|candidate=|support=|texture=|h264=|recovery=|dred=)') { Write-Host "$Name $line" }
                 if ($line -cmatch '^event=tick ') {
@@ -108,14 +103,21 @@ function Invoke-ContractTrial {
                     -not ($linesAll -cmatch '^renderer=D3D11 requested=D3D12Native fallback=true reason=format ') -or
                     ($linesAll -cmatch '^h264=accepted')) { throw 'Invalid fallback for non-flat H.264 PPS' }
             }
-            if ($Step -eq 'resize') {
+            if ($Step -in 'resize','baseline','select-native','restore','missing-runtime','unsupported-native') {
                 $devices = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^renderer=' })
-                if ($devices.Count -ne 1 -or $devices[0] -cnotmatch '^renderer=D3D12 requested=D3D12 fallback=false ') {
-                    throw 'D3D12 did not remain active during resize'
+                $expected = if ($Step -in 'missing-runtime','unsupported-native') {
+                    $reason = if ($Step -eq 'missing-runtime') { 'error=no-D3D12-runtime' } else { 'error=no-D3D12-H264-adapter' }
+                    if (($trace -split '\r?\n') -cnotcontains $reason) { throw "Missing $reason" }
+                    '^renderer=D3D11 requested=D3D12Native fallback=true reason=init '
+                } else {
+                    '^renderer=D3D11 requested=D3D11 fallback=false reason=startup '
+                }
+                if ($devices.Count -ne 1 -or $devices[0] -cnotmatch $expected) {
+                    throw "Unexpected renderer in $Step"
                 }
             }
         }
-        if ($Step -in 'contract','resize','restart') {
+        if ($Step -in 'contract','resize','baseline') {
             $drags = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^event=dialog_drag ' })
             foreach ($line in $drags) { Write-Host "$Name $line" }
             if ($env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $p.ExitCode -eq 0) {
@@ -138,7 +140,7 @@ function Invoke-ContractTrial {
             if ($lines -cnotcontains $marker) { throw "$Name $Step missing $marker" }
         }
         Assert-LoginStorage (Join-Path $profile $state) -SyntheticLogin:($Step -ceq 'interactive')
-        if ($Step -in 'restart','scene' -and $SaveRendererFrames) {
+        if ($Step -in 'baseline','scene' -and $SaveRendererFrames) {
             $prefix = if ($Step -eq 'scene') { 'native' } else { 'renderer' }
             & (Join-Path $PSScriptRoot 'save-synthetic-frames.ps1') -Source (Join-Path $profile $state) `
                 -Destination (Join-Path $dist 'frames') -Prefix $prefix
@@ -197,13 +199,10 @@ function Test-Product([string]$label, [string]$sha) {
         if ($failures) { throw "$failures of $ResizeTrials resize trials failed" }
         return
     }
-    foreach ($step in 'select','unsupported','restart','select-native','unsupported-native','nonflat','scene','restore') {
+    foreach ($step in $renderSteps) {
         if ($step -eq 'nonflat' -and !(Test-Path -LiteralPath $nonflat)) { continue }
         $markers = @("contract=renderer-$step")
-        if ($step -eq 'restart') {
-            $markers += @('contract=renderer-seek-start','contract=renderer-both-buffers-exact','contract=renderer-d3d11-d3d12-exact',
-                          'contract=renderer-fallback-and-resume')
-        }
+        if ($step -eq 'baseline') { $markers += 'contract=renderer-d3d11-pixels' }
         if ($step -eq 'scene') {
             $markers += @('contract=renderer-avc-mf','contract=renderer-scene-pixels','contract=renderer-scene-windows',
                           'contract=renderer-scene-recovery','probe=nv12-source-software')
