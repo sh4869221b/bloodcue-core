@@ -113,6 +113,7 @@ priv fn select_renderer(mut app:App,desired:Renderer) -> bool needs {Win,Callbac
 }
 
 priv fn check_seek_start(mut app:App) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    let mode=active_renderer(app.g)
     if !attempt_seek(mut app,2*bloodcue.SECOND) || !app.p.seek_voice_pending || app.p.a.running {return false}
     pause(mut app.p,true)
     if !advance_test(mut app,120) || app.p.seek_voice_pending || app.p.a.running ||
@@ -129,7 +130,7 @@ priv fn check_seek_start(mut app:App) -> bool needs {Win,Callbacks,Com,FrameRead
         !attempt_seek(mut app,0) || !app.p.seek_voice_pending || app.p.a.running {return false}
     let before=swap_count(app.g)
     if !draw_main(mut app,Win.ticks()) || swap_count(app.g)<=before || app.p.t.media!=0 ||
-        app.p.seek_voice_pending || !app.p.a.running || active_renderer(app.g)!=.D3D12 {return false}
+        app.p.seek_voice_pending || !app.p.a.running || active_renderer(app.g)!=mode {return false}
     log("contract=renderer-seek-start")
     true
 }
@@ -189,6 +190,9 @@ priv fn renderer_pcm_probe(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} 
 }
 
 priv fn renderer_probe(q:Launch,step:str) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    if step=="hardware" && (!atomic_write(join_path(q.profile,"settings.json"),
+        std.json.encode(Settings {offline:true,muted:true}),.Create) ||
+        !atomic_write(join_path(q.profile,"renderer.json"),renderer_json(.Native12),.Create)) {return 91u8}
     if step=="select" && !atomic_write(join_path(q.profile,"settings.json"),
         std.json.encode(Settings {offline:true}),.Create) {return 91u8}
     let app=App {}
@@ -202,6 +206,7 @@ priv fn renderer_probe(q:Launch,step:str) -> u8 needs {Win,Callbacks,Com,FrameRe
     if !wait_playing(mut app) || !no_browser(app) {return 93u8}
     let native=app.renderer==.D3D11 && active_renderer(app.g)==.D3D11 && !app.g.fallback
     let passed=match step {
+        "hardware"=>hardware_probe12(mut app,q)
         "select"=>native && select_renderer(mut app,.D3D12)
         "unsupported"=>app.renderer==.D3D12 && active_renderer(app.g)==.D3D11 &&
             app.g.fallback && swap_count(app.g)>0 && app.p.v.uploaded>=2

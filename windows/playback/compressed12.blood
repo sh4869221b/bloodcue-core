@@ -70,10 +70,12 @@ priv fn stage_native12(dev:u64,mut dest:Graphics,mut v:Video,sample:u64,pts:u64)
         pixel_x:area.pixel_x,pixel_y:area.pixel_y}
     v.color=fill_color(video_color(v.reader,t),fill_color(VideoColor {matrix:seq.matrix,range:seq.range},v.fallback_color))
     v.path=.Native12
+    v.avc.color_space=match conversion(v.color) {.Limited601=>6u32,.Full601=>7u32,.Limited709=>8u32,.Full709=>9u32}
     if !init_video12(mut v.avc,dev) || !decode_unit12(mut v.avc,unit,pts) {return false}
     display_avc(mut v.avc.state,oldest_avc(v.avc.state))
     dest.surface.raster=Raster {w:v.view.w,h:v.view.h}
-    log("h264=accepted profile=${seq.profile} level=${seq.level} coded_w=${v.avc.w} coded_h=${v.avc.h} refs=${seq.refs} reorder=${seq.reorder} tier=${v.avc.tier} flags=${v.avc.flags}")
+    let a=v.avc
+    log("h264=accepted profile=${seq.profile} level=${seq.level} coded_w=${seq.mb_w*16} coded_h=${seq.mb_h*16} refs=${seq.refs} reorder=${seq.reorder} tier=${a.tier} support_flags=${a.support} configuration_flags=${a.flags} align32=${(a.flags&1)!=0} reference_only=${a.reference!=0} same_adapter=true same_device=true output_id=${a.texture_id} output_format=NV12 output_w=${a.w} output_h=${a.h} array_size=${a.surfaces} visible_x=${x} visible_y=${y} visible_w=${v.view.w} visible_h=${v.view.h} color_space=${a.color_space} bitstream=cpu-upload decoded_cpu_transfer=false gpu_copy=false statistics=readback")
     true
 }
 

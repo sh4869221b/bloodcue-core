@@ -75,3 +75,44 @@ priv fn equal_planes12(g:Graphics,v:Video,ref:Software) -> bool needs {Win,Com,F
     log("probe=nv12-pts-${v.pts}-bytes-${bytes.len()}-changed-$different-peak-$worst-crc-$crc")
     different==0
 }
+
+// Optional hardware-only probe. No capability injection, synthetic clock
+// or CPU fallback is accepted here. A CPU reader independently decodes only
+// the reference pictures while the actual player is paused, outside timing.
+priv fn hardware_probe12(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    if !native_window(app.g) || !(app.p.v.path is .Native12) || app.g.fallback || !app.m.demo ||
+        !app.m.config.offline || !app.m.config.muted || app.p.t.source!=.Voice || app.p.a.master==0 ||
+        app.p.v.avc.completed<2 || app.p.v.view.w!=1920 || app.p.v.view.h!=1080 || !no_browser(app) {
+        log("probe=hardware-selection-failed")
+        return false
+    }
+    if !check_seek_start(mut app) || !contract_settings_resize(mut app) ||
+        !contract_moving_windows(mut app) || !native_window(app.g) || !probe_pcm_progress(app.p) {
+        log("probe=hardware-playback-failed")
+        return false
+    }
+    if !test_key(mut app,app.s.hwnd,32) || app.p.t.state!=.Paused ||
+        !test_key(mut app,app.s.hwnd,122) || !app.m.full || !test_key(mut app,app.s.hwnd,27) ||
+        app.m.full || !size_player(mut app,1099,693) {return false}
+    // Seek forwards and backwards, including an IDR and P/B pictures.
+    for frame in [120u64,373u64,65u64,300u64] {
+        let position=(frame*bloodcue.SECOND+30)/60
+        let target=if frame==300 {position} else {position+10000}
+        let before=app.p.v.avc.completed
+        if !attempt_seek(mut app,target) || !advance_test(mut app,100) || !native_window(app.g) ||
+            app.p.v.avc.completed<=before || app.p.v.avc.status!=0 || !app.p.v.ready ||
+            app.p.v.pts>position+10000 || app.p.v.pts+10000<position || app.p.overlay.clock!=target/10000 {
+            log("probe=hardware-landing-$frame")
+            return false
+        }
+        let reference=Video {}
+        if !cpu_picture12(mut reference,q.media,position) || reference.view.w!=1920 || reference.view.h!=1080 ||
+            !equal_planes12(app.g,app.p.v,reference.cpu) {
+            log("probe=hardware-planes-$frame")
+            return false
+        }
+    }
+    if !scene_compare12(mut app) || !native_window(app.g) || !no_browser(app) || app.p.a.underruns!=0 {return false}
+    log("contract=renderer-hardware-pixels")
+    true
+}

@@ -31,6 +31,50 @@ def trial_order(repeat, speed, native):
     return modes[offset:] + modes[:offset]
 
 
+def native_surfaces(rows, device):
+    """Require the stream's negotiated capabilities and actual ID3D12Resource description."""
+    selected = [r for r in rows if r.get("candidate") == "D3D12"]
+    feature = [r for r in rows if r.get("support") == "VIDEO_DECODE_SUPPORT" and r.get("stage") == "stream"]
+    accepted = [r for r in rows if r.get("h264") == "accepted"]
+    if (not selected or selected[-1]["same_adapter"] != "true" or len(feature) != 1 or len(accepted) != 1
+            or any(device[k] != selected[-1][k] for k in ("adapter", "vendor_id", "device_id"))):
+        raise ValueError("Missing same-adapter H.264 decoder evidence")
+    f, a = feature[0], accepted[0]
+    if (f["codec"] != "H264" or f["format"] != "NV12" or int(f["hr"]) < 0
+            or any(f[k] != a[k] for k in ("support_flags", "configuration_flags", "tier", "coded_w", "coded_h"))
+            or int(a["tier"]) not in (1, 2, 3) or not int(a["support_flags"]) & 1
+            or int(a["profile"]) not in (66, 77, 100) or int(a["color_space"]) not in (6, 7, 8, 9)):
+        raise ValueError("H.264/NV12 stream was not supported")
+    config = int(a["configuration_flags"])
+    count = int(a["array_size"])
+    if (config & ~15 or str(bool(config & 1)).lower() != a["align32"]
+            or str(bool(config & 4)).lower() != a["reference_only"] or not 2 <= count <= 16
+            or a["same_device"] != "true" or a["same_adapter"] != "true" or int(a["output_id"]) <= 0
+            or a["output_format"] != "NV12" or a["bitstream"] != "cpu-upload" or a["statistics"] != "readback"
+            or a["decoded_cpu_transfer"] != "false" or a["gpu_copy"] != "false"):
+        raise ValueError("Output or transfer evidence mismatch")
+    if [int(a[k]) for k in ("coded_w", "coded_h", "output_w", "output_h", "visible_x", "visible_y",
+                            "visible_w", "visible_h")] != [1920, 1088, 1920, 1088, 0, 0, 1920, 1080]:
+        raise ValueError("Incorrect 1080p aperture")
+    textures = [r for r in rows if r.get("texture") == "NV12"]
+    flags = [0, 0x48] if config & 4 else [0]
+    if [int(r["flags"]) for r in textures] != flags or any(
+            (r["same_device"], int(r["width"]), int(r["height"]), int(r["array_size"]),
+             int(r["format"]), int(r["mips"])) != ("true", 1920, 1088, count, 103, 1) for r in textures):
+        raise ValueError("Missing NV12 texture or reference-only allocation")
+    for row in rows:
+        if "display" not in row:
+            continue
+        y = int(row["display_y_subresource"])
+        if (row["same_output"] != "true" or row["output_id"] != a["output_id"]
+                or not 0 <= int(row["decode_slot"]) < count or not 0 <= y < count
+                or int(row["display_uv_subresource"]) != y + count
+                or not 0 < int(row["shown_serial"]) <= int(row["decode_completed"])):
+            raise ValueError("Decoded array or displayed subresource mismatch")
+    return {k: a[k] for k in ("profile", "tier", "support_flags", "configuration_flags", "array_size",
+                              "reference_only", "align32", "output_id", "decoded_cpu_transfer", "gpu_copy")}
+
+
 def pipeline_details(rows, requested, check_native=False, require_hardware=False):
     devices = [r for r in rows if "renderer" in r]
     pipelines = [r for r in rows if "pipeline" in r]
@@ -69,12 +113,6 @@ def pipeline_details(rows, requested, check_native=False, require_hardware=False
         if (not hardware or device["warp"] != "false" or device["adapter"] != "hardware"
                 or int(device.get("vendor_id", 0)) in (0, 0x1414) or not int(device.get("device_id", 0))):
             raise ValueError("A hardware decoder and identifiable non-Microsoft GPU are required")
-    if native:
-        accepted = [r for r in rows if r.get("h264") == "accepted"]
-        if len(accepted) != 1 or int(accepted[0]["tier"]) not in (1, 2, 3) or (
-                int(accepted[0]["profile"]) not in (66, 77, 100)
-                or int(accepted[0]["coded_w"]) != 1920 or int(accepted[0]["coded_h"]) != 1088):
-            raise ValueError(f"Missing 1080p H.264 decoder evidence {accepted}")
     return device, pipeline
 
 
@@ -101,6 +139,7 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
     rows = [daily.fields(line) for line in lines]
     device, pipeline = pipeline_details(rows, renderer, check_native, require_hardware)
     renderer = device["renderer"]
+    surfaces = native_surfaces(rows, device) if renderer == NATIVE else {}
     timings = {}
     frames, steady, resumed = [], [], []
     audio_deltas = []
@@ -171,7 +210,7 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
         raise ValueError(f"Sampled audio/video difference exceeded 150 media ms: {audio_deltas}")
     return dict(requested=device["requested"], actual=renderer, fallback=device["fallback"] == "true",
                 decode=pipeline["decode"], convert=pipeline["convert"], compose=pipeline["compose"],
-                present=pipeline["present"], **timings,
+                present=pipeline["present"], **timings, **surfaces,
                 adapter=device["adapter"], warp=device["warp"], vendor_id=int(device.get("vendor_id", 0)),
                 device_id=int(device.get("device_id", 0)), dxgi_presents=frames[-1][0],
                 dx12_completed=frames[-1][1], display_samples=len(frames),
@@ -210,11 +249,13 @@ def run(args):
                         # All inputs are synthetic. Keep paths, text and any unrelated output out of shared logs.
                         sample = [s for s in output if s.startswith(("renderer=", "display=", "video=",
                                   "pipeline=", "h264=", "error=", "recovery=", "cost=decoder ",
+                                  "candidate=", "support=", "texture=",
                                   "event=tick ", "event=seek ", "event=close ", "picture=staged "))]
                         if args.logs:
                             (args.logs / (label + ".log")).write_text("\n".join(sample) + "\n", encoding="utf-8")
                         for line in sample:
-                            if line.startswith(("renderer=", "display=", "pipeline=", "h264=", "error=")):
+                            if line.startswith(("renderer=", "display=", "pipeline=", "h264=", "error=",
+                                                "candidate=", "support=", "texture=")):
                                 print(label, line, flush=True)
                     summary = {k: row[k] for k in ("video", "audio", "elapsed_ms", "media_ms", "uploaded",
                                "comment_frames", "cues", "visible_max", "p95_ms", "peak_lag_ms", "underruns",

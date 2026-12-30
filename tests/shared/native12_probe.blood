@@ -127,21 +127,21 @@ priv fn upload_test12(d:Direct12,src:Software,output:u64) -> bool needs {Win,Com
     true
 }
 
-priv fn test_frame12(mut app:App,path:str) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+priv fn cpu_picture12(mut v:Video,path:str,target:u64) -> bool needs {Win,Com,std.Unsafe} {
     let r=reader_for(path,0,.Video) ?? return false
     defer {release(r)}
-    let target=5*bloodcue.SECOND
     if !seek_reader(r,target) {return false}
     let ptr=0u64
     for i in 0..360u64 {
         let sample=read_sample(r,.Video) ?? return false
         let info=sample.info
         ptr=take_buffer(move sample)
-        if ptr!=0 && info.pts+10000>=target {break}
+        if ptr!=0 && info.pts+10000>=target {v.pts=info.pts;break}
         release(std.mem.replace(mut ptr,0))
     }
     if ptr==0 {return false}
     defer {release(ptr)}
+    if v.pts>target+10000 {return false}
     let p:[u64;1]=[0]
     if Com.out_index(slot(r,6),r,VIDEO,mut p)<0 || p[0]==0 {return false}
     let t=p[0]
@@ -150,10 +150,19 @@ priv fn test_frame12(mut app:App,path:str) -> bool needs {Win,Callbacks,Com,Fram
     if Com.get_num(slot(t,8),t,MF_MT_FRAME_SIZE,mut size)<0 {return false}
     let w=(size[0]>>32).to_u32()
     let h=(size[0]&0xffffffff).to_u32()
+    if w>2048 || h>1152 {return false}
+    v.view=display_area(r,t,w,h)
+    v.color=video_color(r,t)
+    configure_software(mut v.cpu,t,w,h,v.view) && copy_nv12(mut v.cpu.source,ptr)
+}
+priv fn test_frame12(mut app:App,path:str) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    let target=5*bloodcue.SECOND
+    let v=Video {source:path.clone(),path:.Software,ready:true,uploaded:1,decoded:1}
+    if !cpu_picture12(mut v,path,target) {return false}
+    let w=v.cpu.width.to_u32()
+    let h=v.cpu.height.to_u32()
+    let area=v.view
     if w!=480 || h<270 || h>288 {return false}
-    let area=display_area(r,t,w,h)
-    let v=Video {source:path.clone(),path:.Software,ready:true,uploaded:1,decoded:1,pts:target,view:area,color:video_color(r,t)}
-    if !configure_software(mut v.cpu,t,w,h,area) || !copy_nv12(mut v.cpu.source,ptr) {return false}
     let resource=nv12_array12(app.g.dx12.device,w,h,2,0)
     if resource==0 {return false}
     if !upload_test12(app.g.dx12,v.cpu,resource) {release(resource);return false}
@@ -161,7 +170,7 @@ priv fn test_frame12(mut app:App,path:str) -> bool needs {Win,Callbacks,Com,Fram
     v.avc.state.shown=1
     app.p.v=move v
     app.p.hw=app.s.hwnd
-    app.p.t.length=duration(r)
+    app.p.t.length=16*bloodcue.SECOND
     app.p.t.state=.Paused
     bloodcue.anchor(mut app.p.t,target,std.perf.now_ns())
     app.m.active_id=get_id(path,false)

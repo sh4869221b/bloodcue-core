@@ -34,6 +34,10 @@ priv struct Video12 {
     surfaces:u64=0
     w:u32=0
     h:u32=0
+    texture_id:u64=0
+    last_slot:u64=AVC_SLOTS
+    support:u32=0
+    color_space:u32=8
     tier:u32=0
     flags:u32=0
     completed:u64=0
@@ -59,6 +63,19 @@ priv fn release_video12(mut v:Video12) needs {Win,Com,std.Unsafe} {
     v=Video12 {}
 }
 
+// ID3D12DeviceChild::GetDevice followed by canonical COM identity.
+// Do not use equal PCI IDs as evidence of a shared device.
+priv fn device_child12(dev:u64,child:u64) -> bool needs {Com,std.Unsafe} {
+    if dev==0 || child==0 {return false}
+    let iid=Guid {a:0,b:0x46000000000000c0}
+    let owner:[u64;1]=[0]
+    if Com.query(slot(child,7),child,iid,mut owner)<0 || owner[0]==0 {return false}
+    defer {release(owner[0])}
+    let expected=query(dev,iid)
+    defer {release(expected)}
+    owner[0]==expected
+}
+
 priv fn buffer12(dev:u64,bytes:u64,heap:u32,state:u32) -> u64 needs {Com,std.Unsafe} {
     let desc:[u64;7]=[1,0,bytes,pair(1,0x10001),pair(0,1),pair(0,1),0]
     let p:[u64;1]=[0]
@@ -77,20 +94,22 @@ priv fn unmap12(resource:u64,written:u64) needs {Com,std.Unsafe} {
 // D3D12_FEATURE_DATA_VIDEO_DECODE_SUPPORT. Zero rates let the driver
 // choose worst-case decoder heap sizing. Do not rely on a codec GUID
 // alone: check the actual coded dimensions, format, tier and flags.
-priv fn video_support12(video:u64,w:u32,h:u32) -> [u32;16] needs {Com,std.Unsafe} {
+priv fn video_support12(video:u64,w:u32,h:u32,stage:str) -> [u32;16] needs {Win,Com,std.Unsafe} {
     let features:[u32;16]=[0,0x1b81be68,0x11d3a0c7,0xc00084b9,0xc5732e4f,0,0,
         w,h,VIDEO_NV12,0,1,0,0,0,0]
-    if Com.video_check(slot(video,3),video,0,mut features,64)<0 {features[13]=0}
+    let hr=Com.video_check(slot(video,3),video,0,mut features,64)
+    if hr<0 {features[13]=0}
+    log("support=VIDEO_DECODE_SUPPORT stage=$stage codec=H264 format=NV12 coded_w=$w coded_h=$h hr=$hr support_flags=${features[13]} configuration_flags=${features[14]} tier=${features[15]}")
     features
 }
 priv fn supported12(f:[u32;16]) -> bool {
     (f[13]&1)!=0 && f[15]>=1 && f[15]<=3 && f[14]&0xfffffff0==0
 }
-priv fn native_avc12(dev:u64) -> bool needs {Com,std.Unsafe} {
+priv fn native_avc12(dev:u64) -> bool needs {Win,Com,std.Unsafe} {
     let video=query(dev,IID_ID3D12VideoDevice)
-    if video==0 {return false}
+    if video==0 {log("support=VIDEO_DECODE_SUPPORT stage=adapter video_device=false");return false}
     defer {release(video)}
-    supported12(video_support12(video,1920,1088)) || supported12(video_support12(video,480,272))
+    supported12(video_support12(video,1920,1088,"adapter")) || supported12(video_support12(video,480,272,"adapter"))
 }
 priv fn nv12_array12(dev:u64,w:u32,h:u32,n:u64,flags:u64) -> u64 needs {Win,Com,std.Unsafe} {
     if w==0 || h==0 || w>2048 || h>1152 || n==0 || n>AVC_SLOTS {return 0}
@@ -98,6 +117,18 @@ priv fn nv12_array12(dev:u64,w:u32,h:u32,n:u64,flags:u64) -> u64 needs {Win,Com,
     let p:[u64;1]=[0]
     if failed(Com.dx_texture(slot(dev,27),dev,[1,0,0,1,1],0,desc,0,0,
         IID_ID3D12Resource,mut p),"D3D12-NV12") {return 0}
+    // GetDesc returns a 56-byte D3D12_RESOURCE_DESC by hidden x64
+    // result address. Ignore structure padding and driver alignment.
+    let actual:[u64;7]=[0;7]
+    let _=Com.dx_descriptor(slot(p[0],10),p[0],mut actual)
+    let same=device_child12(dev,p[0])
+    log("texture=NV12 same_device=$same width=${actual[2]} height=${actual[3]&0xffffffff} array_size=${(actual[3]>>32)&65535} mips=${actual[3]>>48} format=${actual[4]&0xffffffff} flags=${actual[6]&0xffffffff}")
+    if !same || (actual[0]&0xffffffff)!=3 || actual[2]!=desc[2] || actual[3]!=desc[3] ||
+        actual[4]!=desc[4] || (actual[6]&0xffffffff)!=flags {
+        log("error=D3D12-NV12-description")
+        release(p[0])
+        return 0
+    }
     p[0]
 }
 
@@ -110,8 +141,9 @@ priv fn init_video12(mut v:Video12,dev:u64) -> bool needs {Win,Com,std.Unsafe} {
     v.surfaces=avc_surface_count(seq)
     v.w=(seq.mb_w*16).to_u32()
     v.h=(seq.mb_h*16).to_u32()
-    let f=video_support12(video,v.w,v.h)
+    let f=video_support12(video,v.w,v.h,"stream")
     if !supported12(f) {log("error=H264-D3D12-support");return false}
+    v.support=f[13]
     v.tier=f[15]
     v.flags=f[14]
     if (v.flags&1)!=0 {v.h=(v.h+31)/32*32}
@@ -146,6 +178,11 @@ priv fn init_video12(mut v:Video12,dev:u64) -> bool needs {Win,Com,std.Unsafe} {
         v.reference=nv12_array12(dev,v.w,v.h,v.surfaces,0x48)
         if v.reference==0 {return false}
     }
+    if !device_child12(dev,v.decoder) || !device_child12(dev,v.heap) || !device_child12(dev,v.queue) {
+        log("error=D3D12-video-device")
+        return false
+    }
+    v.texture_id=std.perf.now_ns()
     let ref=if v.reference!=0 {v.reference} else {v.output}
     // 1040 bytes of picture data, 224 bytes of inverse quantization,
     // 128 packed 10-byte slices, then two aligned arrays of at most 16.
@@ -207,7 +244,10 @@ priv fn submit_decode12(mut v:Video12,plan:AvcPlan,unit:AvcUnit) -> bool needs {
     if v.reference!=0 {
         output[2]=1
         output[3]=v.reference
-        output[4]=plan.slot
+        // Same size, NV12 format and DXGI color space on both
+        // surfaces. No range or matrix conversion in the decode pass.
+        output[4]=pair(plan.slot.to_u32(),v.color_space)
+        output[5]=v.color_space.to_u64()
     }
     let list=v.list
     if failed(Com.unlock(slot(v.allocator,8),v.allocator),"D3D12-reset-video-allocator") ||
@@ -236,6 +276,7 @@ priv fn submit_decode12(mut v:Video12,plan:AvcPlan,unit:AvcUnit) -> bool needs {
     v.status=std.ffi.Ptr.from_raw<u64>(stats).read()
     unmap12(v.stats,0)
     if v.status!=0 {log("error=D3D12-decode-status status=${v.status}");return false}
+    v.last_slot=plan.slot
     v.completed=serial
     true
 }

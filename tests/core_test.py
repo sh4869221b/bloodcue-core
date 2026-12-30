@@ -234,8 +234,19 @@ class Renderer(unittest.TestCase):
             rows[i] += (f" decode_completed={completed} decode_status=0 decode_wait_us={completed} decode_peak_us=0"
                         f" read_peak_us=0 draw_wait_us={completed} draw_peak_us=0 present_us=0 present_peak_us=0"
                         f" native_draws={completed} glyph_runs={completed * 4} underruns=0")
+            if native:
+                rows[i] += (f" output_id=55 same_output=true decode_slot=3 shown_serial={completed-2}"
+                            " display_y_subresource=1 display_uv_subresource=9")
         if native:
-            rows.append("h264=accepted tier=2 profile=100 coded_w=1920 coded_h=1088")
+            stream = "tier=2 support_flags=1 configuration_flags=5 coded_w=1920 coded_h=1088"
+            rows.extend(["candidate=D3D12 adapter=hardware vendor_id=32902 device_id=123 same_adapter=true",
+                         f"support=VIDEO_DECODE_SUPPORT stage=stream codec=H264 format=NV12 hr=0 {stream}",
+                         "texture=NV12 same_device=true width=1920 height=1088 array_size=8 mips=1 format=103 flags=0",
+                         "texture=NV12 same_device=true width=1920 height=1088 array_size=8 mips=1 format=103 flags=72",
+                         f"h264=accepted profile=100 {stream} align32=true reference_only=true same_device=true "
+                         "same_adapter=true output_id=55 output_format=NV12 output_w=1920 output_h=1088 array_size=8 "
+                         "visible_x=0 visible_y=0 visible_w=1920 visible_h=1080 color_space=8 bitstream=cpu-upload "
+                         "decoded_cpu_transfer=false gpu_copy=false statistics=readback"])
         decode = "D3D12Video convert=D3D12" if native else "MF-D3D11 convert=D3D11VP"
         rows.extend(["video=GPU", f"pipeline={mode} decode={decode} compose={composition} present={present} fallback=false"])
         return rows
@@ -251,6 +262,12 @@ class Renderer(unittest.TestCase):
                          ("convert=D3D12", "convert=D3D11VP"), ("compose=D3D12", "compose=D2D"),
                          ("d2d_target=false", "d2d_target=true"), ("d3d11_device=false", "d3d11_device=true"),
                          ("decode_status=0", "decode_status=1"), ("decode_completed=60", "decode_completed=30"),
+                         ("support_flags=1", "support_flags=0"), ("configuration_flags=5", "configuration_flags=1"),
+                         ("gpu_copy=false", "gpu_copy=true"), ("decoded_cpu_transfer=false", "decoded_cpu_transfer=true"),
+                         ("same_adapter=true", "same_adapter=false"), ("same_device=true", "same_device=false"),
+                         ("display_uv_subresource=9", "display_uv_subresource=12"), ("decode_slot=3", "decode_slot=8"),
+                         ("same_output=true", "same_output=false"), ("visible_h=1080", "visible_h=1088"),
+                         ("format=103 flags=72", "format=103 flags=0"), ("bitstream=cpu-upload", "bitstream=other"),
                          ("native_draws=90", "native_draws=89"), ("glyph_runs=240", "glyph_runs=120"),
                          ("draw_wait_us=150", "draw_wait_us=0"), ("underruns=0", "underruns=1"),
                          ("seek_start=true", "seek_start=false")):

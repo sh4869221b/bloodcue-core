@@ -18,7 +18,13 @@ priv fn choose_native12(mut g:Graphics,dialog:bool) -> bool needs {Win,Com,std.U
         if Com.out(slot(adapter,10),adapter,mut desc)>=0 && allow_adapter12(desc[38]) &&
            Com.dx_device(create,adapter,0xb000,IID_ID3D12Device5,mut p)>=0 {
             let device=p[0]
-            if dialog || allow_scene12(device) {
+            // Compare ID3D12Device::GetAdapterLuid to the enumerated
+            // IDXGIAdapter1. Never publish the machine-local identifier.
+            let id:[u64;1]=[0]
+            let _=Com.dx_descriptor(slot(device,43),device,mut id)
+            let same=desc[37]==id[0]
+            if !dialog {log("candidate=D3D12 ${describe_adapter(adapter)} same_adapter=$same")}
+            if same && (dialog || allow_scene12(device)) {
                 g.dx12.device=device
                 g.adapter12=adapter
                 return true
@@ -36,6 +42,7 @@ priv fn open_canvas12(hwnd:u64,mut g:Graphics,dialog:bool) -> bool needs {Win,Co
     let p:[u64;1]=[0]
     if failed(Com.dx_create(slot(dev,8),dev,[0,0,0,0],IID_ID3D12CommandQueue,mut p),"D3D12-scene-queue") {return false}
     g.dx12.queue=p[0]
+    if !device_child12(dev,g.dx12.queue) {log("error=D3D12-scene-device");return false}
     if failed(Com.dx_fence(slot(dev,36),dev,0,0,IID_ID3D12Fence,mut p),"D3D12-scene-fence") {return false}
     g.dx12.done=p[0]
     g.dx12.event=Win.create_event(0,0,0,0)
@@ -89,7 +96,10 @@ priv fn bind_nv12(g:Graphics,resource:u64,index:u64,count:u64) needs {Com,std.Un
     for i in 0..2u64 {
         // DXGI_FORMAT_R8_UNORM and R8G8_UNORM, one slice at mip zero.
         let format=if i==0 {61u32} else {49u32}
-        let desc:[u32;10]=[format,5,5768,0,0,1,index.to_u32(),1,i.to_u32(),0]
+        // Null views have no planar resource. For either typed null
+        // descriptor only plane zero exists, including R8G8_UNORM.
+        let plane=if resource==0 {0u32} else {i.to_u32()}
+        let desc:[u32;10]=[format,5,5768,0,0,1,index.to_u32(),1,plane,0]
         Com.draw_view(slot(dev,18),dev,resource,desc,cpu+i*stride)
     }
     scene_write(g.scene,s)
@@ -133,7 +143,11 @@ priv fn end_canvas12(g:Graphics) -> bool needs {Win,Com,std.Unsafe} {
     if s.picture!=0 {nv_barrier12(list,26,s.picture,s.slice,s.planes,DX_PIXEL_RESOURCE,DX_COMMON)}
     Com.dx_array(slot(list,26),list,1,transition12(s.back,DX_RENDER_TARGET,DX_COMMON))
     let last=completed12(d)
-    if last>=std.u64.MAX-1 || failed(Com.unlock(slot(list,9),list),"D3D12-scene-end") {return false}
+    if last>=std.u64.MAX-1 {
+        log("error=D3D12-scene-fence hr=${Com.unlock(slot(d.device,37),d.device)}")
+        return false
+    }
+    if failed(Com.unlock(slot(list,9),list),"D3D12-scene-end") {return false}
     let started=std.perf.now_ns()
     Com.dx_array(slot(d.queue,10),d.queue,1,[list])
     if !wait_for_draw12(d,last+1) {Com.begin(slot(d.device,58),d.device);return false}

@@ -84,7 +84,7 @@ function Invoke-ContractTrial {
         }
         if ($Step -in 'select','unsupported','restart','select-native','unsupported-native','scene','restore' -or ($Step -eq 'resize' -and $Direct12Resize)) {
             foreach ($line in $trace -split '\r?\n') {
-                if ($line -cmatch '^(renderer=|display=|error=)') { Write-Host "$Name $line" }
+                if ($line -cmatch '^(renderer=|display=|error=|candidate=|support=|texture=|h264=|recovery=)') { Write-Host "$Name $line" }
                 if ($line -cmatch '^event=tick ') {
                     $clock = $line.Split(' ') | Where-Object { $_ -cmatch '^(?:rate_pct|media_ms|audio_ms|played|submitted_out|queued|underruns)=\d+$' }
                     Write-Host "$Name audio_sample $clock"

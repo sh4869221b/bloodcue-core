@@ -15,15 +15,15 @@ $trial = Join-Path $env:LOCALAPPDATA ('BloodCue-Trial-' + [guid]::NewGuid().ToSt
 
 確認に使う動画は同梱の合成素材または専用に作ったものに限ります。デモ以外のファイルを試す前に **オフラインモード** をオンにします。
 
-## 実験版で D3D11 と D3D12 を比較する
+## 実験版の 3 方式を比較する
 
-**主な確認点** は映像・音・コメントの同期、フレームの進行、細部の見え方です。実験版ではメイン画面の最終描画と提示が変わります。Media Foundation の動画処理には D3D11 または CPU、合成には Direct2D と DirectWrite を使います。[描画の分担と制約](BLOOD.md) も参照してください。
+**主な確認点** は映像・音・コメントの同期、フレームの進行、細部の見え方です。混合はメイン画面の最終描画と提示を D3D12 に変更します。ネイティブは対応する H.264 のデコードからウィンドウへの提示まで D3D12 を使います。[描画の分担と制約](BLOOD.md)も参照してください。
 
 ### 手動で切り替えて確認する
 
-1. Local と Stream でそれぞれ別の `$trial` を作ります。同じ製品では切替前後で同じ `$trial` を使います。**Ctrl+, → 一般 → End → メイン画面の描画** で、初回の「使用中」が **D3D11** であることを確認します。
-2. **D3D12（実験版）** を選びます。選択直後に「使用中」が変わらないことを確認します。ウィンドウを閉じて終了し、同じ引数で再起動します。「使用中」と **診断情報を表示** の「主画面の描画」を記録します。診断情報の「映像デコード」は別の処理です。
-3. **D3D11（既定）** に戻し、終了・再起動で反映されることも確認します。希望値は各 `$trial` 配下の Local では `NiconeonBlood`、Stream では `BloodCueStream` の `renderer.json` に保存されます。利用できなかった場合も希望値は維持し、現在の方式に「自動切替」と表示します。その試行は D3D12 の実測には含めません。
+1. Local と Stream で別々の `$trial` を作ります。同じ製品では切替前後で同じ `$trial` を使います。**Ctrl+, → 一般 → End → 描画方式** で、初回の「使用中」が **D3D11** であることを確認します。
+2. **D3D12 混合** を選びます。選択直後の「使用中」が変わらないことを確認し、アプリを終了して同じ引数で再起動します。動画を開いた後に **使用中** と **診断情報を表示** の描画とデコードを記録します。**D3D12 ネイティブ** と **D3D11（既定）** でも繰り返します。
+3. 希望値は各 `$trial` 配下の Local では `NiconeonBlood`、Stream では `BloodCueStream` の `renderer.json` に保存します。ネイティブで非対応の動画を開くか、非対応 GPU で起動して D3D11 への「自動切替」を確認します。その試行をネイティブの成績に入れません。同じ希望値で再試行するにはアプリを再起動します。
 
 | 各製品・各方式での確認 | 操作と見どころ |
 | --- | --- |
@@ -49,32 +49,54 @@ try {
 } finally {
     $env:BLOOD_TRACE = $prior
 }
-Select-String -Path $log -Pattern '^(renderer=|display=|video=|event=(tick|seek|dialog_drag) )' |
+Select-String -Path $log -Pattern '^(renderer=|pipeline=|h264=|display=|video=|error=|recovery=|event=(tick|seek|dialog_drag) )' |
     ForEach-Object { $_.Line }
 ~~~
 
-- `renderer` が実際の方式、`requested` が起動時の希望です。`fallback=true` の `reason` は初期化が `init`、描画・提示が `draw`、リサイズが `resize` です。`adapter` は DXGI アダプター種別、`warp` は WARP による再試行の有無、`video=GPU/CPU` は動画処理の経路です。
+- `renderer` が実際の方式、`requested` が起動時の希望です。`fallback=true` の場合は `reason` と `error` を記録します。初期化、映像形式、デコード、シーク、描画、リサイズ、別窓などを区別します。`adapter` は DXGI アダプター種別、`vendor_id` と `device_id` は 10 進数、`warp` は WARP による再試行の有無です。ドライバー名とバージョンは Windows でも確認します。
+- ネイティブでは `renderer=D3D12Native`、`d3d11_device=false`、`d2d_target=false`、`h264=accepted`、`pipeline=D3D12Native decode=D3D12Video convert=D3D12 compose=D3D12 present=D3D12 fallback=false` を確認します。混合は `compose=D2D present=D3D12` です。D3D11 と混合でハードウェア処理を比較するときは `decode=MF-D3D11 convert=D3D11VP` を確認します。
+- `decode_completed` と `decode_status` は D3D12 Video の統計と完了フェンスを確認した画像の数と直近の状態です。`native_draws` は D3D12 で合成した画面数、`glyph_runs` は描画したグリフ列数です。`decode_wait_us`、`draw_wait_us`、`present_us` はそれぞれネイティブ復号の送信から完了まで、D3D12 描画の送信から完了まで、DXGI Present 内の累積時間です。混合の描画待ちには共有フェンスの同期を含みます。`*_peak_us` は最大値で、`read_peak_us` は MF 映像リーダーの最長読み取りです。明示的な D3D12 待ちが存在しない方式では対応するカウンターは 0 です。GPU の実行時間そのものは測っていません。
 - `display` は提示直後のサンプルです。再生中に `dxgi_ok=true` で `dxgi_presents`、`uploaded`、`video_ms` が揃って進むかを見ます。`dx12_completed` は D3D12 の完了フェンス値で、D3D11 では 0 です。シークや一時停止の前後は区切って読みます。D3D12 ではシーク直後の最初の提示も記録します。音声ありの再生中は、表示中の主画面で最初の提示に続いて音声を再開すると `seek_start=true` になります。連続シークでは最後の移動先から再生されること、一時停止中は再生されないこと、最小化中は音声が継続することも確認します。
 - `media_ms` と `comment_ms` は描画に使った再生時刻とコメント時計です。`comment_cues` は描画側が読み込んだコメント数です。Local では最初の映像が同名コメントの読み込みより早いことがあります。0 件の間はコメント時計を評価せず、読み込み後に時刻と件数を確認します。`voice=true` のときに限り、`audio_after_ms` は提示後に読み取った XAudio2 の消費済みサンプルから推定したメディア時刻です。`audio_after_ms - video_ms` が正なら音声時計が先です。2 倍での値はメディア時間で、実時間の 2 倍に相当します。`underruns`、`p95_ms`、`peak_lag_ms` も確認します。ログだけではモニターの走査、スピーカーの遅延、聴感を確定できません。
 
-CI 成果物の `dist/frames/renderer-100.png` と `renderer-150.png` は、オフラインの同期デモを 5 秒で止めたときの D3D12 バックバッファーです。ダーク 100% とライト 150% の各条件で、合成元と D3D11 復帰後の画像に 1 バイトでも差がある場合は試験を失敗にします。これは検査用 EXE 内で行う比較です。デスクトップや実際の動画は撮影しません。
+CI 成果物の `dist/frames/renderer-100.png` と `renderer-150.png` は混合のバックバッファーで、合成元と D3D11 復帰後の画像に 1 バイトでも差があれば失敗します。`native-100.png` と `native-150.png` は同じ同期デモのソフトウェア復号結果を入力としてネイティブの描画を検査したものです。いずれも 5 秒、ダーク 100% とライト 150% の条件です。文字の輪郭、濁点、端の切れ、弾幕の位置と色を比べます。CI のこの画像だけでは D3D12 Video デコードの成否はわかりません。
 
-### 1080p60 の同一素材で自動確認する
+### 配布用 EXE で 1080p60 を自動確認する
 
-実験用 CI 成果物を展開した最上位で、64 ビット版 Python 3.11 以降を使います。アプリ ZIP の SHA-256 は PR の値とも照合します。次の例は合成素材と使い捨てのオフライン設定だけを使います。Local は同名の通常コメント 64 件、Stream は合成カタログのデモ 12 件です。Stream のデモでは本番の検索・配信・認証は確認できません。
+実験用 CI 成果物を展開した最上位で、64 ビット版 Python 3.11 以降を使います。アプリ ZIP の SHA-256 は PR の値とも照合します。合成動画、使い捨てのオフライン設定、通常密度のコメントを使います。Local は同名のコメント 64 件、Stream は合成カタログのデモ 12 件です。Stream で本番の検索・配信・認証は行いません。
 
 ~~~powershell
 $label = 'Local'  # または Stream
 $archive = "dist/BloodCue-$label-win-x64.zip"
 $sha = (Get-Content -LiteralPath dist/SHA256SUMS.txt -First 1).Split(' ')[0]
+$motionSha = (Get-Content -LiteralPath dist/SHA256SUMS.txt -Last 1).Split(' ')[0]
 $logs = Join-Path $env:TEMP ("BloodCue-$label-" + [guid]::NewGuid().ToString('N'))
-python bloodcue-core/tests/renderer.py $label $archive $sha --require-hardware --require-audio --logs $logs
+python bloodcue-core/tests/renderer.py $label $archive $sha --native --runs 3 --require-hardware --require-audio --motion dist/daily-motion.mp4 $motionSha --logs $logs
 if ($LASTEXITCODE -ne 0) { throw '描画または音声の検証に失敗しました' }
+Get-Content (Join-Path $logs summary.json) -Raw
 ~~~
 
-1 回で D3D11 と D3D12 の各 1 倍・2 倍を同一 ZIP から起動し、再生中に対象ウィンドウだけへ左右キーを送ります。起動、実際の方式、映像・表示・コメントの進行、シークと復帰を検査します。`--require-audio` では音声時計が進むこと、音声バッファーの枯渇がないこと、提示後の音声時計と映像の時刻差がサンプルごとに 150 ms（メディア時間）以内であることを確認します。これは異常の検出用で、聴感や厳密なリップシンクを保証する値ではありません。既定はミュートです。音量を下げた上で `--audible` を加えるとプレイヤー音量 10% で同期音が鳴ります。複数回試す場合は `--runs 3` を指定します。ログの保存先には毎回新しいフォルダーを指定します。
+各製品につき 3 方式 × 1 倍・2 倍 × 3 周の 18 試行です。順番は周ごとに入れ替えます。全試行で同一の ZIP と、約 5 Mbps の動く H.264 素材を使用します。両製品の動画ハッシュが違う場合は同じ動画とハッシュを両方に指定してください。合図音と数字が入った 1080p60 の合成素材を使う場合は `--motion` とその後の 2 引数を外します。既定はミュートです。周囲に配慮して音量を下げた上で `--audible` を加えるとプレーヤー音量 10% で合図音が鳴ります。
 
-動きの多い 5 Mbps の合成素材を使う場合は、同じコマンドに `--motion dist/daily-motion.mp4 $motionSha` を加えます。`$motionSha` は `(Get-Content dist/SHA256SUMS.txt -Last 1).Split(' ')[0]` で取得します。動画を CPU 変換に固定する場合だけ `--software` を追加します。DXGI アダプターや音声端点がない環境では対応する `--require-*` を外して検査できます。その結果はハードウェア・音声ありの記録と分けます。
+試験は左右キーを対象ウィンドウだけに送り、設定、映像・音声・コメントの進行、シークと復帰を検査します。`--require-audio` は XAudio2 の再生時刻が進み、バッファーの枯渇がなく、提示後に採取した映像との時刻差がサンプルごとに 150 ms（メディア時間）以内であることを確認します。聴感や厳密なリップシンクは別に確認します。`--require-hardware` は WARP、識別不能なアダプター、Microsoft の仮想アダプター、CPU 動画処理を除外します。ネイティブの失敗を調べるときは、試行ごとの `.log` で `error`、`renderer`、`pipeline` の順に確認します。
+
+`summary.json` には試行ごとの値が入ります。標準出力の `median` は各方式・各速度の中央値です。`uploaded_fps` は最初のシーク前の `uploaded × 1000 / elapsed_ms` で、ネイティブでは新しい映像を表示用に選択した回数を使います。`presents_s`、`p95_ms`、`peak_lag_ms`、プロセス CPU も同じ区間です。復号・描画の待ち時間、フェンス、提示後の A/V 差にはシーク後も含みます。各方式で同じ GPU、出力先、リフレッシュレートを使ったか記録し、単発の差から速度改善を結論付けません。
+
+`--native` を外すと従来の 2 方式を確認できます。`--software` はこの 2 方式の CPU 診断専用です。CI の `--check-native` はネイティブ要求のみを検査し、H.264 対応アダプターがない場合だけ明示的な D3D11 復帰を `confirmed-fallback` と記録します。
+
+### 別の診断版で実機の復号画素を照合する
+
+同じアプリ SHA の `*-native-video-probe-*` 成果物を別のフォルダーに展開します。PR に記録された診断 EXE と動画の SHA-256 を使い、PowerShell 7.2 以降で実行します。既存の保存先、認証、本番データは使いません。
+
+~~~powershell
+$label = 'Local'  # または Stream
+$probeSha = '診断 EXE の SHA-256'
+$motionSha = 'daily-motion.mp4 の SHA-256'
+$out = Join-Path $env:TEMP ("BloodCue-Pixels-" + [guid]::NewGuid().ToString('N'))
+./bloodcue-core/tests/native-video.ps1 -Product $label -ProbeSha256 $probeSha -MotionSha256 $motionSha -OutputDirectory $out
+~~~
+
+実際の D3D12 Video と XAudio2 を要求します。補助窓の移動・リサイズ、速度変更、全画面、複数のシークを確認します。一時停止中に 4 枚の映像を GPU から読み戻し、独立した MF の NV12 出力と可視範囲の全バイトを照合します。各画像は 3,110,400 バイトで、成功時は `changed-0-peak-0` です。出力は `native-video.log` と、テスト用バックバッファーから作る `native-100.png`、`native-150.png` です。デスクトップは撮影しません。診断版の速度は比較に使いません。
 
 ### Windows CI の音声試験の読み方
 

@@ -180,7 +180,12 @@ priv fn wait_for_draw12(d:Direct12,serial:u64) -> bool needs {Win,Com,std.Unsafe
         if Win.wait(d.event,1500)!=0 {log("error=D3D12-wait");return false}
     }
     // UINT64_MAX signals a removed device, not a completed frame.
-    completed12(d)==serial
+    let actual=completed12(d)
+    if actual!=serial {
+        log("error=D3D12-completion expected=$serial actual=$actual hr=${Com.unlock(slot(d.device,37),d.device)}")
+        return false
+    }
+    true
 }
 
 // A single shared image deliberately limits this experiment to one
