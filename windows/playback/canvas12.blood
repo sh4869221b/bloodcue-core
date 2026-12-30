@@ -1,0 +1,186 @@
+namespace player
+
+// No D3D11 adapter discovery or D2D swap target on this branch. The
+// player chooses the adapter once, including on multi-GPU systems.
+priv fn choose_native12(mut g:Graphics) -> bool needs {Win,Com,std.Unsafe} {
+    if TARGET_ARM64 {log("error=D3D12-unsupported-architecture");return false}
+    g.dx12.module=load_direct12()
+    if g.dx12.module==0 {log("error=no-D3D12-runtime");return false}
+    let create=Win.proc_address(g.dx12.module,"D3D12CreateDevice\0")
+    let p:[u64;1]=[0]
+    if create==0 {log("error=no-D3D12-create-device");return false}
+    if failed(Win.dxgi_factory(IID_IDXGIFactory2,mut p),"D3D12-DXGI-factory") {return false}
+    let factory=p[0]
+    defer {release(factory)}
+    for i in 0..16u64 {
+        if Com.out_index(slot(factory,12),factory,i.to_u32(),mut p)<0 {break}
+        let adapter=p[0]
+        let desc:[u64;39]=[0;39]
+        if Com.out(slot(adapter,10),adapter,mut desc)>=0 && allow_adapter12(desc[38]) &&
+           Com.dx_device(create,adapter,0xb000,IID_ID3D12Device5,mut p)>=0 {
+            let device=p[0]
+            // Compare ID3D12Device::GetAdapterLuid to the enumerated
+            // IDXGIAdapter1. Never publish the machine-local identifier.
+            let id:[u64;1]=[0]
+            let _=Com.dx_descriptor(slot(device,43),device,mut id)
+            let same=desc[37]==id[0]
+            log("candidate=D3D12 ${describe_adapter(adapter)} same_adapter=$same")
+            if same && allow_scene12(device) {
+                g.dx12.device=device
+                g.adapter12=adapter
+                return true
+            }
+            release(device)
+        }
+        release(adapter)
+    }
+    log("error=no-D3D12-H264-adapter")
+    false
+}
+// Give each dialog its own swap chain, list, descriptors, fence and
+// glyph cache. Sharing the device and immutable PSO keeps every window
+// on the decoding GPU without compiling shaders during playback.
+priv fn dialog_canvas12(hwnd:u64,mut g:Graphics,main:Graphics) -> bool needs {Win,Com,std.Unsafe} {
+    g.target=.Dialog
+    g.dx12.module=load_direct12()
+    if g.dx12.module==0 || main.scene==0 {return false}
+    for value in [main.adapter12,main.dx12.device] {
+        let _=Com.release(slot(value,1),value) // IUnknown::AddRef
+    }
+    g.adapter12=main.adapter12
+    g.dx12.device=main.dx12.device
+    open_canvas12(hwnd,mut g,main.scene)
+}
+priv fn open_canvas12(hwnd:u64,mut g:Graphics,parent:u64) -> bool needs {Win,Com,std.Unsafe} {
+    let dialog=parent!=0
+    if !dialog && !choose_native12(mut g) {return false}
+    let dev=g.dx12.device
+    let p:[u64;1]=[0]
+    if failed(Com.dx_create(slot(dev,8),dev,[0,0,0,0],IID_ID3D12CommandQueue,mut p),"D3D12-scene-queue") {return false}
+    g.dx12.queue=p[0]
+    if !device_child12(dev,g.dx12.queue) {log("error=D3D12-scene-device");return false}
+    if failed(Com.dx_fence(slot(dev,36),dev,0,0,IID_ID3D12Fence,mut p),"D3D12-scene-fence") {return false}
+    g.dx12.done=p[0]
+    g.dx12.event=Win.create_event(0,0,0,0)
+    if g.dx12.event==0 {return false}
+    if failed(Com.dx_create(slot(dev,14),dev,[0,(3+PHOTO_LIMIT12).to_u32(),1,0],IID_ID3D12DescriptorHeap,mut p),"D3D12-scene-SRV") {return false}
+    g.dx12.srv=p[0]
+    if failed(Com.dx_create(slot(dev,14),dev,[2,2,0,0],IID_ID3D12DescriptorHeap,mut p),"D3D12-scene-RTV") {return false}
+    g.dx12.rtv=p[0]
+    if failed(Win.dwrite(0,IID_IDWriteFactory,mut p),"DWrite") {return false}
+    g.dw=p[0]
+    let size=if dialog {14.0f32} else {28.0f32}
+    if failed(Com.font(slot(g.dw,15),g.dw,wide(font_family(g.dw)),0,400,0,5,size,wide("ja-jp"),mut p),"DWrite-font") {return false}
+    g.font=p[0]
+    g.scene=new_scene12(dev,g.dw,g.dx12.srv,parent)
+    if g.scene==0 {return false}
+    let passes=scene_read(g.scene).passes
+    g.dx12.root=passes.roots[0]
+    g.dx12.pipeline=passes.states[0]
+    let _=Com.release(slot(g.dx12.root,1),g.dx12.root)
+    let _=Com.release(slot(g.dx12.pipeline,1),g.dx12.pipeline)
+    let swap=swap_for_window(g.adapter12,g.dx12.queue,hwnd,g.px,g.py)
+    if swap==0 {return false}
+    defer {release(swap)}
+    g.swap=query(swap,IID_IDXGISwapChain3)
+    g.swap!=0 && canvas_buffers12(mut g.dx12,g.swap)
+}
+priv fn canvas_buffers12(mut d:Direct12,swap:u64) -> bool needs {Win,Com,std.Unsafe} {
+    let dev=d.device
+    let p:[u64;1]=[0]
+    let rtv=heap_start(d.rtv,9)
+    let stride=Com.dx_increment(slot(dev,15),dev,2).to_u64()
+    if stride==0 || rtv==0 || heap_start(d.srv,9)==0 || heap_start(d.srv,10)==0 {return false}
+    for i in 0..2u64 {
+        if failed(Com.out_guid(slot(swap,9),swap,i.to_u32(),IID_ID3D12Resource,mut p),"D3D12-scene-buffer") {return false}
+        d.buffers[i]=p[0]
+        Com.dx_view(slot(dev,20),dev,p[0],0,rtv+i*stride)
+    }
+    if failed(Com.out_guid(slot(dev,9),dev,0,IID_ID3D12CommandAllocator,mut p),"D3D12-scene-allocator") {return false}
+    d.allocator=p[0]
+    if failed(Com.dx_list(slot(dev,12),dev,0,0,d.allocator,d.pipeline,IID_ID3D12GraphicsCommandList,mut p),"D3D12-scene-list") {return false}
+    d.list=p[0]
+    Com.unlock(slot(p[0],9),p[0])>=0
+}
+
+// The previous draw was fenced before this shader-visible heap is edited.
+// An empty screen or a secondary window never needs a video SRV.
+priv fn bind_nv12(g:Graphics,resource:u64,index:u64,count:u64) needs {Com,std.Unsafe} {
+    let s=scene_read(g.scene)
+    if s.broken || s.list!=0 || (resource!=0 && (index>=count || count>AVC_SLOTS)) {scene_failure(g.scene);return}
+    s.picture=resource
+    s.slice=index
+    s.planes=count
+    if resource!=0 {
+        for i in 0..2u64 {
+            // DXGI_FORMAT_R8_UNORM and R8G8_UNORM, one slice at mip zero.
+            let format=if i==0 {61u32} else {49u32}
+            let desc:[u32;10]=[format,5,5768,0,0,1,index.to_u32(),1,i.to_u32(),0]
+            Com.draw_view(slot(s.device,18),s.device,resource,desc,s.heap_cpu+i*s.stride)
+        }
+    }
+    scene_write(g.scene,s)
+}
+
+priv fn begin_canvas12(g:Graphics,scale:f32,bg:u32) needs {Com,std.Unsafe} {
+    if g.target is .Dialog {bind_nv12(g,0,0,0)}
+    let s=scene_read(g.scene)
+    if s.broken {return}
+    if s.list!=0 || s.photo_count!=0 {scene_failure(g.scene);return}
+    let d=g.dx12
+    let list=d.list
+    let index=Com.dx_index(slot(g.swap,36),g.swap).to_u64()
+    if index>=2 || list==0 || Com.unlock(slot(d.allocator,8),d.allocator)<0 ||
+        Com.draw_reset(slot(list,10),list,d.allocator,d.pipeline)<0 {scene_failure(g.scene);return}
+    if s.scale!=scale || s.used>s.capacity/2 || s.count>LABEL_LIMIT12/2 || s.runs>MASK_LIMIT12/2 {reset_text12(mut s)}
+    s.scale=scale
+    s.width=g.px.to_f32()
+    s.height=g.py.to_f32()
+    s.depth=0
+    s.active=0
+    trace_reset12(mut s.trace)
+    s.clip=rect(0.0,0.0,s.width,s.height)
+    s.list=list
+    s.back=d.buffers[index]
+    let rtv=heap_start(d.rtv,9)+index*Com.dx_increment(slot(d.device,15),d.device,2).to_u64()
+    Com.dx_array(slot(list,26),list,1,transition12(s.back,DX_COMMON,DX_RENDER_TARGET))
+    if s.picture!=0 {nv_barrier12(list,26,s.picture,s.slice,s.planes,DX_COMMON,DX_PIXEL_RESOURCE)}
+    Com.dx_signature(slot(list,30),list,d.root)
+    Com.dx_array(slot(list,28),list,1,[d.srv])
+    Com.dx_viewport(slot(list,21),list,1,[0.0,0.0,s.width,s.height,0.0,1.0])
+    Com.dx_scissor(slot(list,22),list,1,[0,0,g.px,g.py])
+    Com.dx_targets(slot(list,46),list,1,[rtv],0,0)
+    Com.dx_topology(slot(list,20),list,4)
+    Com.draw_clear(slot(list,48),list,rtv,rgba(bg,1.0),0,0)
+    scene_write(g.scene,s)
+}
+priv fn end_canvas12(g:Graphics) -> bool needs {Win,Com,std.Unsafe} {
+    let d=g.dx12
+    let s=scene_read(g.scene)
+    let list=s.list
+    if s.broken || s.depth!=0 || list==0 {log("error=native-scene");return false}
+    if s.picture!=0 {nv_barrier12(list,26,s.picture,s.slice,s.planes,DX_PIXEL_RESOURCE,DX_COMMON)}
+    Com.dx_array(slot(list,26),list,1,transition12(s.back,DX_RENDER_TARGET,DX_COMMON))
+    let last=completed12(d)
+    if last>=std.u64.MAX-1 {
+        log("error=D3D12-scene-fence hr=${Com.unlock(slot(d.device,37),d.device)}")
+        return false
+    }
+    if failed(Com.unlock(slot(list,9),list),"D3D12-scene-end") || !trace_check12(s.trace,d.device) {return false}
+    let started=std.perf.now_ns()
+    Com.dx_array(slot(d.queue,10),d.queue,1,[list])
+    if !wait_for_draw12(d,last+1) {
+        // Preserve the original removal reason. Only cancel a still-live
+        // device when the wait itself failed, before releasing resources.
+        if Com.unlock(slot(d.device,37),d.device)>=0 {Com.begin(slot(d.device,58),d.device)}
+        return false
+    }
+    let wait=std.perf.now_ns()-started
+    s.wait_ns+=wait
+    s.peak_ns=std.num.max(s.peak_ns,wait)
+    s.draws+=1
+    drop_photos12(mut s)
+    s.list=0
+    scene_write(g.scene,s)
+    true
+}

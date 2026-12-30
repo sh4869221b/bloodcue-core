@@ -1,0 +1,475 @@
+namespace player
+
+// Hardware-independent conformance check for the *compressed* MF path.
+// Exercise real sample boundaries, timestamps, reference slots and seeks.
+// This never submits a packet to a GPU or claims a hardware decode.
+priv fn fixture_clock12(path:str,raw:u64) -> AvcClock needs {Win} {
+    let file=Win.create_file(wide(path),0x80000000,1,0,3,0x00200000,0)
+    if file==BAD_HANDLE {return AvcClock {}}
+    defer {let _=Win.shut(file)}
+    let info:[u32;13]=[0;13]
+    if Win.file_info(file,mut info)==0 || (info[0]&(REPARSE|DIRECTORY))!=0 {return AvcClock {}}
+    file_clock12(file,0,pair(info[9],info[8]),raw)
+}
+
+// GetSampleTime and the optional decode-time attribute are independent
+// observations. Never substitute a decode timestamp for presentation.
+priv fn probe_stamp12(sample:u64,order:u64,reader:u64) needs {Win,Com,std.Unsafe} {
+    let decode=Guid {a:0x486109e273a954d4,b:0x6e8ec097bd94fcbe}
+    let time:[u64;1]=[0]
+    let stamp:[u64;1]=[0]
+    let hr=Com.out(slot(sample,35),sample,mut time)
+    let dhr=Com.get_num(slot(sample,8),sample,decode,mut stamp)
+    log("probe=sample_time order=$order reader_pts=$reader sample_hr=$hr sample_pts=${time[0]} dts_hr=$dhr dts=${stamp[0]}")
+}
+
+priv fn check_avc_file(path:str,width:u64,hls:bool,motion:bool) -> bool needs {Win,Com,std.Unsafe} {
+    let r=open_reader(path,0,.Video,true) ?? {log("probe=avc-reader");return false}
+    defer {if hls {flush_stream(r)};release(r)}
+    let p:[u64;1]=[0]
+    if Com.out_index(slot(r,6),r,VIDEO,mut p)<0 || p[0]==0 {return false}
+    let t=p[0]
+    defer {release(t)}
+    let rate=compressed_rate12(t)
+    log("probe=compressed-rate width=$width hls=$hls frame_num=${rate[0]} frame_den=${rate[1]} bitrate=${rate[2]}")
+    let config=avc_type(t) ?? {log("probe=avc-type");return false}
+    let state=AvcState {}
+    let clock=AvcClock {}
+    let origin=0u64
+    let frames=0u64
+    let shown=0u64
+    let b=0u64
+    let marked=0u64
+    let idr=0u64
+    let end=false
+    for i in 0..1024u64 {
+        let sample=read_sample(r,.Video) ?? return false
+        let info=sample.info
+        let raw=take_buffer(move sample)
+        if raw!=0 {
+            if motion && (frames==0 || (frames>=117 && frames<=124)) {probe_stamp12(raw,frames,info.pts)}
+            let packet=sample_bytes12(raw)
+            release(raw)
+            let unit=avc_access_unit(mut config,packet) ?? {log("probe=avc-packet-$frames");return false}
+            let plan=plan_avc(state,config,unit) ?? {log("probe=avc-plan-$frames");return false}
+            if frames==0 {
+                if hls {
+                    origin=info.pts
+                    log("probe=hls-avc-first-$origin")
+                    if origin>bloodcue.SECOND/10 {return false}
+                } else {
+                    clock=fixture_clock12(path,info.pts)
+                    log("probe=movie-clock-raw-${info.pts}-scale-${clock.scale}-delta-${clock.delta}-edit-${clock.edit}-shift-${clock.shift}-keys-${clock.key_step}")
+                    if clock.scale!=15360 || clock.delta!=256 || clock.count!=960 || clock.edit!=333333 ||
+                        clock.key_step!=(if width==480 {60u64} else {120u64}) {return false}
+                }
+            }
+            if config.sequence.width!=width || unit.payload.len()%128!=0 || unit.controls.len()!=10*unit.slices ||
+                plan.pp[4].to_u64()!=plan.slot {return false}
+            if unit.header.kind==1 {b+=1}
+            if unit.header.adaptive {marked+=1}
+            if unit.header.idr {idr+=1}
+            commit_timed_avc(mut state,mut clock,plan,unit.header,info.pts)
+            frames+=1
+        }
+        while state.waiting>0 && (state.waiting>config.sequence.reorder || info.end) {
+            let index=oldest_avc(state)
+            if index>=AVC_SLOTS {return false}
+            let picture=state.slots[index]
+            let actual=picture.pts
+            let expected=origin+(shown*bloodcue.SECOND+30)/60
+            if motion && shown>=117 && shown<=123 {
+                log("probe=movie-sample-${shown}-poc-${picture.top}-serial-${picture.serial}-raw-${picture.raw_pts}-pts-$actual")
+            }
+            if (motion && picture.top!=(2*(shown%120)).to_i32()) || (!hls && actual!=expected) ||
+                actual>expected+10000 || actual+10000<expected {
+                log("probe=avc-pts-$shown-$actual-$expected")
+                return false
+            }
+            display_avc(mut state,index)
+            shown+=1
+        }
+        if info.end {end=true;break}
+    }
+    log("probe=avc-w$width-frames-$frames-shown-$shown-b-$b-idr-$idr-marked-$marked")
+    if !end || frames!=960 || shown!=frames || b==0 || marked==0 || idr<2 {return false}
+    for frame in [300u64,660u64,60u64,0u64,120u64,373u64,65u64] {
+        let target=seek_tick12(frame,origin,hls)
+        if !avc_seek_landing12(r,config,clock,origin,frame,target,motion,hls) {
+            log("probe=avc-landing-failed-$frame")
+            return false
+        }
+    }
+    if motion && !hls {
+        for target in [19999999u64,20000001u64,20166666u64,20166667u64] {
+            let frame=if target<20000000 {119u64} else if target<20166667 {120u64} else {121u64}
+            if !avc_seek_landing12(r,config,clock,0,frame,target,true,false) {
+                log("probe=avc-edge-failed-$target")
+                return false
+            }
+        }
+        log("contract=renderer-avc-boundaries")
+    }
+    true
+}
+
+priv fn expected_frame12(frame:u64) -> str {
+    match frame {
+        120=>"IDR"
+        119|300=>"P"
+        121|373|65=>"B"
+        _=>""
+    }
+}
+priv fn seek_tick12(frame:u64,origin:u64,hls:bool) -> u64 {
+    // MP4 tests hit the nearest 100 ns tick exactly, including fractional
+    // seconds. Preserve the existing in-frame adaptive checks, where the
+    // provider may expose a non-zero epoch and a different timestamp grid.
+    origin+(frame*bloodcue.SECOND+30)/60+if hls && (frame%60!=0 || origin!=0) {10000u64} else {0u64}
+}
+
+// Follow the real seek and the player's reorder rule through the first
+// strictly later displayable picture. Never accept the first near match.
+priv fn avc_seek_landing12(reader:u64,initial:AvcConfig,source:AvcClock,origin:u64,frame:u64,
+    target:u64,motion:bool,hls:bool) -> bool needs {Win,Com,std.Unsafe}
+{
+    let expected=origin+(frame*bloodcue.SECOND+30)/60
+    let request=avc_reader_tick(source,target)
+    if !seek_reader(reader,request) {return false}
+    let v=Video12 {config:initial,clock:source,state:AvcState {serial:960}}
+    let first=0u64
+    let previous=AvcSlot {}
+    for i in 0..192u64 {
+        let sample=read_sample(reader,.Video) ?? return false
+        let info=sample.info
+        let raw=take_buffer(move sample)
+        if raw!=0 {
+            let packet=sample_bytes12(raw)
+            release(raw)
+            let unit=avc_access_unit(mut v.config,packet) ?? return false
+            if v.state.serial==960 && !unit.header.idr {return false}
+            let plan=plan_avc(v.state,v.config,unit) ?? return false
+            commit_timed_avc(mut v.state,mut v.clock,plan,unit.header,info.pts)
+            if v.state.serial==961 {
+                first=v.state.slots[plan.slot].pts
+                if first>target {log("probe=avc-too-late-$target-$first");return false}
+            }
+        }
+        v.input_end=info.end
+        loop {
+            match avc_due(v.state,v.config.sequence.reorder,info.end,target) {
+                .More=>break
+                .Show(index)=>{
+                    let picture=v.state.slots[index]
+                    if picture.raw_pts<=target {previous=picture}
+                    display_avc(mut v.state,index)
+                }
+                .Invalid=>return false
+                .Future=>{
+                    if v.state.shown>=AVC_SLOTS {return false}
+                    let item=v.state.slots[v.state.shown]
+                    let next=v.state.slots[oldest_avc(v.state)].pts
+                    let kind=if item.idr {"IDR"} else if item.kind==2 {"I"} else if item.kind==1 {"B"} else {"P"}
+                    let want=expected_frame12(frame)
+                    if target==20000000 && motion && !hls {
+                        log("probe=reader_comparison target=$target raw_first=${v.state.first_raw} first=$first raw_selection_pts=${previous.raw_pts} raw_selection_poc=${previous.top} raw_selection_idr=${previous.idr} shown_raw=${item.raw_pts} shown_pts=${item.pts} shown_poc=${item.top} shown_idr=${item.idr} shift=${v.clock.shift}")
+                    }
+                    log("probe=avc-landing-$frame-$kind-idr-$first-pts-${item.pts}-serial-${item.serial}-motion-$motion")
+                    log("probe=avc-range-$target-request-$request-raw-${item.raw_pts}-shift-${v.clock.shift}-poc-${item.top}-start-${item.pts}-next-$next")
+                    return item.serial>960 && item.pts<=target && target<next && (hls || item.pts==expected) &&
+                        item.pts+10000>=expected && item.pts<=expected+10000 &&
+                        (!motion || (item.top==(2*(frame%120)).to_i32() && (want=="" || kind==want)))
+                }
+            }
+        }
+        if info.end {return false}
+    }
+    false
+}
+
+priv fn compressed_probe(q:Launch) -> bool needs {Win,Com,std.Unsafe} {
+    if !check_avc_file(q.media,480,false,false) || !check_avc_file(join_path(parent_dir(q.media),"hd60.mp4"),1920,false,false) {return false}
+    if env("BLOODCUE_TEST_MOTION")=="1" && !check_avc_file(join_path(parent_dir(q.media),"daily-motion.mp4"),1920,false,true) {return false}
+    log("contract=renderer-avc-mf")
+    true
+}
+
+// Supply a known NV12 frame to the actual native graphics pipeline even
+// on a Windows runner with no D3D12 Video decoder. A nonzero array slice
+// and two padded planes exercise the same descriptors as decoded video.
+priv fn upload_test12(d:Direct12,src:Software,output:u64) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+    let width=src.width
+    let height=src.height
+    let pitch=(width+255)/256*256
+    let uv=(pitch*height+511)/512*512
+    let size=uv+pitch*height/2
+    let buffer=buffer12(d.device,size,2,GENERIC_READ12)
+    if buffer==0 {return false}
+    defer {release(buffer)}
+    let map=mapped12(buffer,0)
+    if map==0 {return false}
+    for y in 0..height*3/2 {
+        let offset=if y<height {y*pitch} else {uv+(y-height)*pitch}
+        let at=y*src.stride
+        Win.copy_in(map+offset,src.source[at..at+width],width)
+    }
+    unmap12(buffer,size)
+    let p:[u64;1]=[0]
+    let dev=d.device
+    if Com.out_guid(slot(dev,9),dev,0,IID_ID3D12CommandAllocator,mut p)<0 {return false}
+    let allocator=p[0]
+    defer {release(allocator)}
+    if Com.dx_list(slot(dev,12),dev,0,0,allocator,0,IID_ID3D12GraphicsCommandList,mut p)<0 {return false}
+    let list=p[0]
+    defer {release(list)}
+    nv_barrier12(list,26,output,1,2,0,1024)
+    for i in 0..2u64 {
+        let divisor=1+i
+        let format=if i==0 {61u32} else {49u32}
+        let source:[u64;6]=[buffer,1,uv*i,pair(format,(width/divisor).to_u32()),pair((height/divisor).to_u32(),1),pitch]
+        let destination:[u64;6]=[output,0,1+2*i,0,0,0]
+        FrameRead.copy12(slot(list,16),list,destination,0,0,0,source,0)
+    }
+    nv_barrier12(list,26,output,1,2,1024,0)
+    if Com.unlock(slot(list,9),list)<0 {return false}
+    let last=completed12(d)
+    if last>=std.u64.MAX-1 {return false}
+    Com.dx_array(slot(d.queue,10),d.queue,1,[list])
+    if !wait_for_draw12(d,last+1) {Com.begin(slot(dev,58),dev);return false}
+    true
+}
+
+priv fn cpu_picture12(mut v:Video,path:str,target:u64) -> bool needs {Win,Com,std.Unsafe} {
+    let r=reader_for(path,0,.Video) ?? return false
+    defer {release(r)}
+    if !seek_reader(r,target) {return false}
+    let ptr=0u64
+    for i in 0..360u64 {
+        let sample=read_sample(r,.Video) ?? return false
+        let info=sample.info
+        ptr=take_buffer(move sample)
+        if ptr!=0 && info.pts+10000>=target {v.pts=info.pts;break}
+        release(std.mem.replace(mut ptr,0))
+    }
+    if ptr==0 {return false}
+    defer {release(ptr)}
+    if v.pts>target+10000 {return false}
+    map_reference12(mut v,r,ptr)
+}
+priv fn map_reference12(mut v:Video,r:u64,ptr:u64) -> bool needs {Win,Com,std.Unsafe} {
+    let p:[u64;1]=[0]
+    if Com.out_index(slot(r,6),r,VIDEO,mut p)<0 || p[0]==0 {return false}
+    let t=p[0]
+    defer {release(t)}
+    let size:[u64;1]=[0]
+    if Com.get_num(slot(t,8),t,MF_MT_FRAME_SIZE,mut size)<0 {return false}
+    let w=(size[0]>>32).to_u32()
+    let h=(size[0]&0xffffffff).to_u32()
+    if w>2048 || h>1152 {return false}
+    v.view=display_area(r,t,w,h)
+    v.color=video_color(r,t)
+    configure_software(mut v.cpu,t,w,h,v.view) && copy_nv12(mut v.cpu.source,ptr)
+}
+priv fn test_frame12(mut app:App,path:str) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    let target=5*bloodcue.SECOND
+    let v=Video {source:path.clone(),path:.Software,ready:true,uploaded:1,decoded:1}
+    if !cpu_picture12(mut v,path,target) {return false}
+    let w=v.cpu.width.to_u32()
+    let h=v.cpu.height.to_u32()
+    let area=v.view
+    if w!=480 || h<270 || h>288 {return false}
+    let resource=nv12_array12(app.g.dx12.device,w,h,2,0)
+    if resource==0 {return false}
+    if !upload_test12(app.g.dx12,v.cpu,resource) {release(resource);return false}
+    v.avc=Video12 {w,h,output:resource,surfaces:2}
+    v.avc.state.shown=1
+    app.p.v=move v
+    app.p.hw=app.s.hwnd
+    app.p.t.length=16*bloodcue.SECOND
+    app.p.t.state=.Paused
+    bloodcue.anchor(mut app.p.t,target,std.perf.now_ns())
+    app.m.active_id=get_id(path,false)
+    app.g.surface.raster=Raster {w:area.w,h:area.h}
+    opened(mut app)
+    app.start_pending=false
+    log("probe=nv12-source-software")
+    true
+}
+
+priv fn native_window(g:Graphics) -> bool {
+    g.scene!=0 && g.dx12.device!=0 && g.dev==0 && g.ctx==0 && g.manager==0 && g.d2d==0 && g.rt==0
+}
+
+// At 1:1, even x and vertically constant chroma have an exact independent
+// CPU reference. Include both dark and bright pixels. Allow one UNORM step.
+priv fn test_color12(app:App) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+    let g=app.g
+    let v=app.p.v
+    let src=v.cpu
+    if g.px<src.width || g.py<src.height {return false}
+    bind_nv12(g,v.avc.output,1,2)
+    begin_canvas12(g,1.0,0)
+    scene_picture(g.scene,v,rect(0.0,0.0,v.view.w.to_f32(),v.view.h.to_f32()))
+    if !end_canvas12(g) {return false}
+    let pixels=read_buffer12(g.dx12,scene_read(g.scene).back,g.px,g.py)
+    if pixels.len()==0 {return false}
+    let checked=0u64
+    let light=0u64
+    let worst=0u64
+    let errors=0u64
+    log("probe=nv12-layout-${src.width}-${src.height}-${src.stride}-${v.view.x}-${v.view.y}-${v.view.w}-${v.view.h}")
+    let c=coefficients(v.color)
+    for y in 2..v.view.h.to_u64()-2 {
+        let row=y+v.view.y.to_u64()
+        for j in 0..v.view.w.to_u64()/2 {
+            let x=j*2+v.view.x.to_u64()
+            let uv=(src.height+row/2)*src.stride+x
+            let chroma=std.bytes.load_u16_le(src.source,uv)
+            if chroma!=std.bytes.load_u16_le(src.source,uv-src.stride) ||
+                chroma!=std.bytes.load_u16_le(src.source,uv+src.stride) {continue}
+            let luma=src.source[row*src.stride+x]
+            let word=bgra_word(c,luma.to_i32(),src.source[uv].to_i32(),src.source[uv+1].to_i32())
+            let offset=(y*g.px.to_u64()+j*2)*4
+            for k in 0..3u64 {
+                let expected=((word>>(8*k).to_u32())&255).to_u64()
+                let actual=pixels[offset+k].to_u64()
+                if actual>expected+1 || expected>actual+1 {
+                    let error=std.num.max(actual,expected)-std.num.min(actual,expected)
+                    if error>worst {
+                        worst=error
+                        log("probe=nv12-color-$x-$y-$k-$expected-$actual-y$luma-u${src.source[uv]}-v${src.source[uv+1]}")
+                    }
+                    errors+=1
+                }
+            }
+            if luma>80 {light+=1}
+            checked+=1
+        }
+    }
+    log("probe=nv12-checked-$checked-light-$light-errors-$errors-max-$worst")
+    checked>=10000 && light>20 && errors==0
+}
+
+priv fn scene_pixels12(mut app:App) -> Vec<u8> needs {Win,Com,FrameRead,std.Unsafe} {
+    if !draw_main(mut app,Win.ticks()) || !native_window(app.g) {return []}
+    let s=scene_read(app.g.scene)
+    if s.glyphs==0 || s.runs==0 {return []}
+    let pixels=read_buffer12(app.g.dx12,s.back,app.g.px,app.g.py)
+    if Com.present(slot(app.g.swap,8),app.g.swap,1,0)!=0 {return []}
+    move pixels
+}
+priv fn scene_compare12(mut app:App,clock:u64) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+    app.s.focus=0
+    app.s.hot=0
+    app.s.down=0
+    app.s.key_hint=0
+    app.s.active=true
+    app.m.notice=""
+    app.m.lib.prefs.show=false
+    app.g.target=.Readback
+    let scale=app.s.scale
+    let theme=app.s.palette
+    defer {
+        app.g.target=.SwapChain
+        app.s.scale=scale
+        app.s.palette=theme
+        app.s.width=app.g.px.to_f32()/scale
+        app.s.height=app.g.py.to_f32()/scale
+        app.m.config.comments=true
+        app.s.dirty=true
+    }
+    let previous=0u32
+    for i in 0..2u64 {
+        app.s.palette=if i==0 {Theme {}} else {light_palette()}
+        app.s.scale=if i==0 {1.0f32} else {1.5f32}
+        app.s.width=app.g.px.to_f32()/app.s.scale
+        app.s.height=app.g.py.to_f32()/app.s.scale
+        app.m.config.comments=false
+        let clean=scene_pixels12(mut app)
+        if clean.len()==0 {log("probe=scene-empty");return false}
+        app.m.config.comments=true
+        let drawn=scene_pixels12(mut app)
+        if drawn.len()!=clean.len() || app.p.overlay.active.len()==0 || app.p.overlay.clock!=clock {
+            log("probe=scene-cues")
+            return false
+        }
+        let crc=std.hash.crc32c(drawn)
+        if i>0 && crc==previous {return false}
+        previous=crc
+        let f=window_layout(app.s,app.m)
+        let r=pixels12(inset(f.viewport,2.0),app.s.scale)
+        let changed=0u64
+        let w=app.g.px.to_u64()
+        for y in r.y.to_u64()..bottom(r).to_u64() {
+            for x in r.x.to_u64()..right(r).to_u64() {
+                let at=(y*w+x)*4
+                if std.bytes.load_u32_le(clean,at)!=std.bytes.load_u32_le(drawn,at) {changed+=1}
+            }
+        }
+        log("probe=scene-$i-delta-$changed-crc-$crc")
+        if changed<250 || changed>drawn.len()/16 || drawn!=scene_pixels12(mut app) {return false}
+        if env("BLOODCUE_SAVE_FRAMES")=="1" {
+            let dpi=100+50*i
+            let file=join_path(app.m.profile,"native-$dpi-${app.g.px}x${app.g.py}.bgra")
+            if !atomic_write(file,drawn,.Create) {return false}
+        }
+    }
+    log("contract=renderer-scene-pixels")
+    true
+}
+
+priv fn scene_window12(mut app:App,key:u64,kind:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !child_shortcut(mut app,key,kind) {return false}
+    let i=child_index(app,kind)
+    if i>=app.windows.len() || !native_window(app.windows[i].g) || app.windows[i].g.dx12.device!=app.g.dx12.device ||
+        app.windows[i].g.dx12.pipeline!=app.g.dx12.pipeline || app.windows[i].g.swap==app.g.swap ||
+        app.windows[i].g.dx12.queue==app.g.dx12.queue {return false}
+    let before=scene_read(app.windows[i].g.scene).draws
+    let hwnd=app.windows[i].s.hwnd
+    if Win.place(hwnd,0,34,48,810,704,0x04)==0 || !advance_test(mut app,220) ||
+        i>=app.windows.len() || !native_window(app.windows[i].g) || !native_window(app.g) {return false}
+    let s=scene_read(app.windows[i].g.scene)
+    before>0 && s.draws>before && s.glyphs>0 && s.width==app.windows[i].g.px.to_f32() &&
+        s.height==app.windows[i].g.py.to_f32() && close_child(mut app,kind)
+}
+
+priv fn run_scene12(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    if app.renderer!=.Native12 || !native_window(app.g) || app.g.fallback || !app.m.pending_demo {return false}
+    if !compressed_probe(q) {log("probe=scene-avc");return false}
+    if !test_frame12(mut app,q.media) {log("probe=scene-upload");return false}
+    let planes=equal_planes12(app.g,app.p.v,visible_reference12(app.p.v.cpu,app.p.v.view.w.to_u64(),app.p.v.view.h.to_u64()),0)
+    if !planes {log("probe=scene-planes")}
+    if !size_player(mut app,1099,693) || !native_window(app.g) || !test_controls(app.s) {return false}
+    if env("BLOODCUE_TEST_MOTION")=="1" &&
+        !scaled_scene12(app.g,join_path(parent_dir(q.media),"daily-motion.mp4")) {log("probe=scene-scaling");return false}
+    let color=test_color12(app)
+    if !color {log("probe=scene-color")}
+    let pixels=scene_compare12(mut app,5000)
+    if !pixels {log("probe=scene-pixels")}
+    if !test_key(mut app,app.s.hwnd,122) || !app.m.full ||
+       !test_key(mut app,app.s.hwnd,27) || app.m.full || !native_window(app.g) {log("probe=scene-fullscreen");return false}
+    if !scene_window12(mut app,188,SETTINGS) {log("probe=scene-settings");return false}
+    if !scene_window12(mut app,76,COMMENT_LIST) {log("probe=scene-comments");return false}
+    if !scene_window12(mut app,73,TITLE_HINT) {log("probe=scene-overview");return false}
+    log("contract=renderer-scene-windows")
+    if !child_shortcut(mut app,188,SETTINGS) || !native_window(app.g) {return false}
+    let settings=child_hwnd(app,SETTINGS)
+    log("probe=scene-intentional-device-removal")
+    Com.begin(slot(app.g.dx12.device,58),app.g.dx12.device)
+    report_removed12(app.g.dx12.device,app.g.dx12.list,SceneTrace12 {})
+    if !draw_main(mut app,Win.ticks()) || !app.g.fallback || active_renderer(app.g)!=.D3D11 ||
+        !app.p.v.recovering || app.g.requested!=.Native12 {log("probe=scene-removal");return false}
+    let began=Win.ticks()
+    while app.p.v.recovering && Win.ticks()-began<15000 {
+        if !advance_test(mut app,30) {return false}
+    }
+    if app.p.v.recovering || !app.p.v.ready || app.p.v.reader==0 || app.p.t.state!=.Paused ||
+        app.p.t.media!=5*bloodcue.SECOND || app.p.v.pts+200000<app.p.t.media || app.p.v.pts>app.p.t.media+200000 ||
+        child_hwnd(app,SETTINGS)!=settings || !close_child(mut app,SETTINGS) {log("probe=scene-restore");return false}
+    let uploaded=app.p.v.uploaded
+    let count=swap_count(app.g)
+    if !test_key(mut app,app.s.hwnd,32) || !advance_test(mut app,550) ||
+        app.p.v.uploaded<=uploaded || app.p.t.media<=5*bloodcue.SECOND || swap_count(app.g)<=count {return false}
+    log("contract=renderer-scene-recovery")
+    planes && color && pixels && select_renderer(mut app,.D3D11)
+}

@@ -3,6 +3,16 @@ Package {
     entry: "player.main"
     ffi: Ffi { symbols: [
         "@indirect",
+        "bc_run12_query",
+        "bc_run12_ref",
+        "bc_run12_drop",
+        "bc_run12_snap",
+        "bc_run12_transform",
+        "bc_run12_scale",
+        "bc_run12_glyph",
+        "bc_run12_style",
+        "bc_run12_object",
+        "CreateDXGIFactory1",
         "SetTimer",
         "KillTimer",
         "ConvertThreadToFiberEx",

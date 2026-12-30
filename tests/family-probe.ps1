@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory)][ValidateSet('Local','Stream')][string]$Product,
     [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{64}$')][string]$Sha256,
     [switch]$RequireVoice,
+    [switch]$SaveRendererFrames,
     [ValidateRange(0,100)][int]$ResizeTrials = 0,
     [ValidateSet('history','resume','gain','combined','disabled','profile-order','account','main-drag','read-audio','read-video','read-empty','read-shallow')]
     [string]$StallCase,
@@ -23,12 +24,19 @@ $trial = Join-Path ([IO.Path]::GetTempPath()) ('BloodCue-' + [guid]::NewGuid().T
 [void][IO.Directory]::CreateDirectory($trial)
 $clip = if ($StallCase -and $LongClip) { $LongClip } else { Join-Path $root 'bloodcue-core/testdata/sync.mp4' }
 Copy-Item -LiteralPath $clip -Destination (Join-Path $trial 'sync.mp4')
+Copy-Item -LiteralPath (Join-Path $root 'bloodcue-core/testdata/hd60.mp4') -Destination $trial
+$motion = Join-Path $dist 'daily-motion.mp4'
+if (Test-Path -LiteralPath $motion) { Copy-Item -LiteralPath $motion -Destination $trial }
+$nonflat = Join-Path $dist 'nonflat.mp4'
+if (Test-Path -LiteralPath $nonflat) { Copy-Item -LiteralPath $nonflat -Destination $trial }
 Copy-Item -LiteralPath (Join-Path $trial 'sync.mp4') -Destination (Join-Path $trial 'replacement.mp4')
 
+$renderSteps = @('baseline','select-native','missing-runtime','unsupported-native','nonflat','resume-recovery','scene','restore')
 function Invoke-ContractTrial {
     param([string]$Exe, [string]$Name, [string]$Step, [string]$Identity, [string[]]$Markers,
           [string]$CaseName = $StallCase, [int]$WaitMs = $DelayMs)
     $profile = Join-Path $trial "BloodCue${Name}Probe-$Identity"
+    $state = if ($Name -eq 'Stream') { 'BloodCueStream' } else { 'NiconeonBlood' }
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = $Exe
     $start.WorkingDirectory = $trial
@@ -37,7 +45,12 @@ function Invoke-ContractTrial {
     $start.RedirectStandardError = $true
     foreach ($argument in '--profile-dir',$profile,'--demo') { $start.ArgumentList.Add($argument) }
     $start.Environment['BLOOD_TRACE'] = '1'
-    if ($Step -eq 'stall') {
+    if ($Step -in $renderSteps) {
+        $start.Environment['BLOODCUE_CONTRACT'] = '1'
+        $start.Environment['BLOODCUE_RENDER_STEP'] = $Step
+        if ($Step -eq 'scene' -and (Test-Path -LiteralPath $motion)) { $start.Environment['BLOODCUE_TEST_MOTION'] = '1' }
+        if ($Step -in 'baseline','scene' -and $SaveRendererFrames) { $start.Environment['BLOODCUE_SAVE_FRAMES'] = '1' }
+    } elseif ($Step -eq 'stall') {
         $start.Environment['BLOODCUE_CONTRACT'] = '1'
         $start.Environment['BLOODCUE_STALL_CASE'] = $CaseName
         $start.Environment['BLOODCUE_STALL_MS'] = "$WaitMs"
@@ -66,7 +79,53 @@ function Invoke-ContractTrial {
                 Write-Host "$Name $line"
             }
         }
-        if ($Step -in 'contract','resize') {
+        if ($Step -in $renderSteps -or $Step -eq 'resize') {
+            foreach ($line in $trace -split '\r?\n') {
+                if ($line -cmatch '^(renderer=|display=|error=|candidate=|support=|texture=|h264=|recovery=|dred=)') { Write-Host "$Name $line" }
+                if ($line -cmatch '^event=tick ') {
+                    $clock = $line.Split(' ') | Where-Object { $_ -cmatch '^(?:rate_pct|media_ms|audio_ms|played|submitted_out|queued|underruns)=\d+$' }
+                    Write-Host "$Name audio_sample $clock"
+                }
+            }
+            if ($Step -eq 'scene') {
+                # Only the synthetic recovery test explicitly removes its device.
+                # The startup-only hardware probe must never manufacture a loss.
+                $sceneLog = @($trace -split '\r?\n')
+                if ($sceneLog -cnotcontains 'probe=scene-intentional-device-removal' -or
+                    !($sceneLog -cmatch '^dred=device hr=-\d+$') -or
+                    !($sceneLog -cmatch '^dred=(?:breadcrumbs hr=|unavailable reason=device)')) {
+                    throw 'Missing removal diagnostics for the synthetic D3D12 scene'
+                }
+            }
+            if ($Step -eq 'resume-recovery') {
+                $linesAll = @($trace -split '\r?\n')
+                if (-not ($linesAll -cmatch '^renderer=D3D11 requested=D3D12Native fallback=true reason=seek ') -or
+                    -not ($linesAll -cmatch '^recovery=ready media_ms=5000 ') -or
+                    $linesAll -cnotcontains 'probe=resume-silent-until-present') {
+                    throw 'The saved-position voice did not wait for the restored D3D11 picture'
+                }
+            }
+            if ($Step -eq 'nonflat') {
+                $linesAll = @($trace -split '\r?\n')
+                if (-not ($linesAll -cmatch '^error=H264-(sequence-header|parameters) issue=unsupported$') -or
+                    -not ($linesAll -cmatch '^renderer=D3D11 requested=D3D12Native fallback=true reason=format ') -or
+                    ($linesAll -cmatch '^h264=accepted')) { throw 'Invalid fallback for non-flat H.264 PPS' }
+            }
+            if ($Step -in 'resize','baseline','select-native','restore','missing-runtime','unsupported-native') {
+                $devices = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^renderer=' })
+                $expected = if ($Step -in 'missing-runtime','unsupported-native') {
+                    $reason = if ($Step -eq 'missing-runtime') { 'error=no-D3D12-runtime' } else { 'error=no-D3D12-H264-adapter' }
+                    if (($trace -split '\r?\n') -cnotcontains $reason) { throw "Missing $reason" }
+                    '^renderer=D3D11 requested=D3D12Native fallback=true reason=init '
+                } else {
+                    '^renderer=D3D11 requested=D3D11 fallback=false reason=startup '
+                }
+                if ($devices.Count -ne 1 -or $devices[0] -cnotmatch $expected) {
+                    throw "Unexpected renderer in $Step"
+                }
+            }
+        }
+        if ($Step -in 'contract','resize','baseline') {
             $drags = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^event=dialog_drag ' })
             foreach ($line in $drags) { Write-Host "$Name $line" }
             if ($env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $p.ExitCode -eq 0) {
@@ -88,8 +147,12 @@ function Invoke-ContractTrial {
         foreach ($marker in $Markers) {
             if ($lines -cnotcontains $marker) { throw "$Name $Step missing $marker" }
         }
-        $state = if ($Name -eq 'Stream') { 'BloodCueStream' } else { 'NiconeonBlood' }
         Assert-LoginStorage (Join-Path $profile $state) -SyntheticLogin:($Step -ceq 'interactive')
+        if ($Step -in 'baseline','scene' -and $SaveRendererFrames) {
+            $prefix = if ($Step -eq 'scene') { 'native' } else { 'renderer' }
+            & (Join-Path $PSScriptRoot 'save-synthetic-frames.ps1') -Source (Join-Path $profile $state) `
+                -Destination (Join-Path $dist 'frames') -Prefix $prefix
+        }
         if ($Step -in 'resize','stall' -and $RequireVoice -and $lines -cnotcontains 'contract=voice-active') {
             throw "$Name audio output unavailable"
         }
@@ -143,6 +206,17 @@ function Test-Product([string]$label, [string]$sha) {
         }
         if ($failures) { throw "$failures of $ResizeTrials resize trials failed" }
         return
+    }
+    foreach ($step in $renderSteps) {
+        if ($step -eq 'nonflat' -and !(Test-Path -LiteralPath $nonflat)) { continue }
+        $markers = @("contract=renderer-$step")
+        if ($step -eq 'baseline') { $markers += 'contract=renderer-d3d11-pixels' }
+        if ($step -eq 'scene') {
+            $markers += @('contract=renderer-avc-mf','contract=renderer-scene-pixels','contract=renderer-scene-windows',
+                          'contract=renderer-scene-recovery','probe=nv12-source-software')
+            if (Test-Path -LiteralPath $motion) { $markers += 'contract=renderer-scene-scaling' }
+        }
+        Invoke-ContractTrial $exe $label $step 'Render' $markers
     }
     $voice = Invoke-ContractTrial $exe $label 'contract' 'Controls' $contract
     # Keep each timed operation isolated. A deliberately depleted reader

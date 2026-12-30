@@ -71,8 +71,19 @@ try {
 Write-Output 'probe=packaged-icon-and-version-ok'
 
 function Invoke-PlayerTrial {
-    param([string]$Movie, [string]$Speed, [int]$ExpectedCues, [string]$Name)
+    param([string]$Movie, [string]$Speed, [int]$ExpectedCues, [string]$Name,
+          [ValidateSet('Default','Legacy','Reopen','Locked','Future')][string]$Preference = 'Default')
     $profile = Join-Path $trial $Name
+    $folder = Join-Path $profile $state
+    $renderer = Join-Path $folder 'renderer.json'
+    $old = '{"version":1,"renderer":"D3D12"}'
+    $future = '{"version":2,"renderer":"D3D12Native"}'
+    if ($Preference -in 'Legacy','Locked','Future') {
+        [void][IO.Directory]::CreateDirectory($folder)
+        $seed = if ($Preference -eq 'Future') { $future } else { $old }
+        [IO.File]::WriteAllText($renderer, $seed)
+        if ($Preference -eq 'Locked') { [IO.File]::WriteAllText("$renderer.lock", 'busy') }
+    }
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = Join-Path $dest "BloodCue$label.exe"
     $start.WorkingDirectory = $dest
@@ -100,6 +111,34 @@ function Invoke-PlayerTrial {
             Write-Output $trace
             throw "Player failed $Name, exit code $($p.ExitCode)"
         }
+        $backends = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^renderer=' })
+        $display = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^display=' })
+        foreach ($line in $backends) { Write-Output "$Name $line" }
+        if ($backends.Count -ne 1 -or $backends[0] -cnotmatch '^renderer=D3D11 requested=D3D11 fallback=false reason=startup ' -or
+            $display.Count -lt 2 -or $display[-1] -cnotmatch "^display=D3D11 dxgi_ok=true dxgi_presents=(\d+) dx12_completed=(\d+) " -or
+            [long]$Matches[1] -lt 3 -or [long]$Matches[2] -ne 0) {
+            Write-Output $trace
+            throw "Missing actual D3D11 rendering or DXGI progress in $Name"
+        }
+        $migrations = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^renderer_migration=' })
+        if ($Preference -in 'Legacy','Locked') {
+            $saved = if ($Preference -eq 'Legacy') { 'true' } else { 'false' }
+            if ($migrations.Count -ne 1 -or $migrations[0] -cne "renderer_migration=legacy selected=D3D11 saved=$saved") {
+                throw "Incorrect migration result for $Name"
+            }
+        } elseif ($migrations.Count) { throw "Unexpected renderer migration for $Name" }
+        if ($Preference -in 'Legacy','Reopen') {
+            $prefs = [IO.File]::ReadAllText($renderer) | ConvertFrom-Json
+            if ($prefs.version -ne 1 -or $prefs.renderer -cne 'D3D11') { throw 'Legacy preference was not reset' }
+        } elseif ($Preference -eq 'Locked') {
+            if ([IO.File]::ReadAllText($renderer) -cne $old -or [IO.File]::ReadAllText("$renderer.lock") -cne 'busy') {
+                throw 'Changed a locked renderer preference'
+            }
+        } elseif ($Preference -eq 'Future' -and [IO.File]::ReadAllText($renderer) -cne $future) {
+            throw 'Changed a newer renderer preference'
+        }
+        if ($Preference -ne 'Default') { Write-Output "probe=renderer-preference-$Preference-D3D11" }
+        Write-Output "$Name $($display[-1])"
         $rows = @($trace -split '\r?\n' | Where-Object { $_ -match '^event=tick ' })
         if ($rows.Count -lt 2) { throw "No presentation ticks $Name" }
         $values = @{}
@@ -134,8 +173,17 @@ function Invoke-PlayerTrial {
     }
 }
 
+foreach ($case in 'Legacy','Reopen','Locked','Future') {
+    $name = if ($case -eq 'Reopen') { 'demo-Legacy' } else { "demo-$case" }
+    Invoke-PlayerTrial -Movie '' -Speed '1' -ExpectedCues 12 -Name $name -Preference $case
+}
 & python (Join-Path $PSScriptRoot 'packaged_dialogs.py') --exe $binary --product $label
 if ($LASTEXITCODE -ne 0) { throw 'Shipped window playback check failed.' }
+
+# Exercise the default renderer in the exact candidate ZIP, including fresh PTS
+# and comment clocks after real arrow-key seeks on 1080p60 input.
+& python (Join-Path $PSScriptRoot 'renderer.py') $label $archive $Sha256
+if ($LASTEXITCODE -ne 0) { throw 'Renderer playback or post-seek progress failed.' }
 
 if ($Stream) {
     Invoke-PlayerTrial -Movie '' -Speed '1' -ExpectedCues 12 -Name 'demo-normal'

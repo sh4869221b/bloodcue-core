@@ -1,0 +1,99 @@
+namespace player
+
+// Native D3D12 graphics resources. Each window owns one direct command list.
+priv const IID_IDXGIFactory2:Guid=Guid {a:0x4c48e07250c83a1c,b:0xd0a636fa3036b087}
+priv const IID_IDXGISwapChain3:Guid=Guid {a:0x4ab0f1f894d99bdb,b:0xb1da0e17a07d36b2}
+priv const IID_ID3D12Device5:Guid=Guid {a:0x4b802fea8b4f173b,b:0x5db91a190743588f}
+priv const IID_ID3D12Fence:Guid=Guid {a:0x4b91c4d80a753dcf,b:0x765ad9605abef6ad}
+priv const IID_ID3D12CommandQueue:Guid=Guid {a:0x4c225d7e0ec870a6,b:0xed1676e0aa5bfc8c}
+priv const IID_ID3D12Resource:Guid=Guid {a:0x4059a72e696442be,b:0xad0f04985c5b79bc}
+priv const IID_ID3D12CommandAllocator:Guid=Guid {a:0x4b09af596102dee4,b:0x249bf0734db499b9}
+priv const IID_ID3D12GraphicsCommandList:Guid=Guid {a:0x4185ac1b5b160d0f,b:0x55a4a542aeb3a88b}
+priv const IID_ID3D12PipelineState:Guid=Guid {a:0x4c6ff624765a30f3,b:0x45246248e9ac28a8}
+priv const IID_ID3D12RootSignature:Guid=Guid {a:0x4ee872dfc54a6b66,b:0x149242a146a9e58b}
+priv const IID_ID3D12DescriptorHeap:Guid=Guid {a:0x4f49616c8efb471d,b:0x51fa63b77b12f790}
+
+priv const BGRA8:u32=87
+priv const DX_COMMON:u32=0
+priv const DX_RENDER_TARGET:u32=4
+priv const DX_PIXEL_RESOURCE:u32=128
+
+priv struct Direct12 {
+    module:u64=0
+    device:u64=0
+    queue:u64=0
+    done:u64=0
+    event:u64=0
+    root:u64=0
+    pipeline:u64=0
+    srv:u64=0
+    rtv:u64=0
+    allocator:u64=0
+    buffers:[u64;2]=[0,0]
+    list:u64=0
+}
+
+priv fn release_frames12(mut d:Direct12) needs {Com,std.Unsafe} {
+    release(d.list)
+    d.list=0
+    for i in 0..2u64 {
+        release(d.buffers[i])
+        d.buffers[i]=0
+    }
+    release(d.allocator)
+    d.allocator=0
+}
+
+priv fn close_direct12(mut d:Direct12) needs {Win,Com,std.Unsafe} {
+    release_frames12(mut d)
+    release(d.rtv)
+    release(d.srv)
+    release(d.pipeline)
+    release(d.root)
+    release(d.done)
+    if d.event!=0 {let _=Win.shut(d.event)}
+    release(d.queue)
+    release(d.device)
+    if d.module!=0 {let _=Win.dll_free(d.module)}
+    d=Direct12 {}
+}
+
+priv fn matching_adapter(device:u64) -> u64 needs {Com,std.Unsafe} {
+    let dx=query(device,IID_IDXGIDevice1)
+    if dx==0 {return 0}
+    defer {release(dx)}
+    let adapter:[u64;1]=[0]
+    if Com.out(slot(dx,7),dx,mut adapter)<0 {return 0}
+    adapter[0]
+}
+
+// Bind the swap chain directly to this window's D3D12 command queue.
+priv fn swap_for_window(adapter:u64,queue:u64,hwnd:u64,w:u32,h:u32) -> u64 needs {Win,Com,std.Unsafe} {
+    let factory:[u64;1]=[0]
+    if failed(Com.query(slot(adapter,6),adapter,IID_IDXGIFactory2,mut factory),"DXGI-factory") {return 0}
+    let f=factory[0]
+    defer {release(f)}
+    // Two buffers, flip sequential, stretch, ignore alpha. Match the D3D11 path.
+    let desc:[u32;12]=[w,h,BGRA8,0,1,0,32,2,0,3,3,0]
+    let swap:[u64;1]=[0]
+    if failed(Com.swap_hwnd(slot(f,15),f,queue,hwnd,desc,0,0,mut swap),"DXGI-swap") {return 0}
+    swap[0]
+}
+
+priv fn completed12(d:Direct12) -> u64 needs {Com,std.Unsafe} {
+    Com.dx_word(slot(d.done,8),d.done)
+}
+priv fn wait_for_draw12(d:Direct12,serial:u64) -> bool needs {Win,Com,std.Unsafe} {
+    if failed(Com.dx_sync(slot(d.queue,14),d.queue,d.done,serial),"D3D12-Signal") {return false}
+    if completed12(d)<serial {
+        if failed(Com.dx_event(slot(d.done,9),d.done,serial,d.event),"D3D12-event") {return false}
+        if Win.wait(d.event,1500)!=0 {log("error=D3D12-wait");return false}
+    }
+    // UINT64_MAX signals a removed device, not a completed frame.
+    let actual=completed12(d)
+    if actual!=serial {
+        log("error=D3D12-completion expected=$serial actual=$actual hr=${Com.unlock(slot(d.device,37),d.device)}")
+        return false
+    }
+    true
+}

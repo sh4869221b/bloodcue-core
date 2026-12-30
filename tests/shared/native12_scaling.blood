@@ -1,0 +1,83 @@
+namespace player
+
+// At half size, each target pixel averages four luma samples. Left-sited
+// 4:2:0 chroma is 1/4 of a sample to the right, on the same UV row.
+// Keep four times the signal through the integer matrix to avoid rounding
+// source values before conversion. No shader code is used as a reference.
+priv fn half_pixel12(src:Software,c:Coefficients,x:u64,y:u64) -> [u32;3] {
+    let stride=src.stride
+    let offset=2*y*stride+2*x
+    let uv=(src.height+y)*stride+2*x
+    let right_sample=if x==959 {uv} else {uv+2}
+    let sum=src.source[offset].to_i32()+src.source[offset+1].to_i32()+src.source[offset+stride].to_i32()+src.source[offset+stride+1].to_i32()
+    let u=3*src.source[uv].to_i32()+src.source[right_sample].to_i32()-512
+    let v=3*src.source[uv+1].to_i32()+src.source[right_sample+1].to_i32()-512
+    let l=(sum-4*c.bias)*c.scale+512
+    [byte_channel((l+c.blue_u*u)/4),byte_channel((l-c.green_u*u-c.green_v*v)/4),byte_channel((l+c.red_v*v)/4)]
+}
+
+priv fn check_half12(g:Graphics,reference:Software,v:Video) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+    begin_canvas12(g,1.0,0)
+    scene_picture(g.scene,v,rect(0.0,0.0,960.0,540.0))
+    if !end_canvas12(g) {return false}
+    let pixels=read_buffer12(g.dx12,scene_read(g.scene).back,g.px,g.py)
+    if pixels.len()!=g.px.to_u64()*g.py.to_u64()*4 {return false}
+    let c=coefficients(v.color)
+    let checked=0u64
+    let worst=0u64
+    for y in 0..540u64 {
+        let edge=y==0 || y==539
+        for x in 0..960u64 {
+            // Verify every outer pixel plus a grid of interior samples.
+            if !edge && x!=0 && x!=959 && (x%5!=0 || y%3!=0) {continue}
+            let expected=half_pixel12(reference,c,x,y)
+            let offset=(y*g.px.to_u64()+x)*4
+            for k in 0..3u64 {
+                let value=expected[k].to_u64()
+                let actual=pixels[offset+k].to_u64()
+                let diff=std.num.max(value,actual)-std.num.min(value,actual)
+                if diff>1 {
+                    log("probe=scaled-mismatch-$x-$y-$k-$value-$actual")
+                    return false
+                }
+                worst=std.num.max(worst,diff)
+            }
+            checked+=1
+        }
+    }
+    log("probe=scaled-1920x1080-to-960x540-matrix-${v.color.matrix}-range-${v.color.range}-checked-$checked-max-$worst")
+    checked>36000
+}
+
+priv fn scaled_scene12(g:Graphics,path:str) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+    if g.px<960 || g.py<540 || !native_window(g) {return false}
+    let source=Video {}
+    if !cpu_picture12(mut source,path,5*bloodcue.SECOND) || source.view.x!=0 || source.view.y!=0 ||
+        source.view.w!=1920 || source.view.h!=1080 || source.cpu.stride<1920 || source.cpu.height<1080 {return false}
+    // Place the visible aperture at a nonzero origin. Surround it on
+    // every side with a distinct color to catch padding in filtered edges.
+    let width=1952u64
+    let height=1120u64
+    let padded=Software {width,height,stride:width,source:Vec.filled<u8>(width*height*3/2,255)}
+    for row in 0..1620u64 {
+        let y=if row<1080 {row+16} else {height+8+row-1080}
+        let origin=if row<1080 {row} else {source.cpu.height+row-1080}
+        padded.source.copy_from_slice(y*width+16,source.cpu.source,origin*source.cpu.stride,1920)
+    }
+    let resource=nv12_array12(g.dx12.device,width.to_u32(),height.to_u32(),2,0)
+    if resource==0 {return false}
+    defer {bind_nv12(g,0,0,0);release(resource)}
+    if !upload_test12(g.dx12,padded,resource) {return false}
+    let v=Video {view:VideoArea {x:16,y:16,w:1920,h:1080},
+        avc:Video12 {w:1952,h:1120,output:resource,surfaces:2}}
+    v.avc.state.shown=1
+    bind_nv12(g,resource,1,2)
+    for matrix in [1u32,2u32] {
+        for range in [1u32,2u32] {
+            v.color=VideoColor {matrix,range}
+            if !check_half12(g,source.cpu,v) {return false}
+        }
+    }
+    log("contract=renderer-scene-scaling")
+    true
+}

@@ -19,7 +19,7 @@ priv fn probe_thumbnail(mut app:App,pos:u64,online:bool) -> bool needs {Win,Call
         update_visible(mut images,!online,size,preview_video(s,app.m.lib,300))
         let start=Win.ticks()
         while images.preview.bitmap==0 || (online && !images.preview.done) {
-            let _=poll_images(mut images,app.g.rt,app.m.profile)
+            let _=poll_images(mut images,app.g,app.m.profile)
             if !advance_test(mut app,20) || Win.ticks()-start>5000 {return false}
         }
         if online {
@@ -54,7 +54,7 @@ priv fn preview_playback(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsaf
         update_visible(mut images,true,.Normal,"sm9")
         let begin=Win.ticks()
         while Win.ticks()-begin<360 {
-            let _=poll_images(mut images,app.g.rt,app.m.profile)
+            let _=poll_images(mut images,app.g,app.m.profile)
             if !advance_test(mut app,20) {return false}
         }
         if app.p.t.state!=.Playing || app.p.t.media<=start || app.p.v.uploaded<=frames ||

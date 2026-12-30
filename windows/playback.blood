@@ -19,6 +19,8 @@ priv struct FrameCost {
 priv struct Stats {
     started: u64 = 0
     last: u64 = 0
+    present_ns:u64=0
+    present_peak_ns:u64=0
     next_report: u64 = 0
     presents: u64 = 0
     slow: u64 = 0
@@ -43,6 +45,7 @@ priv struct Playback {
     audio_ok: bool = false
     dirty: bool = true
     seek_to_end: bool = false
+    seek_voice_pending: bool = false
     hw: u64 = 0
     pin: u64 = 0
 }
@@ -71,6 +74,7 @@ priv fn report(p: Playback, event: str) needs { Win } {
 }
 
 priv fn lose_audio(mut p: Playback) needs { Win, Com, std.Unsafe } {
+    p.seek_voice_pending=false
     retire_reader(mut p.retired,mut p.a.queue,mut p.a.reader)
     close_audio(mut p.a)
     p.audio_ok = false
@@ -99,7 +103,7 @@ priv fn tick(mut p: Playback) needs { Win, Com, std.Unsafe } {
 priv fn pause(mut p: Playback, paused: bool) needs { Win, Com, std.Unsafe } {
     let next = if paused { bloodcue.PlayState.Paused } else { bloodcue.PlayState.Playing }
     if p.t.state == next || p.t.state == .Ended { return }
-    if p.t.source == .Voice && !play_audio(mut p.a,!paused) { lose_audio(mut p) }
+    if p.t.source == .Voice && !play_audio(mut p.a,!paused && !p.seek_voice_pending && !p.v.recovering) { lose_audio(mut p) }
     if paused { tick(mut p) }
     let now = p.t.media
     bloodcue.anchor(mut p.t,now,std.perf.now_ns())
@@ -154,9 +158,11 @@ priv fn prepare_seek(mut p: Playback, mut g: Graphics, target: u64) -> bool need
     // Drain decoder preroll in bounded batches before starting the voice.
     for i in 0..128u64 {
         if !frame(mut p.v,mut g,target) { return false }
-        if p.v.pending != 0 || p.v.eof || (p.v.ready && p.v.pts >= target) { break }
+        if p.v.path is .Native12 {
+            if native_seek_ready(p.v,target) {break}
+        } else if picture_pending(p.v) || p.v.eof || (p.v.ready && p.v.pts >= target) { break }
     }
-    if !p.v.ready { return false }
+    if !p.v.ready || (p.v.path is .Native12 && !native_seek_ready(p.v,target)) {return false}
     p.t.source = if p.audio_ok && p.a.count > 0 { .Voice } else { .Wall }
     // Publish the new comment time before the next render, even on pause.
     p.stats.comment_ms = target/10000
@@ -164,11 +170,28 @@ priv fn prepare_seek(mut p: Playback, mut g: Graphics, target: u64) -> bool need
     true
 }
 priv fn prime_seek(mut p: Playback, mut g: Graphics, target: u64) -> bool needs { Win, Com, std.Unsafe } {
+    p.seek_voice_pending=false
     if !prepare_seek(mut p,mut g,target) {return false}
-    if p.t.source == .Voice && p.t.state != .Paused && !play_audio(mut p.a,true) { lose_audio(mut p) }
+    if p.t.source == .Voice && p.t.state == .Playing {
+        // Start the primed voice only after the first native image is presented.
+        if g.scene!=0 {p.seek_voice_pending=true}
+        else if !play_audio(mut p.a,true) {lose_audio(mut p)}
+    }
+    // Sample the first post-seek Present for both renderers.
+    if p.stats.trace {p.stats.next_report=0}
     update_title(p)
     report(p,"seek")
     true
+}
+
+// A second seek replaces the pending voice. A pause before the first
+// presentation wins. A recovered D3D11 chain can finish this same seek.
+priv fn finish_seek_voice(mut p:Playback) -> bool needs {Win,Com,std.Unsafe} {
+    if !p.seek_voice_pending {return false}
+    p.seek_voice_pending=false
+    if p.t.state!=.Playing || p.t.source!=.Voice {return false}
+    if !play_audio(mut p.a,true) {lose_audio(mut p);return false}
+    p.a.running
 }
 
 priv fn record_interval(mut s:Stats,now:u64,playing:bool) {
@@ -185,7 +208,11 @@ priv fn record_interval(mut s:Stats,now:u64,playing:bool) {
             if s.trace {s.peak_cost=s.cost;s.peak_at=now}
         }
     }
-    if s.trace {s.cost=FrameCost {}}
+    if s.trace {
+        s.present_ns+=s.cost.present
+        s.present_peak_ns=std.num.max(s.present_peak_ns,s.cost.present)
+        s.cost=FrameCost {}
+    }
     s.last=now
 }
 test "idle repaints do not inflate active playback frame intervals" {

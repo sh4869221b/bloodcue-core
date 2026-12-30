@@ -21,6 +21,7 @@ priv struct SampleQueue {
     clock:ReadClock
     slots:u64
     limit:u64
+    audio_ahead:u64=2
     wake:u64
     idle:u64
     serial:u64=0
@@ -38,9 +39,48 @@ priv struct SampleQueue {
     format:bool=false
 }
 
+// Two AAC packets at 48 kHz cover about 43 ms at normal speed but
+// only 21 ms at 2x. Preserve the refill interval during modal resize.
+// Changing the producer threshold must never change the ring modulus:
+// after a slowdown, drain existing packets in FIFO order, including
+// one that may be inside ReadSample when the new rate is committed.
+priv const AUDIO_CAPACITY:u64=4
+priv fn audio_packets(speed:bloodcue.SpeedPercent) -> u64 {
+    let percent:u64=speed
+    std.num.max(2u64,(2*percent+99)/100)
+}
+priv fn reader_limit(q:SampleQueue) -> u64 {
+    if q.stream is .Audio {std.num.min(q.audio_ahead,q.limit)} else {q.limit}
+}
+priv fn set_audio_ahead(job:Job,speed:bloodcue.SpeedPercent) needs {Win,std.Unsafe} {
+    if job.thread==0 {return}
+    let ptr=std.ffi.MutPtr.from_raw<SampleQueue>(job.block+8)
+    Win.srw_lock(job.block)
+    let q=ptr.read()
+    let old=q.audio_ahead
+    q.audio_ahead=audio_packets(speed)
+    ptr.write(q)
+    Win.srw_unlock(job.block)
+    if q.audio_ahead>old {let _=Win.signal(job.notice)}
+}
+
+test "faster playback preserves the PCM refill interval without changing the FIFO" {
+    assert audio_packets(50)==2 && audio_packets(100)==2
+    assert audio_packets(125)==3 && audio_packets(150)==3
+    assert audio_packets(200)==AUDIO_CAPACITY
+    let q=SampleQueue {reader:1,stream:.Audio,adaptive:false,clock:ReadClock {},
+        slots:0,limit:AUDIO_CAPACITY,wake:0,idle:0,head:3,count:4,audio_ahead:audio_packets(200)}
+    assert reader_limit(q)*1024>=48000*2/30
+    q.audio_ahead=audio_packets(100)
+    assert q.count>reader_limit(q) && q.limit==4 && (q.head+q.count-1)%q.limit==2
+    q.stream=.Video
+    assert reader_limit(q)==q.limit
+}
+
 // The software decoder can retain up to 400 ms at 60 fps. Avoid a large
 // queue at high resolutions and return scarce DXVA surfaces promptly.
 priv fn picture_reserve(v:Video) -> u64 {
+    if v.path is .Native12 {return 8}
     if v.path is .Hardware || v.cpu.source.len()==0 {return 1}
     std.num.max(1u64,std.num.min(24u64,67108864u64/v.cpu.source.len()))
 }
@@ -173,7 +213,7 @@ pub fn read_samples(block:u64) -> u32 {
                 return 0u32
             }
             let late=q.count==q.limit && replaceable(q)
-            if q.held || (q.count==q.limit && !late) || q.end || q.failed || q.format {
+            if q.held || (q.count>=reader_limit(q) && !late) || q.end || q.failed || q.format {
                 Win.srw_unlock(block)
                 if Win.wait(q.wake,0xffffffff)!=0 {return 1u32}
                 continue
@@ -319,7 +359,7 @@ priv fn next_packet(job:Job,reader:u64,stream:MediaStream,time:u64,mut cost:Read
             q.count-=1
             ptr.write(q)
             Win.srw_unlock(job.block)
-            if q.count+1==q.limit {let _=Win.signal(q.wake)}
+            if q.count+1==reader_limit(q) {let _=Win.signal(q.wake)}
             if packet.start!=0 {observed_read(mut cost,packet,true)}
             return .Some(packet)
         }

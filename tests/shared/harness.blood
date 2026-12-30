@@ -96,9 +96,17 @@ priv fn close_child(mut app:App,kind:u64) -> bool needs {Win,Callbacks,Com,std.U
 priv fn child_click(mut app:App,kind:u64,id:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     let i=child_index(app,kind)
     if i>=app.windows.len() {log("probe=missing-window-$kind");return false}
-    if !in_window(app.windows[i].s,id) && app.windows[i].scroll_max!=0 {
-        let _=test_key(mut app,app.windows[i].s.hwnd,35)
-        if !in_window(app.windows[i].s,id) {let _=test_key(mut app,app.windows[i].s.hwnd,36)}
+    // A tall settings page can have controls that are visible at neither
+    // Home nor End. Use real arrow keys until the entire target is visible.
+    if app.windows[i].scroll_max!=0 {
+        for step in 0..16u64 {
+            let now=app.windows[i].s.scroll
+            let desired=reveal_control(app.windows[i],id)
+            if now==desired {break}
+            let key=if desired==0 {36u64} else if desired==app.windows[i].scroll_max {35u64}
+                else if desired>now {40u64} else {38u64}
+            if !test_key(mut app,app.windows[i].s.hwnd,key) || app.windows[i].s.scroll==now {return false}
+        }
     }
     if !post_click(app.windows[i].s,id,false) {log("probe=window-$kind-missing-$id");return false}
     advance_test(mut app,100)

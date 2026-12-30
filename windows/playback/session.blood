@@ -31,6 +31,7 @@ priv fn after_play(mut app:App,ended:bool) needs { Win } {
 
 priv fn close_media(mut app:App) needs { Win,Com,std.Unsafe } {
     cancel_open(mut app)
+    cancel_recovery12(mut app)
     if app.m.media=="" {return}
     cancel_drag(mut app)
     checkpoint_playback(mut app)
@@ -110,7 +111,7 @@ priv fn opened_media(mut app:App,title:str,watch:str) needs { Win,Callbacks,Com,
     mark_dirty(mut app)
 }
 priv fn start_playback(mut app:App) needs { Win,Com,std.Unsafe } {
-    if !app.start_pending {return}
+    if !app.start_pending || app.p.v.recovering {return}
     app.start_pending=false
     app.p.stats.started=std.perf.now_ns()
     app.p.stats.last=0
@@ -118,9 +119,10 @@ priv fn start_playback(mut app:App) needs { Win,Com,std.Unsafe } {
     app.restart_at=0
     // If the input cannot seek, start normally from the first picture.
     if pos>0 && pos+bloodcue.SECOND<app.p.t.length {
-        // After an accepted seek with unreadable preroll, keep the error
-        // paused. The original first frame and voice are no longer valid.
-        if attempt_seek(mut app,pos) || app.p.t.state == .Paused {
+        // A rejected position can use the original voice. After an accepted
+        // seek, recovery owns the primed voice until the first D3D11 Present.
+        // An unreadable position without recovery stays paused.
+        if attempt_seek(mut app,pos) || app.p.v.recovering || app.p.t.state == .Paused {
             update_title(app.p)
             report(app.p,"start")
             return
@@ -134,14 +136,20 @@ priv fn start_playback(mut app:App) needs { Win,Com,std.Unsafe } {
     mark_dirty(mut app)
 }
 priv fn advance_player(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
-    if app.start_pending || app.m.media=="" || app.p.t.state != .Playing {return}
+    if app.p.v.recovering || app.start_pending || app.m.media=="" || app.p.t.state != .Playing {return}
+    if app.p.seek_voice_pending {
+        // Minimized windows deliberately skip Present but keep playing.
+        if Win.minimized(app.s.hwnd)==0 {return}
+        let _=finish_seek_voice(mut app.p)
+    }
     app.p.a.reads.clock.trace=app.p.stats.trace
     app.p.v.reads.clock.trace=app.p.stats.trace
     let had_voice=app.p.audio_ok && app.p.t.source==.Voice
     let adaptive=!ACCEPT_FILES && app.p.pin==0
     if had_voice && !app.p.a.eof && app.p.a.queue.thread==0 {
-        app.p.a.queue=start_reads(app.p.a.reader,.Audio,adaptive,2,app.p.a.reads.clock) ?? Job {}
+        app.p.a.queue=start_reads(app.p.a.reader,.Audio,adaptive,AUDIO_CAPACITY,app.p.a.reads.clock) ?? Job {}
         if app.p.a.queue.thread==0 {lose_audio(mut app.p)}
+        else if app.p.a.speed>100 {set_audio_ahead(app.p.a.queue,app.p.a.speed)}
     }
     if !app.p.v.eof && app.p.v.queue.thread==0 {
         let limit=picture_reserve(app.p.v)
@@ -162,6 +170,7 @@ priv fn advance_player(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
     }
     let before=app.p.v.decoded
     if !frame(mut app.p.v,mut app.g,app.p.t.media) {
+        if app.g.scene!=0 && recover_native12(mut app,"decode") {return}
         pause(mut app.p,true)
         after_play(mut app,false)
         let msg=if app.m.watch_id!="" {"配信の映像を読み取れません。設定から再接続できます"}
@@ -175,8 +184,8 @@ priv fn advance_player(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
     }
     // Keep draining bounded batches while behind. A pending future
     // frame past the container duration must still allow a normal end.
-    if app.p.v.decoded!=before && app.p.v.pending==0 && catching_up(app.p.v,app.p.t.media) {return}
-    if bloodcue.reached_end(app.p.t,app.p.v.eof,app.p.v.pending!=0) {
+    if app.p.v.decoded!=before && !picture_pending(app.p.v) && catching_up(app.p.v,app.p.t.media) {return}
+    if bloodcue.reached_end(app.p.t,app.p.v.eof,picture_pending(app.p.v)) {
         app.p.t.state = .Ended
         checkpoint_playback(mut app)
         update_title(app.p)

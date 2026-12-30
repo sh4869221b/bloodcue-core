@@ -12,3 +12,22 @@ priv fn sample_begin(clock:ReadClock,_index:u64) -> u64 needs {Win} {
 priv fn playback_device(mut a:Audio) -> bool needs {Win,Com,std.Unsafe} {
     xaudio_device(mut a)
 }
+
+// Runtime capability boundary. The probe can model missing D3D12 support
+// independently of the test runner's graphics stack.
+priv fn load_direct12() -> u64 needs {Win} {
+    Win.load_dll(wide("d3d12.dll"),0,0x800)
+}
+
+priv fn allow_scene12(device:u64) -> bool needs {Win,Com,std.Unsafe} {
+    native_avc12(device)
+}
+
+priv fn allow_adapter12(flags:u64) -> bool {flags&2==0}
+
+// Only the separate probe has a command trace or a D3D12 debug interface.
+@derive(Copy)
+priv struct SceneTrace12 {}
+priv fn trace_reset12(mut _trace:SceneTrace12) {}
+priv fn trace_layer12(mut _trace:SceneTrace12,_layer:u64) {}
+priv fn trace_check12(_trace:SceneTrace12,_device:u64) -> bool {true}

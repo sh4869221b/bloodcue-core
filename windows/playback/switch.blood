@@ -6,6 +6,9 @@ namespace player
 @derive(Copy)
 priv struct OpenPacket {
     manager:u64=0
+    compressed:bool=false
+    clock12:AvcClock=AvcClock {}
+    picture_only:bool=false
     path:u64=0
     stop:u64=0
     pin:u64=0
@@ -58,7 +61,7 @@ priv fn read_first(mut q:OpenPacket,path:str) -> bool needs { Win,Com,std.Unsafe
         q.id=identity(info)
         bytes=pair(info[9],info[8])
     }
-    q.reader = reader_for(path, q.manager, .Video) ?? return false
+    q.reader=open_reader(path,q.manager,.Video,q.compressed) ?? return false
     for i in 0..64u64 {
         if Win.wait(q.stop,0)!=258 { return false }
         let sample = read_sample(q.reader, .Video) ?? return false
@@ -73,8 +76,12 @@ priv fn read_first(mut q:OpenPacket,path:str) -> bool needs { Win,Com,std.Unsafe
     }
     if q.first==0 || Win.wait(q.stop,0)!=258 { return false }
     q.length=duration(q.reader)
-    if !network {q.fallback_color=movie_color(q.pin,q.stop,bytes,path)}
+    if !network {
+        q.fallback_color=movie_color(q.pin,q.stop,bytes,path)
+        if q.compressed {q.clock12=file_clock12(q.pin,q.stop,bytes,q.pts)}
+    }
     if Win.wait(q.stop,0)!=258 {return false}
+    if q.picture_only {return true}
     q.audio = reader_for(path, 0, .Audio) ?? 0
     if network && q.length==0 {
         // An adaptive source can report its duration after the first
@@ -108,14 +115,19 @@ pub fn open_worker(block:u64) -> u32 {
 priv fn prepare_open(path: str, manager: u64, generation: u64) -> Opening
     needs { Win, Callbacks, std.Unsafe }
 {
+    prepare_reader(path,manager,generation,false,false)
+}
+priv fn prepare_reader(path:str,manager:u64,generation:u64,compressed:bool,picture_only:bool) -> Opening
+    needs {Win,Callbacks,std.Unsafe}
+{
     let name = wide(path)
     let offset = std.mem.size_of<OpenPacket>()
     let work = work_block(offset + name.len() * 2) ?? return Opening {}
-    let packet = OpenPacket { manager, path: work.block + offset, stop: work.cancel }
+    let packet = OpenPacket { manager,compressed,picture_only,path: work.block + offset, stop: work.cancel }
     std.ffi.MutPtr.from_raw<OpenPacket>(work.block).write(packet)
     Win.copy_wide(packet.path, name, name.len() * 2)
     let task = start_worker(move work, Callbacks.open_fn().raw(), 0) ?? return Opening {}
-    let method: DecodePath = if manager != 0 { .Hardware } else { .Software }
+    let method: DecodePath = if compressed {.Native12} else if manager != 0 { .Hardware } else { .Software }
     Opening { task, generation, method }
 }
 
@@ -134,6 +146,7 @@ priv fn release_session(mut p:Playback) needs { Win,Com,std.Unsafe } {
     if p.stats.started!=0 && p.stats.trace {report_reads(p.a.reads,p.v.reads)}
     if p.stats.started!=0 {report(p,"close")}
     release(p.v.pending)
+    release_video12(mut p.v.avc)
     retire_reader(mut p.retired,mut p.v.queue,mut p.v.reader)
     retire_reader(mut p.retired,mut p.a.queue,mut p.a.reader)
     if !ACCEPT_FILES && p.pin==0 {
@@ -195,14 +208,19 @@ priv fn stage_session(mut app: App, move candidate: OpenCandidate, method: Decod
     errdefer { release_session(mut next) }
     // Seek only after handing the decoder's first sample back. In
     // particular a new rendition may have a small video surface pool.
-    let picture=stage_picture(app.g, mut temporary, mut next.v, data.first, method)
+    let picture=if method is .Native12 {
+        next.v.avc.clock=data.clock12
+        next.v.source=if app.connection is .Some(net) {net.url.clone()} else {app.m.pending.clone()}
+        app.g.scene!=0 && stage_native12(app.g.dx12.device,mut temporary,mut next.v,data.first,data.pts)
+    } else {app.g.scene==0 && stage_picture(app.g,mut temporary,mut next.v,data.first,method)}
     release(data.first)
     if !picture {fail .Picture}
     next.t.length = data.length
     next.t.speed = speed
     next.v.ready = true
     next.v.eof = data.eof
-    next.v.pts = data.pts
+    next.v.pts=data.pts
+    if method is .Native12 {next.v.avc.input_end=data.eof;next.v.pts=next.v.avc.first_pts}
     next.v.decoded = 1
     next.v.uploaded = 1
     next.a.volume = app.m.config.volume
@@ -244,7 +262,7 @@ priv fn stage_session(mut app: App, move candidate: OpenCandidate, method: Decod
     next.retired=std.mem.replace(mut app.p.retired,[])
     app.p = move next
     app.m.active_id = data.id
-    log(match method { .Hardware => "video=GPU", .Software => "video=CPU" })
+    log_video_backend(app.g,method)
     log("picture=staged width=${app.g.surface.raster.w} height=${app.g.surface.raster.h} matrix=${app.p.v.color.matrix} range=${app.p.v.color.range}")
 }
 
@@ -282,6 +300,7 @@ priv fn open_expired(m:Model,now:u64) -> bool {
 }
 priv fn service_open(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
     reap_readers(mut app.p.retired,.Ready)
+    if service_recovery12(mut app) {return}
     // An MF source reader can still be inside a blocking operation when
     // its cancellation event is set. Allow one retiring reader and one
     // current request. Never start an unbounded worker per item dropped.
@@ -325,6 +344,11 @@ priv fn service_open(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
         } else if app.connection is .Some(latest) && delivery_rejected(latest.notice) {
             // service_watch owns the request generation and retry budget.
             return
+        } else if method is .Native12 {
+            // A candidate may finish just after a native window failed.
+            if app.g.scene!=0 && !recover_native12(mut app,"format") {app.m.done=true;return}
+            app.m.software_retry=false
+            if app.p.v.recovering {return}
         } else if method is .Software {
             mark_open(mut app.m, .Failed(.Decoder))
             let issue=if app.m.diagnostics.route==.Stream {browse.problem(.Unavailable)}
@@ -341,9 +365,9 @@ priv fn service_open(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
             let .Some(net)=app.connection else {return}
             if ACCEPT_FILES || net.generation!=app.m.generation || !own_source(net.url) ||
                 app.m.pending!=watch_address(net.id) {cancel_open(mut app);return}
-            app.opening=prepare_open(net.url,manager,app.m.generation)
+            app.opening=prepare_reader(net.url,manager,app.m.generation,app.g.scene!=0,false)
         } else {
-            app.opening=prepare_open(app.m.pending,manager,app.m.generation)
+            app.opening=prepare_reader(app.m.pending,manager,app.m.generation,app.g.scene!=0,false)
         }
         if app.opening.task.thread==0 {
             app.m.pending=""

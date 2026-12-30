@@ -113,7 +113,7 @@ priv fn output_raster(view: VideoArea, path: DecodePath) -> Raster {
     let wide=view.w>=view.h
     let (major, minor) = match path {
         .Software => (1920u64, 1080u64),
-        .Hardware => (4096u64, 2160u64)
+        .Hardware | .Native12 => (4096u64, 2160u64)
     }
     let bound_x=if wide {major} else {minor}
     let bound_y=if wide {minor} else {major}

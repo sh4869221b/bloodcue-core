@@ -1,0 +1,217 @@
+namespace player
+
+// IDWriteTextLayout::Draw keeps shaping, fallback fonts, direction and
+// Japanese glyph selection in DirectWrite. Its renderer only emits coverage
+// masks. Color, moving outlines, alpha, clipping and compositing are D3D12.
+priv const IID_IDWriteFactory2:Guid=Guid {a:0x4994ca440439fc60,b:0xec32b7f79a3aee8d}
+priv const IID_IDWriteTextRenderer:Guid=Guid {a:0x45fe5cc6ef8a8135,b:0x19b84e72a0c52588}
+priv const IID_IDWritePixelSnapping:Guid=Guid {a:0x4d24ecf4eaf3a2da,b:0x4b0242684fb344b6}
+priv const MASK_LIMIT12:u64=16384
+priv const LABEL_LIMIT12:u64=2048
+@derive(Copy)
+priv struct Mask12 {x:i32,y:i32,w:u64,h:u64,offset:u64}
+@derive(Copy)
+priv struct Label12 {layout:u64,first:u64,end:u64}
+priv const RUN_ERROR12:i32= -2147467259
+
+// Synchronous, apartment-local renderer. The canvas owns the final
+// reference for the entire lifetime of its factory and cached layouts.
+@c_fn("bc_run12_ref")
+pub fn run_ref12(p:u64) -> u32 {
+    provide {std.Unsafe} {
+        let refs=std.ffi.MutPtr.from_raw<u64>(p+8)
+        let next=refs.read()+1
+        refs.write(next)
+        next.to_u32()
+    }
+}
+@c_fn("bc_run12_drop")
+pub fn run_drop12(p:u64) -> u32 {
+    provide {std.Unsafe} {
+        let refs=std.ffi.MutPtr.from_raw<u64>(p+8)
+        let next=refs.read()-1
+        refs.write(next)
+        next.to_u32()
+    }
+}
+@c_fn("bc_run12_query")
+pub fn run_query12(p:u64,iid:u64,out:u64) -> i32 {
+    provide {std.Unsafe} {
+        if out==0 || iid==0 {return LIVE_POINTER}
+        let kind=std.ffi.Ptr.from_raw<Guid>(iid).read()
+        let dest=std.ffi.MutPtr.from_raw<u64>(out)
+        if !same_guid(kind,Guid {a:0,b:0x46000000000000c0}) &&
+            !same_guid(kind,IID_IDWriteTextRenderer) && !same_guid(kind,IID_IDWritePixelSnapping) {
+            dest.write(0)
+            return -2147467262i32
+        }
+        let _=run_ref12(p)
+        dest.write(p)
+        0i32
+    }
+}
+@c_fn("bc_run12_snap")
+pub fn run_snap12(_p:u64,_ctx:u64,out:u64) -> i32 {
+    provide {std.Unsafe} {
+        if out==0 {return LIVE_POINTER}
+        std.ffi.MutPtr.from_raw<u32>(out).write(1)
+        0i32
+    }
+}
+@c_fn("bc_run12_transform")
+pub fn run_transform12(_p:u64,_ctx:u64,out:u64) -> i32 {
+    provide {std.Unsafe} {
+        if out==0 {return LIVE_POINTER}
+        let values=std.ffi.MutPtr.from_raw<f32>(out)
+        for i in 0..6u64 {values.write_at(i,if i==0 || i==3 {1.0f32} else {0.0f32})}
+        0i32
+    }
+}
+@c_fn("bc_run12_scale")
+pub fn run_scale12(_p:u64,ctx:u64,out:u64) -> i32 {
+    provide {std.Unsafe} {
+        if ctx==0 || out==0 {return LIVE_POINTER}
+        std.ffi.MutPtr.from_raw<f32>(out).write(scene_read(ctx).scale)
+        0i32
+    }
+}
+// BloodCue layouts have no inline objects, underlining or strikeout.
+@c_fn("bc_run12_style")
+pub fn run_style12(_p:u64,_ctx:u64,_x:f32,_y:f32,_style:u64,_effect:u64) -> i32 {RUN_ERROR12}
+@c_fn("bc_run12_object")
+pub fn run_object12(_p:u64,_ctx:u64,_x:f32,_y:f32,_item:u64,_side:i32,_rtl:i32,_effect:u64) -> i32 {RUN_ERROR12}
+
+priv fn capture_run12(ctx:u64,run:u64,x:f32,y:f32,measure:u32) -> i32 needs {Com,std.Unsafe} {
+    if ctx==0 || run==0 {return LIVE_POINTER}
+    let s=scene_read(ctx)
+    let k=s.scale
+    let result:[u64;1]=[0]
+    let hr=Com.write_analysis(slot(s.write,30),s.write,run,[k,0.0,0.0,k,0.0,0.0],
+        5,measure,2,1,x,y,mut result)
+    if hr<0 {return hr}
+    let a=result[0]
+    defer {release(a)}
+    let bounds:[i32;4]=[0;4]
+    if Com.write_bounds(slot(a,3),a,0,mut bounds)<0 {return RUN_ERROR12}
+    if s.large {
+        // Long license paragraphs and comment bodies may span thousands
+        // of lines. Only generate coverage for the visible part.
+        bounds[0]=std.num.max(bounds[0],(s.clip.x-s.origin_x-3.0).to_i32())
+        bounds[1]=std.num.max(bounds[1],(s.clip.y-s.origin_y-3.0).to_i32())
+        bounds[2]=std.num.min(bounds[2],(right(s.clip)-s.origin_x+3.0).to_i32())
+        bounds[3]=std.num.min(bounds[3],(bottom(s.clip)-s.origin_y+3.0).to_i32())
+    }
+    if bounds[2]<=bounds[0] || bounds[3]<=bounds[1] {return 0i32}
+    let w=(bounds[2].to_i64()-bounds[0].to_i64()).to_u64()
+    let h=(bounds[3].to_i64()-bounds[1].to_i64()).to_u64()
+    if w>65536 || h>32768 || s.runs>=MASK_LIMIT12 || w*h>s.capacity-s.used {return RUN_ERROR12}
+    let bytes=w*h
+    if Com.write_mask(slot(a,4),a,0,bounds,s.cpu+s.used,bytes.to_u32())<0 {return RUN_ERROR12}
+    let mask=Mask12 {x:bounds[0],y:bounds[1],w,h,offset:s.used}
+    std.ffi.MutPtr.from_raw<Mask12>(s.masks).write_at(s.runs,mask)
+    s.used+=(bytes+3)/4*4
+    s.runs+=1
+    scene_write(ctx,s)
+    0i32
+}
+@c_fn("bc_run12_glyph")
+pub fn run_glyph12(_p:u64,ctx:u64,x:f32,y:f32,measure:u32,run:u64,_description:u64,_effect:u64) -> i32 {
+    provide {std.Unsafe} {provide {Com} {capture_run12(ctx,run,x,y,measure)}}
+}
+
+priv fn reset_text12(mut s:Scene12) needs {Com,std.Unsafe} {
+    let items=std.ffi.Ptr.from_raw<Label12>(s.layouts)
+    for i in 0..s.count {release(items.read_at(i).layout)}
+    s.count=0
+    s.runs=0
+    s.used=0
+}
+priv fn free_scene12(addr:u64) needs {Win,Com,std.Unsafe} {
+    if addr==0 {return}
+    let s=scene_read(addr)
+    if s.layouts!=0 {reset_text12(mut s)}
+    drop_photos12(mut s)
+    for i in 0..4u64 {
+        release(s.passes.states[i])
+        release(s.passes.roots[i])
+    }
+    if s.cpu!=0 {unmap12(s.atlas,s.capacity)}
+    release(s.atlas)
+    release(s.write)
+    let _=Win.free(addr)
+}
+priv fn new_scene12(device:u64,dw:u64,heap:u64,parent:u64) -> u64 needs {Win,Com,std.Unsafe} {
+    let header=std.mem.size_of<Scene12>()
+    let labels=LABEL_LIMIT12*std.mem.size_of<Label12>()
+    let masks=MASK_LIMIT12*std.mem.size_of<Mask12>()
+    let clips=32*std.mem.size_of<Rect>()
+    let addr=Win.alloc(64,header+96+labels+masks+clips+8*PHOTO_LIMIT12)
+    if addr==0 {return 0}
+    let ctx=addr+header
+    let table=std.ffi.MutPtr.from_raw<u64>(ctx)
+    table.write(ctx+16)
+    table.write_at(1,1)
+    let entries=[Com.run12_query().raw(),Com.run12_ref().raw(),Com.run12_drop().raw(),
+        Com.run12_snap().raw(),Com.run12_transform().raw(),Com.run12_scale().raw(),
+        Com.run12_glyph().raw(),Com.run12_style().raw(),Com.run12_style().raw(),Com.run12_object().raw()]
+    for i in 0..10u64 {table.write_at(i+2,entries[i])}
+    let capacity=if parent!=0 {8388608u64} else {33554432u64}
+    let state=Scene12 {renderer:ctx,layouts:ctx+96,masks:ctx+96+labels,clips:ctx+96+labels+masks,
+        capacity,write:query(dw,IID_IDWriteFactory2),device,photos:ctx+96+labels+masks+clips,
+        heap_cpu:heap_start(heap,9),heap_gpu:heap_start(heap,10),stride:Com.dx_increment(slot(device,15),device,0).to_u64()}
+    state.atlas=buffer12(device,capacity,2,GENERIC_READ12)
+    state.cpu=mapped12(state.atlas,0)
+    let ok=state.write!=0 && state.cpu!=0 && state.heap_cpu!=0 && state.heap_gpu!=0 && state.stride!=0
+    if ok {
+        if parent!=0 {state.passes=share_passes12(parent)}
+        else {ok=scene_pipeline12(device,mut state.passes)}
+    }
+    scene_write(addr,state)
+    if !ok {free_scene12(addr);return 0}
+    Com.draw_view(slot(device,18),device,state.atlas,ink_view12(capacity),state.heap_cpu+2*state.stride)
+    addr
+}
+priv fn draw_layout12(addr:u64,x:f32,y:f32,layout:u64,snap:bool) needs {Com,std.Unsafe} {
+    let s=scene_read(addr)
+    if s.broken || layout==0 || s.clip.w<=0.0 || s.clip.h<=0.0 {return}
+    let ox=x*s.scale
+    let oy=y*s.scale
+    if snap {
+        ox=(ox+if ox<0.0 {-0.5f32} else {0.5f32}).to_i32().to_f32()
+        oy=(oy+if oy<0.0 {-0.5f32} else {0.5f32}).to_i32().to_f32()
+    }
+    let table=std.ffi.MutPtr.from_raw<Label12>(s.layouts)
+    let entry=Label12 {layout:0,first:s.runs,end:s.runs}
+    for i in 0..s.count {
+        let cached=table.read_at(i)
+        if cached.layout==layout {entry=cached;break}
+    }
+    if entry.layout==0 {
+        let metrics:[f32;9]=[0.0;9]
+        if Com.metrics(slot(layout,60),layout,mut metrics)<0 {scene_failure(addr);return}
+        s.large=metrics[4]*s.scale>1024.0 || metrics[3]*s.scale>8192.0 || metrics[3]*metrics[4]*s.scale*s.scale>2000000.0
+        s.origin_x=ox
+        s.origin_y=oy
+        scene_write(addr,s)
+        if Com.write_draw(slot(layout,58),layout,addr,s.renderer,0.0,0.0)<0 {scene_failure(addr);return}
+        s=scene_read(addr)
+        entry.layout=layout
+        entry.end=s.runs
+        if !s.large && s.count<LABEL_LIMIT12 {
+            // Retain the layout as cache identity until eviction. Its
+            // address must not be reused for a different string.
+            let _=Com.release(slot(layout,1),layout)
+            table.write_at(s.count,entry)
+            s.count+=1
+        }
+    }
+    let masks=std.ffi.Ptr.from_raw<Mask12>(s.masks)
+    for i in entry.first..entry.end {
+        let m=masks.read_at(i)
+        let r=rect(ox+m.x.to_f32(),oy+m.y.to_f32(),m.w.to_f32(),m.h.to_f32())
+        if m.w==0 || m.h==0 || m.offset%4!=0 || m.offset+m.w*m.h>s.used {scene_failure(addr);return}
+        draw_primitive12(mut s,inset(r,-1.0),r,s.ink,[2.0,0.0,0.0,m.offset.to_f32()],[0.0,0.0],Rect {},2)
+        s.glyphs+=1
+    }
+    scene_write(addr,s)
+}

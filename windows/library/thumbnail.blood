@@ -316,9 +316,11 @@ pub fn image_worker(block:u64) -> u32 {
         0u32
     }}
 }
-priv fn as_bitmap(rt:u64,data:[u8]) -> Thumb needs {Com,std.Unsafe} {
+priv fn as_bitmap(g:Graphics,data:[u8]) -> Thumb needs {Win,Com,std.Unsafe} {
     let bad=Thumb {}
     let .Some((w, h)) = thumbnail_size(data) else { return bad }
+    if g.scene!=0 {return scene_thumbnail(g.dx12.device,w,h,data[IMAGE_HEADER..data.len()])}
+    let rt=g.rt
     let out:[u64;1]=[0]
     let props:[u32;4]=[87,1,0x42c00000,0x42c00000]
     if Com.image_bytes(slot(rt,4),rt,pair(w.to_u32(),h.to_u32()),data[IMAGE_HEADER..data.len()],(w*4).to_u32(),props,mut out)<0 {return bad}

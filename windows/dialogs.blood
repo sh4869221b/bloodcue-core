@@ -19,6 +19,7 @@ priv const COPY_INFO:u64=1050
 priv const KEEP_AUDIO:u64=1053
 priv const KEEP_READERS:u64=1054
 priv const PAUSE_DIALOGS:u64=1055
+priv const RENDERER_ID:u64=1056
 priv const INTERVAL_ID:u64=1060
 priv const SHARED_NG:u64=1070
 priv const RULE_EDIT_ID:u64=1100
@@ -236,7 +237,10 @@ priv fn present_dialog(mut app: App, request: WindowRequest, activation:Activati
         let _=Win.place(hw,0,x,y,width,height,0x14)
     }
     apply_theme(mut d.s,current_theme(appearance(app.m.config)))
-    if !dialog_graphics(hw,mut d.g) || !refresh_size(mut d.s,mut d.g) {
+    let native=app.g.scene!=0
+    let graphics_ok=if native {dialog_canvas12(hw,mut d.g,app.g)} else {dialog_graphics(hw,mut d.g)}
+    let created=graphics_ok && refresh_size(mut d.s,mut d.g)
+    if !created && !(native && recover_native12(mut app,"dialog-init") && fallback_dialog12(mut d)) {
         release_graphics(mut d.g)
         end_screen(mut d.s)
         tell(mut app.m,"別ウィンドウの描画を初期化できませんでした",true)
@@ -297,7 +301,7 @@ priv fn dialog_tabs(mut s:Screen,tabs:[str],active:u64) needs {Com,std.Unsafe} {
     }
 }
 priv fn draw_dialog(mut d:Dialog,app:App) -> bool needs {Win,Com,std.Unsafe} {
-    if !refresh_size(mut d.s,mut d.g) {return false}
+    if !refresh_size(mut d.s,mut d.g) {log("error=dialog-size");return false}
     begin_screen(mut d.s,d.g)
     let t=d.s.palette
     let w=d.s.width
@@ -333,7 +337,8 @@ priv fn draw_dialog(mut d:Dialog,app:App) -> bool needs {Win,Com,std.Unsafe} {
     modal_footer(mut d)
     if d.reading.popup.kind!=.Closed {draw_popup(mut d.s,d.reading.popup)}
     else {tooltip(mut d.s,Win.ticks())}
-    finish_screen(mut d.s,d.g)
+    if !finish_screen(mut d.s,d.g) {log("error=dialog-paint");return false}
+    true
 }
 priv fn returning_focus(s:Screen,m:Model,prior:u64) -> u64 {
     if modal(m) {return CANCEL}
@@ -402,7 +407,11 @@ priv fn service_dialogs(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
             }
             if d.s.hot!=0 && now>=d.s.since+450 && d.current<d.s.since+450 {d.s.dirty=true}
             if d.s.dirty {
-                if !draw_dialog(mut d,app) {d.close=true;tell(mut app.m,"別ウィンドウの描画を続けられません",true)}
+                if !draw_dialog(mut d,app) &&
+                   !(d.g.scene!=0 && recover_native12(mut app,"dialog-draw") && fallback_dialog12(mut d) && draw_dialog(mut d,app)) {
+                    d.close=true
+                    tell(mut app.m,"別ウィンドウの描画を続けられません",true)
+                }
                 d.current=now
                 if d.activation is .AwaitingPaint {d.activation=.Settling(Win.ticks()+180)}
             }

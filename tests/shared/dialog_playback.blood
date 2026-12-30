@@ -2,7 +2,9 @@ namespace player
 
 // Read only the player's synthetic video texture. A moving label, a count
 // of calls to Present or an advancing audio clock alone is not a new image.
-priv fn movie_pixels(g:Graphics) -> Vec<u8> needs {Win,Com,FrameRead,std.Unsafe} {
+priv fn movie_pixels(app:App) -> Vec<u8> needs {Win,Com,FrameRead,std.Unsafe} {
+    let g=app.g
+    if g.scene!=0 {return raw_pixels12(g,app.p.v)}
     read_frame(Graphics {dev:g.dev,ctx:g.ctx,px:g.surface.raster.w,py:g.surface.raster.h,back:g.surface.texture})
 }
 
@@ -17,7 +19,7 @@ priv fn moving_window(mut app:App,id:u64) -> bool needs {Win,Callbacks,Com,Frame
     let voice=app.p.t.source==.Voice
     let played=app.p.a.played
     let epochs=app.p.a.epochs
-    let first=movie_pixels(app.g)
+    let first=movie_pixels(app)
     if first.len()==0 {return false}
     let begin=Win.ticks()
     let last=begin
@@ -35,7 +37,7 @@ priv fn moving_window(mut app:App,id:u64) -> bool needs {Win,Callbacks,Com,Frame
             draws=app.p.stats.presents
         }
     }
-    let picture=movie_pixels(app.g)
+    let picture=movie_pixels(app)
     let media=app.p.t.media
     let frames=app.p.v.uploaded-uploaded
     let presented=app.p.stats.presents-posted
@@ -171,7 +173,7 @@ priv fn caption_trial(mut app:App,id:u64,resize:bool,keyboard:bool,sent:bool) ->
     let x=if resize {box[2]-5*pad/96} else {box[0]+80*pad/96}
     let y=if resize {box[3]-5*pad/96} else {box[1]+17*pad/96}
     let hit=Win.send_msg(h,0x84,0,(x&65535).to_u64() | ((y&65535).to_u64()<<16))
-    let pixels=movie_pixels(app.g)
+    let pixels=movie_pixels(app)
     let shown=swap_count(app.g)
     let media=app.p.t.media
     let video=app.p.v.pts
@@ -179,6 +181,16 @@ priv fn caption_trial(mut app:App,id:u64,resize:bool,keyboard:bool,sent:bool) ->
     let voice=app.p.t.source==.Voice
     let played=app.p.a.played
     let underruns=app.p.a.underruns
+    if voice && app.p.a.queue.thread!=0 {
+        let block=app.p.a.queue.block
+        Win.srw_lock(block)
+        let audio=std.ffi.Ptr.from_raw<SampleQueue>(block+8).read()
+        Win.srw_unlock(block)
+        let percent:u64=app.p.t.speed
+        let limit=reader_limit(audio)
+        log("probe=drag-audio-window-$id-speed-$percent-ahead-$limit-buffered-${audio.count}")
+        if limit!=audio_packets(app.p.t.speed) || audio.count>audio.limit {return false}
+    }
     let steps=if main {24u64} else {14u64}
     let q=DragTest {h,resize,x,y,hit,steps,keyboard,sent}
     let job=submit(Callbacks.release_drag_fn().raw(),std.json.encode(q))
@@ -231,7 +243,7 @@ priv fn caption_trial(mut app:App,id:u64,resize:bool,keyboard:bool,sent:bool) ->
     if main {
         let client:[i32;4]=[0;4]
         let fit=Win.client(h,mut client)!=0 && app.g.px==client[2].to_u32() && app.g.py==client[3].to_u32()
-        let changed=pixels.len()!=0 && pixels!=movie_pixels(app.g)
+        let changed=pixels.len()!=0 && pixels!=movie_pixels(app)
         let trial=if sent {"main-drag-sent"} else {"main-drag"}
         log("probe=$trial-resize-$resize-keyboard-$keyboard-mouse-${r.mouse}-modal-${r.modal}-capture-${r.captured}-moved-$moved-sized-$sized-fit-$fit-picture-$changed-frames-$n-during-$during-present-$actual-gap_us-${app.p.stats.peak_us}-lag-$lag-max_step-$stall")
         if !moved || sized!=resize || !r.modal || !fit || !changed {return false}
@@ -239,10 +251,20 @@ priv fn caption_trial(mut app:App,id:u64,resize:bool,keyboard:bool,sent:bool) ->
         if keyboard && r.mouse {return false}
     }
     if voice && (app.p.t.source!=.Voice || app.p.a.played<=played || !app.p.a.running ||
-        app.p.a.underruns!=underruns || app.p.t.media!=audio_time(app.p.a)) {return false}
-    if hosted && (!main || !keyboard) && (!r.mouse || !r.captured || !r.modal || !moved || !exposed_movie(app)) {return false}
-    probe_pcm_progress(app.p) && n>=6 && during>=6 && gap<220 && lag<200 && elapsed>400 && frames+120>=elapsed && comments+120>=elapsed &&
-        pixels.len()!=0 && pixels!=movie_pixels(app.g) && (shown==0 || actual>=6)
+        app.p.a.underruns!=underruns || app.p.t.media!=audio_time(app.p.a)) {
+        log("probe=drag-audio-failed-running-${app.p.a.running}-from-$played-to-${app.p.a.played}-queued-${app.p.a.count}-underruns-$underruns-to-${app.p.a.underruns}")
+        return false
+    }
+    if hosted && (!main || !keyboard) && (!r.mouse || !r.captured || !r.modal || !moved || !exposed_movie(app)) {
+        log("probe=drag-visibility-failed")
+        return false
+    }
+    if !probe_pcm_progress(app.p) {
+        log("probe=drag-pcm-failed-queued-${app.p.a.count}-underruns-${app.p.a.underruns}")
+        return false
+    }
+    n>=6 && during>=6 && gap<220 && lag<200 && elapsed>400 && frames+120>=elapsed && comments+120>=elapsed &&
+        pixels.len()!=0 && pixels!=movie_pixels(app) && (shown==0 || actual>=6)
 }
 
 priv fn probe_main_drag(mut app:App) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {

@@ -1,0 +1,53 @@
+namespace player
+
+// D3D12_GRAPHICS_PIPELINE_STATE_DESC, x64, 656 bytes. Each word
+// holds either a pointer, a SIZE_T, or two adjacent little-endian DWORDs.
+priv fn scene_pipeline_desc12(root:u64,vs:u64,vs_len:u64,ps:u64,ps_len:u64) -> [u64;82] {
+    let desc:[u64;82]=[0;82]
+    desc[0]=root
+    desc[1]=vs
+    desc[2]=vs_len
+    desc[3]=ps
+    desc[4]=ps_len
+    // BlendState.RenderTarget[0..7] at offset 128. ONE, ZERO, ADD, NOOP,
+    // all channels enabled. IndependentBlendEnable and BlendEnable are zero.
+    for i in 0..8u64 {
+        let at=16+5*i
+        desc[at+1]=pair(2,1)
+        desc[at+2]=pair(1,2)
+        desc[at+3]=pair(1,1)
+        desc[at+4]=pair(4,15)
+    }
+    desc[56]=pair(0xffffffff,3) // SampleMask, SOLID
+    desc[57]=1                 // CULL_NONE
+    desc[59]=pair(0,1)         // DepthClipEnable
+    // Depth and stencil disabled. Use valid comparison and stencil enums.
+    desc[63]=8
+    desc[64]=pair(0xffff,1)
+    desc[65]=pair(1,1)
+    desc[66]=pair(8,1)
+    desc[67]=pair(1,1)
+    desc[68]=8
+    desc[71]=pair(0,3)         // TRIANGLE
+    desc[72]=pair(1,BGRA8)     // one render target
+    desc[77]=1                 // single sample
+    desc
+}
+
+priv fn heap_start(heap:u64,index:u64) -> u64 needs {Com,std.Unsafe} {
+    // On Windows x64 these COM methods return an aggregate via an
+    // implicit result pointer following 'this', even for one UINT64.
+    let value:[u64;1]=[0]
+    let _=Com.dx_descriptor(slot(heap,index),heap,mut value)
+    value[0]
+}
+priv fn transition12(resource:u64,before:u32,after:u32) -> [u64;4] {
+    [0,resource,pair(0xffffffff,before),after.to_u64()]
+}
+test "scene pipeline defaults to a single BGRA8 render target with no depth or MSAA" {
+    let desc=scene_pipeline_desc12(100,200,300,400,500)
+    assert desc[0]==100 && desc[1]==200 && desc[4]==500
+    assert desc[16]==0 && desc[20]==pair(4,15) && desc[62]==0
+    assert desc[71]==pair(0,3) && desc[72]==pair(1,87) && desc[77]==1
+    assert transition12(73,DX_RENDER_TARGET,DX_COMMON)==[0u64,73,0x4ffffffff,0]
+}

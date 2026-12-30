@@ -84,11 +84,17 @@ def folder(root, video=VIDEO):
     return movie
 
 
-def profile(root, product):
+def profile(root, product, *, renderer=None, audible=False):
+    if renderer is not None and renderer not in ("D3D11", "D3D12Native"):
+        raise ValueError("Unexpected renderer")
     local = product == "Local"
     state = root / ("NiconeonBlood" if local else "BloodCueStream")
     state.mkdir(parents=True)
     settings = dict(version=1, offline=True, comments=True, fps=60, muted=True)
+    if renderer is not None:
+        (state / "renderer.json").write_text(json.dumps(dict(version=1, renderer=renderer)), encoding="utf-8")
+    if audible:
+        settings.update(muted=False, volume=10)
     panel = dict(version=1, show=True, thumbs=True, videos_only=local)
     (state / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
     name = "file-panel.json" if local else "catalog-panel.json"
@@ -126,6 +132,15 @@ def fields(line):
     return dict(item.split("=", 1) for item in line.split() if "=" in item)
 
 
+def video_path(rows):
+    # The first key identifies a trace record. Stream also logs video=byte_count
+    # inside relaydiag records for the init and opening HLS fragments.
+    paths = [row["video"] for row in rows if next(iter(row), None) == "video"]
+    if len(paths) != 1 or paths[0] not in ("CPU", "GPU"):
+        raise ValueError(f"Expected one video path, got {paths}")
+    return paths[0]
+
+
 def post_seek(proc, product, forward):
     # Post only to this test child's main window. Never send system-wide
     # keyboard events or interact with a foreground app or existing player.
@@ -158,16 +173,19 @@ def check_seek(row, old, forward):
     return at
 
 
-def parse(lines, product, speed):
+def parse(lines, product, speed, *, hls=False):
     rows = [fields(line) for line in lines]
     ticks = [r for r in rows if r.get("event") == "tick"]
     if len(ticks) < 2 or not any(r.get("event") == "close" for r in rows):
         raise ValueError("Incomplete playback")
     t = ticks[-1]
     result = {name: int(t[name]) for name in METRICS}
-    video = next(r["video"] for r in rows if r.get("video") in ("GPU", "CPU"))
+    video = video_path(rows)
     picture = next(r for r in rows if r.get("picture") == "staged")
-    if (int(t["length_ms"]) != 16000 or int(t["rate_pct"]) != speed * 100
+    # Separate CMAF AAC can extend the VOD by the encoder priming
+    # samples. Keep the packaged MP4 duration check exact.
+    length_delta = abs(int(t["length_ms"]) - 16000)
+    if (length_delta > (100 if hls else 0) or int(t["rate_pct"]) != speed * 100
             or (picture["width"], picture["height"]) != ("1920", "1080")
             or result["cues"] != (64 if product == "Local" else 12)
             or min(result["uploaded"], result["presents"], result["comment_frames"]) < 3
@@ -183,11 +201,22 @@ def parse(lines, product, speed):
     return dict(video=video, audio=t["audio_master"], **result)
 
 
-def play(exe, product, movie, isolated, speed, software, seek=False):
-    profile(isolated, product)
+def play(exe, product, movie, isolated, speed, software, seek=False, *,
+         renderer=None, audible=False, trace=None, pcm_probe=False, hls_probe=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BLOOD_", "BLOODCUE_"))}
     env.update(BLOOD_TRACE="1", BLOOD_POC_SPEED=str(speed), BLOOD_POC_SECONDS="7" if seek else "5",
                BLOOD_SOFTWARE="1" if software else "0")
+    if hls_probe:
+        if (product != "Stream" or exe.name != "BloodCueStreamProbe.exe" or movie or audible or not seek
+                or renderer is None or not isolated.name.startswith("BloodCueStreamProbe-Hls-")
+                or not (isolated / "mock-hls" / "index.m3u8").is_file()):
+            raise ValueError("HLS is restricted to the isolated Stream probe and synthetic fixture")
+        env.update(BLOODCUE_ENGINE="1", BLOODCUE_HLS_RENDER="pcm" if pcm_probe else "xaudio")
+    elif pcm_probe:
+        if exe.name != f"BloodCue{product}Probe.exe" or audible or not seek or renderer is None:
+            raise ValueError("Synthetic PCM is restricted to the isolated HD probe")
+        env.update(BLOODCUE_DAILY="1", BLOODCUE_ENGINE="renderer-pcm")
+    profile(isolated, product, renderer=renderer, audible=audible)
     cmd = [exe, "--profile-dir", isolated, movie if movie else "--demo"]
     before = time.perf_counter_ns()
     with subprocess.Popen(cmd, cwd=exe.parent, env=env, stdout=subprocess.PIPE,
@@ -197,10 +226,14 @@ def play(exe, product, movie, isolated, speed, software, seek=False):
         lines = []
         start = sample = first = sent = None
         seeks = {}
+        awaiting_display = None
+        first_presents = {}
         forward = speed == 1  # at 4 s, jump from 4 to 9 or from 8 to 3
         old = 0
         try:
             for line in proc.stdout:
+                if trace is not None:
+                    trace.append(line.rstrip())
                 if line.startswith("event=start "):
                     start = (time.perf_counter_ns() - before) / 1e6
                 if line.startswith("event=tick "):
@@ -218,7 +251,19 @@ def play(exe, product, movie, isolated, speed, software, seek=False):
                     delay = (time.perf_counter_ns() - sent) / 1e6
                     old = check_seek(fields(line), old, forward)
                     seeks["forward_ms" if forward else "back_ms"] = delay
+                    if renderer is not None:
+                        # An event acknowledges preroll, before painting. Use
+                        # the first post-Present record for the visible update
+                        # and only then send the second key to this window.
+                        awaiting_display = "forward_present_ms" if forward else "back_present_ms"
+                    elif len(seeks) == 1:
+                        forward = not forward
+                        sent = post_seek(proc, product, forward)
+                elif awaiting_display and line.startswith("display="):
+                    first_presents[awaiting_display] = (time.perf_counter_ns() - sent) / 1e6
+                    awaiting_display = None
                     if len(seeks) == 1:
+                        old = int(fields(line)["media_ms"])
                         forward = not forward
                         sent = post_seek(proc, product, forward)
                 lines.append(line)
@@ -230,13 +275,15 @@ def play(exe, product, movie, isolated, speed, software, seek=False):
                 proc.kill()
     if first is None or (seek and len(seeks) != 2):
         raise ValueError("Missing playback or seek measurements")
-    result = parse(lines, product, speed)
+    if renderer is not None and seek and len(first_presents) != 2:
+        raise ValueError("Missing first post-seek presentation")
+    result = parse(lines, product, speed, hls=hls_probe)
     if software and result["video"] != "CPU":
         raise ValueError("Software diagnostic was not active")
     # Use the last tick for both the process sample and presentation data.
     total = start + result["elapsed_ms"]
     steady = 100 * (sample["cpu_ms"] - first[1]) / (result["elapsed_ms"] - first[0])
-    return dict(start_ms=start, **result, **sample, **seeks,
+    return dict(start_ms=start, **result, **sample, **seeks, **first_presents,
                 steady_cpu_one_core_pct=steady,
                 cpu_one_core_pct=100 * sample["cpu_ms"] / total,
                 presents_s=1000 * result["presents"] / result["elapsed_ms"])

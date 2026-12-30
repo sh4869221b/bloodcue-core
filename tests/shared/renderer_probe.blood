@@ -1,0 +1,275 @@
+namespace player
+
+priv fn load_direct12() -> u64 needs {Win} {
+    if env("BLOODCUE_RENDER_STEP")=="missing-runtime" {return 0}
+    Win.load_dll(wide("d3d12.dll"),0,0x800)
+}
+
+// Diagnostic binary only. Copy a synthetic BGRA image out of the *actual*
+// D3D12 swap buffer after the production draw and before DXGI Present.
+// The packaged player has neither this readback nor a fault injection switch.
+priv fn read_buffer12(d:Direct12,back:u64,w:u32,h:u32) -> Vec<u8> needs {Win,Com,FrameRead,std.Unsafe} {
+    if w==0 || h==0 || w>4096 || h>2160 {return []}
+    let row=4*w.to_u64()
+    let pitch=(row+255)/256*256
+    let size=h.to_u64()*pitch
+    let desc:[u64;7]=[1,0,size,pair(1,0x10001),pair(0,1),pair(0,1),0]
+    let dev=d.device
+    let p:[u64;1]=[0]
+    if failed(Com.dx_texture(slot(dev,27),dev,[3,0,0,1,1],0,desc,1024,0,IID_ID3D12Resource,mut p),"readback") {return []}
+    let buffer=p[0]
+    defer {release(buffer)}
+    if Com.out_guid(slot(dev,9),dev,0,IID_ID3D12CommandAllocator,mut p)<0 {return []}
+    let allocator=p[0]
+    defer {release(allocator)}
+    if Com.dx_list(slot(dev,12),dev,0,0,allocator,0,IID_ID3D12GraphicsCommandList,mut p)<0 {return []}
+    let list=p[0]
+    defer {release(list)}
+    Com.dx_array(slot(list,26),list,1,transition12(back,DX_COMMON,2048))
+    let src:[u64;6]=[back,0,0,0,0,0]
+    let dst:[u64;6]=[buffer,1,0,pair(BGRA8,w),pair(h,1),pitch]
+    FrameRead.copy12(slot(list,16),list,dst,0,0,0,src,0)
+    Com.dx_array(slot(list,26),list,1,transition12(back,2048,DX_COMMON))
+    if Com.unlock(slot(list,9),list)<0 {return []}
+    let last=completed12(d)
+    if last>=std.u64.MAX-1 {return []}
+    Com.dx_array(slot(d.queue,10),d.queue,1,[list])
+    if !wait_for_draw12(d,last+1) {Com.begin(slot(dev,58),dev);return []}
+    let pixels=Vec.filled<u8>(row*h.to_u64(),0)
+    if FrameRead.map12(slot(buffer,8),buffer,0,[0,size],mut p)<0 {return []}
+    defer {FrameRead.unmap12(slot(buffer,9),buffer,0,[0,0])}
+    for y in 0..h.to_u64() {
+        Win.copy_out(mut pixels[y*row..y*row+row],p[0]+y*pitch,row)
+    }
+    move pixels
+}
+
+priv fn check_reference11(mut app:App) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+    if app.p.t.state!=.Paused || !app.m.demo || !app.m.config.offline || !no_browser(app) {return false}
+    if active_renderer(app.g)!=.D3D11 || app.p.t.media!=5*bloodcue.SECOND || app.m.full {return false}
+    // Hold pointer, focus and transient UI constant across repeated renders.
+    app.s.focus=0
+    app.s.hot=0
+    app.s.down=0
+    app.s.key_hint=0
+    app.s.active=true
+    app.m.notice=""
+    app.m.lib.prefs.show=false
+    app.g.target=.Readback
+    let scale=app.s.scale
+    let theme=app.s.palette
+    defer {
+        app.g.target=.SwapChain
+        app.s.scale=scale
+        app.s.palette=theme
+        app.s.width=app.g.px.to_f32()/scale
+        app.s.height=app.g.py.to_f32()/scale
+    }
+    let previous=0u32
+    for i in 0..2u64 {
+        app.s.palette=if i==0 {Theme {}} else {light_palette()}
+        app.s.scale=if i==0 {1.0f32} else {1.5f32}
+        app.s.width=app.g.px.to_f32()/app.s.scale
+        app.s.height=app.g.py.to_f32()/app.s.scale
+        let tick=Win.ticks()
+        if !draw_main(mut app,tick) || active_renderer(app.g)!=.D3D11 || app.p.overlay.active.len()==0 {return false}
+        let result=read_frame(app.g)
+        if result.len()==0 || result.len()!=4*app.g.px.to_u64()*app.g.py.to_u64() ||
+            !draw_main(mut app,tick) || result!=read_frame(app.g) {log("probe=render-reference-mismatch-$i");return false}
+        let crc=std.hash.crc32c(result)
+        if i>0 && crc==previous {return false}
+        previous=crc
+        log("probe=render-reference-$i-crc-$crc")
+        if env("BLOODCUE_SAVE_FRAMES")=="1" {
+            let scale=100+50*i
+            let file=join_path(app.m.profile,"frame-$scale-${app.g.px}x${app.g.py}.bgra")
+            if !atomic_write(file,result,.Create) {return false}
+        }
+        let swap=app.g.swap
+        if Com.present(slot(swap,8),swap,1,0)!=0 {return false}
+    }
+    true
+}
+
+priv fn select_renderer(mut app:App,desired:Renderer) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let active=active_renderer(app.g)
+    let id=if desired==.D3D11 {RENDERER_ID} else {RENDERER_ID+1}
+    if !child_shortcut(mut app,188,SETTINGS) || !child_click(mut app,SETTINGS,TAB_ID) ||
+        !child_click(mut app,SETTINGS,id) {return false}
+    let i=child_index(app,SETTINGS)
+    if i>=app.windows.len() || !in_window(app.windows[i].s,RENDERER_ID) ||
+        !in_window(app.windows[i].s,RENDERER_ID+1) || in_window(app.windows[i].s,RENDERER_ID+2) ||
+        !close_child(mut app,SETTINGS) {return false}
+    let doc=open_doc(app.renderer_file.path,1024)
+    let pref=renderer_preference(mut doc)
+    doc.writable && doc.raw==renderer_json(desired) && !pref.migrate && pref.mode==desired &&
+        app.renderer==desired && active_renderer(app.g)==active
+}
+
+priv fn check_seek_start(mut app:App) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    let mode=active_renderer(app.g)
+    if !attempt_seek(mut app,2*bloodcue.SECOND) || !app.p.seek_voice_pending || app.p.a.running {return false}
+    pause(mut app.p,true)
+    if !advance_test(mut app,120) || app.p.seek_voice_pending || app.p.a.running ||
+        app.p.t.state!=.Paused || app.p.t.media!=2*bloodcue.SECOND {return false}
+    pause(mut app.p,false)
+    let h=app.s.hwnd
+    let _=Win.show(h,6)
+    if !attempt_seek(mut app,3*bloodcue.SECOND) || !advance_test(mut app,250) ||
+        Win.minimized(h)==0 || app.p.seek_voice_pending || !app.p.a.running || app.p.t.media<=3*bloodcue.SECOND {return false}
+    let _=Win.show(h,9)
+    if !advance_test(mut app,130) || Win.minimized(h)!=0 {return false}
+    // Two requests in one pump must not briefly start the superseded voice.
+    if !attempt_seek(mut app,bloodcue.SECOND) || app.p.a.running ||
+        !attempt_seek(mut app,0) || !app.p.seek_voice_pending || app.p.a.running {return false}
+    let before=swap_count(app.g)
+    if !draw_main(mut app,Win.ticks()) || swap_count(app.g)<=before || app.p.t.media!=0 ||
+        app.p.seek_voice_pending || !app.p.a.running || active_renderer(app.g)!=mode {return false}
+    log("contract=renderer-seek-start")
+    true
+}
+
+priv fn render_baseline(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    if !probe_audio_clock(mut app,q.media) {log("probe=render-audio-failed");return false}
+    if !contract_settings_resize(mut app) {log("probe=render-resize-failed");return false}
+    if !contract_moving_windows(mut app) {log("probe=render-windows-failed");return false}
+    if !contract_transport(mut app) {log("probe=render-transport-failed");return false}
+    if !attempt_seek(mut app,5*bloodcue.SECOND) || !size_player(mut app,1099,693) ||
+        !check_reference11(mut app) {return false}
+    log("contract=renderer-d3d11-pixels")
+    true
+}
+
+// The same 1080p60 fixtures, profile, timed exit and arrow-key seeks as
+// the packaged player trial. The endpoint alone is a 48 kHz test clock.
+priv fn renderer_pcm_probe(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
+    if !q.explicit || q.demo==ACCEPT_FILES {return 95u8}
+    let app=App {}
+    if (try setup(mut app,q)) is .Err(_) {return 96u8}
+    defer {cleanup(mut app)}
+    if !app.m.config.offline || !app.m.config.muted || app.m.timeout!=7 {return 97u8}
+    let start=Win.ticks()
+    let sampled=false
+    while !app.m.done {
+        let step=player_step(mut app,start) ?? return 98u8
+        if step is .Exit {break}
+        if !sampled && app.p.stats.started!=0 && std.perf.now_ns()-app.p.stats.started>=1600000000 {
+            if app.p.a.master!=0 || !probe_pcm_progress(app.p) {return 99u8}
+            sampled=true
+        }
+    }
+    if !sampled || !no_browser(app) || !probe_pcm_progress(app.p) {return 100u8}
+    log("contract=renderer-hd-pcm")
+    0u8
+}
+
+priv fn renderer_probe(q:Launch,step:str) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    let startup=step=="startup" || step=="startup-ci"
+    let diagnostic=startup || step=="scene" || step=="hardware"
+    let module=if diagnostic {configure_dred12()} else {0u64}
+    defer {if module!=0 {let _=Win.dll_free(module)}}
+    if (step=="hardware" || startup) && (!atomic_write(join_path(q.profile,"settings.json"),
+        std.json.encode(Settings {offline:true,muted:true}),.Create) ||
+        !atomic_write(join_path(q.profile,"renderer.json"),renderer_json(.Native12),.Create)) {return 91u8}
+    if step=="baseline" && !atomic_write(join_path(q.profile,"settings.json"),
+        std.json.encode(Settings {offline:true}),.Create) {return 91u8}
+    let app=App {}
+    if (try setup(mut app,q)) is .Err(_) {return 92u8}
+    defer {cleanup(mut app)}
+    if startup {
+        if !startup_probe12(mut app,step=="startup-ci") {log("probe=startup-failed");return 94u8}
+        log("contract=renderer-$step")
+        return 0u8
+    }
+    if step=="resume-recovery" {
+        if !resume_recovery12(mut app,q) || !no_browser(app) {return 94u8}
+        log("contract=renderer-resume-recovery")
+        return 0u8
+    }
+    if step=="scene" {
+        if !run_scene12(mut app,q) || !no_browser(app) {return 94u8}
+        log("contract=renderer-scene")
+        return 0u8
+    }
+    if step=="nonflat" {
+        if !native_window(app.g) || app.renderer!=.Native12 || app.g.fallback {return 95u8}
+        request_media(mut app,join_path(parent_dir(q.media),"nonflat.mp4"),.Demo)
+        app.m.pending_demo=true
+    }
+    if !wait_playing(mut app) || !no_browser(app) {return 93u8}
+    let default11=app.renderer==.D3D11 && active_renderer(app.g)==.D3D11 && !app.g.fallback
+    let passed=match step {
+        "hardware"=>hardware_probe12(mut app,q,0)
+        "baseline"=>default11 && app.renderer_file.raw=="" && render_baseline(mut app,q)
+        "select-native"=>default11 && select_renderer(mut app,.Native12)
+        "missing-runtime" | "unsupported-native"=>app.renderer==.Native12 && active_renderer(app.g)==.D3D11 &&
+            app.g.fallback && swap_count(app.g)>0 && app.p.v.uploaded>=2 && !(app.p.v.path is .Native12)
+        "nonflat"=>app.renderer==.Native12 && active_renderer(app.g)==.D3D11 && app.g.fallback &&
+            app.m.demo && basename(app.m.media)=="nonflat.mp4" && app.p.v.ready && app.p.v.uploaded>=2 &&
+            !(app.p.v.path is .Native12) && swap_count(app.g)>0 && attempt_seek(mut app,bloodcue.SECOND) &&
+            advance_test(mut app,250) && app.p.v.pts>=bloodcue.SECOND
+        "restore"=>default11 && app.renderer_file.raw==renderer_json(.D3D11)
+        _=>false
+    }
+    if !passed || !no_browser(app) {return 94u8}
+    log("contract=renderer-$step")
+    0u8
+}
+
+priv fn allow_scene12(device:u64) -> bool needs {Win,Com,std.Unsafe} {
+    let step=env("BLOODCUE_RENDER_STEP")
+    step=="scene" || step=="startup-ci" || step=="nonflat" || step=="resume-recovery" ||
+        (step!="unsupported-native" && native_avc12(device))
+}
+
+priv fn allow_adapter12(flags:u64) -> bool needs {Win} {
+    let step=env("BLOODCUE_RENDER_STEP")
+    flags&2==0 || step=="scene" || step=="startup-ci" || step=="nonflat" || step=="resume-recovery"
+}
+
+// Drive the startup restore through real MF video and PCM seeks. The test
+// owns no decoder surfaces, so native preroll must refuse the first packet
+// before any video commands are submitted. The D3D11 replacement is real.
+priv fn resume_recovery12(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    if !app.m.pending_demo || !native_window(app.g) || app.renderer!=.Native12 {return false}
+    if !refresh_player_size(mut app) || !native_window(app.g) {return false}
+    let reader=open_reader(q.media,0,.Video,true) ?? return false
+    app.p.v=Video {source:q.media.clone(),path:.Native12,reader}
+    let t:[u64;1]=[0]
+    if Com.out_index(slot(reader,6),reader,VIDEO,mut t)<0 || t[0]==0 {return false}
+    defer {release(t[0])}
+    app.p.v.avc.config=avc_type(t[0]) ?? return false
+    app.p.hw=app.s.hwnd
+    app.p.t.length=duration(reader)
+    app.m.active_id=get_id(q.media,false)
+    if !audio_init(mut app.p.a,q.media,100) || app.p.a.master!=0 || !prime_audio(mut app.p.a) {return false}
+    app.p.audio_ok=true
+    app.p.t.source=.Voice
+    opened(mut app)
+    let target=5*bloodcue.SECOND
+    app.restart_at=target
+    start_playback(mut app)
+    let voice=app.p.a.voice
+    if app.start_pending || app.restart_at!=0 || !app.g.fallback || active_renderer(app.g)!=.D3D11 ||
+        !app.p.v.recovering || app.p.t.state!=.Playing || app.p.t.media!=target ||
+        app.p.t.source!=.Voice || app.p.a.base!=target || app.p.a.count==0 || voice==0 ||
+        app.p.a.running || pcm_position(voice)!=0 {log("probe=resume-early-voice");return false}
+    // Finish opening the reader without pumping an implicit Present.
+    let began=Win.ticks()
+    while app.p.v.recovering && Win.ticks()-began<15000 {
+        advance_player(mut app)
+        if app.p.a.running || app.p.t.media!=target {return false}
+        if service_recovery12(mut app) {Win.sleep(1)}
+    }
+    if app.p.v.recovering || !app.p.v.ready || app.p.v.reader==0 || !app.p.seek_voice_pending ||
+        app.p.v.pts+200000<target || app.p.v.pts>target+200000 {log("probe=resume-picture");return false}
+    advance_player(mut app)
+    if app.p.a.voice!=voice || app.p.a.running || pcm_position(voice)!=0 || app.p.t.media!=target {return false}
+    let before=swap_count(app.g)
+    if !draw_main(mut app,Win.ticks()) || swap_count(app.g)<=before || !app.p.a.running ||
+        app.p.seek_voice_pending || app.p.t.media!=target {log("probe=resume-present");return false}
+    if !advance_test(mut app,350) || app.p.a.played==0 || app.p.t.media<=target ||
+        app.p.v.pts<=target || app.p.a.underruns!=0 {log("probe=resume-progress");return false}
+    log("probe=resume-silent-until-present")
+    true
+}

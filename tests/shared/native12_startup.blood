@@ -1,0 +1,98 @@
+namespace player
+
+// First/last atlas words, transparent mask borders, and two different
+// bitmaps whose owner releases them before submission. No video reader.
+priv fn startup_edges12(g:Graphics) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+    if g.px<96 || g.py<40 {return false}
+    bind_nv12(g,0,0,0)
+    begin_canvas12(g,1.0,0)
+    let s=scene_read(g.scene)
+    if s.broken || s.list==0 {return false}
+    reset_text12(mut s)
+    std.ffi.MutPtr.from_raw<u32>(s.cpu).write(0xffffffff)
+    std.ffi.MutPtr.from_raw<u32>(s.cpu+s.capacity-4).write(0xff000000)
+    s.used=s.capacity
+    let first=rect(32.0,24.0,1.0,1.0)
+    let last=rect(64.0,24.0,4.0,1.0)
+    draw_primitive12(mut s,inset(first,-1.0),first,[1.0,0.0,0.0,1.0],[2.0,0.0,0.0,0.0],[0.0,0.0],Rect {},2)
+    draw_primitive12(mut s,inset(last,-1.0),last,[0.0,1.0,0.0,1.0],[2.0,0.0,0.0,(s.capacity-4).to_f32()],[0.0,0.0],Rect {},2)
+    scene_write(g.scene,s)
+    let left=scene_thumbnail(g.dx12.device,2,1,[8,33,199,255,2,175,66,255])
+    if left.bitmap==0 {return false}
+    scene_image(g.scene,left.bitmap,rect(72.0,24.0,2.0,1.0))
+    release(left.bitmap)
+    let right_image=scene_thumbnail(g.dx12.device,1,1,[44,90,57,255])
+    if right_image.bitmap==0 {return false}
+    scene_image(g.scene,right_image.bitmap,rect(80.0,24.0,1.0,1.0))
+    release(right_image.bitmap)
+    scene_box(g.scene,rect(86.0,22.0,6.0,6.0),0.0,0.0,0x0000ff,1.0)
+    if scene_read(g.scene).photo_count!=2 || !end_canvas12(g) || scene_read(g.scene).photo_count!=0 {return false}
+    let pixels=read_buffer12(g.dx12,s.back,g.px,g.py)
+    if pixels.len()!=g.px.to_u64()*g.py.to_u64()*4 {return false}
+    let points=[31u64,32,33,63,64,65,66,67,68,72,73,80,88]
+    let expected=[0u32,0xff0000,0,0,0,0,0,0x00ff00,0,0xc72108,0x42af02,0x395a2c,0x0000ff]
+    for i in 0..points.len() {
+        let pos=(g.px.to_u64()*24+points[i])*4
+        let rgb=std.bytes.load_u32_le(pixels,pos)&0xffffff
+        if rgb!=expected[i] {
+            log("probe=startup-color x=${points[i]} expected=${expected[i]} actual=$rgb")
+            return false
+        }
+    }
+    log("probe=startup-edges pixels=${points.len()} atlas_bytes=${s.capacity} photos_held=2 released=2")
+    true
+}
+
+priv fn startup_frames12(mut app:App) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    let first=scene_read(app.g.scene)
+    if app.m.pending=="" || app.m.media!="" || app.p.v.uploaded!=0 || first.draws!=0 || completed12(app.g.dx12)!=0 {return false}
+    // Keep the initial pending source for the actual preparation screen.
+    // Never service it. Drive the main event loop after cancelling it.
+    if !draw_main(mut app,Win.ticks()) || !native_window(app.g) {return false}
+    for i in 1u64..3u64 {
+        if i==2 {
+            cancel_open(mut app)
+            app.s.dirty=true
+            let step=player_step(mut app,Win.ticks()) ?? return false
+            if step is .Exit || !native_window(app.g) {return false}
+        }
+        let s=scene_read(app.g.scene)
+        let serial=completed12(app.g.dx12)
+        let presented=swap_count(app.g)
+        log("probe=startup-frame index=$i fence=$serial presented=$presented draws=${s.draws} glyphs=${s.glyphs} uploaded=${app.p.v.uploaded} nv12=${s.trace.types[1]}")
+        if s.picture!=0 || s.trace.types[0]==0 || s.trace.types[1]!=0 || s.trace.types[2]==0 ||
+            s.draws!=serial || serial<i || (i==1 && serial!=1) || presented<i || s.list!=0 ||
+            app.p.v.uploaded!=0 || app.p.v.avc.completed!=0 || app.g.fallback || !info_messages12(app.g.dx12.device) {return false}
+    }
+    startup_edges12(app.g) && info_messages12(app.g.dx12.device)
+}
+
+priv fn startup_probe12(mut app:App,ci:bool) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    if !native_window(app.g) || app.g.fallback || app.renderer!=.Native12 || !app.m.config.offline ||
+        !app.m.config.muted || !refresh_player_size(mut app) || !native_window(app.g) {return false}
+    let dev=app.g.dx12.device
+    let list=app.g.dx12.list
+    // Keep the old device queryable even if draw_main has already
+    // replaced the renderer with D3D11. Stop after the first failure.
+    let _=Com.release(slot(dev,1),dev)
+    defer {release(dev)}
+    let layers=Win.alloc(64,4096)
+    if layers==0 {return false}
+    defer {let _=Win.free(layers)}
+    let s=scene_read(app.g.scene)
+    s.trace.layers=layers
+    scene_write(app.g.scene,s)
+    log("probe=startup-begin ci_graphics=$ci decode=false w=${app.g.px} h=${app.g.py}")
+    let passed=info_messages12(dev) && startup_frames12(mut app) && no_browser(app)
+    if !passed {
+        let trace=if app.g.scene!=0 {scene_read(app.g.scene).trace} else {SceneTrace12 {layers,count:4096}}
+        report_removed12(dev,list,trace)
+        let _=info_messages12(dev)
+    }
+    if app.g.scene!=0 {
+        s=scene_read(app.g.scene)
+        s.trace=SceneTrace12 {}
+        scene_write(app.g.scene,s)
+    }
+    passed
+}

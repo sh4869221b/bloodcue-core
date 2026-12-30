@@ -224,7 +224,7 @@ priv fn refresh_size(mut s:Screen,mut g:Graphics) -> bool needs { Win,Com,std.Un
 priv fn refresh_player_size(mut app:App) -> bool needs {Win,Com,std.Unsafe} {
     let old_w=app.g.px
     let old_h=app.g.py
-    if !refresh_size(mut app.s,mut app.g) {return false}
+    if !refresh_size(mut app.s,mut app.g) {return recover_native12(mut app,"resize")}
     if app.g.px!=old_w || app.g.py!=old_h {
         clear_images(mut app.images)
         clear_overlay(mut app.p.overlay)

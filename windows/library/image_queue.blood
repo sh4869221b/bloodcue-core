@@ -120,10 +120,10 @@ priv fn update_visible(mut images:Images,offline:bool,size:ImageSize,hover:str) 
         std.mem.swap(mut images.wanted,mut images.visible)
     }
 }
-priv fn image_ready(previous:Thumb,network:bool,data:[u8],rt:u64) -> Thumb needs {Com,std.Unsafe} {
+priv fn image_ready(previous:Thumb,network:bool,data:[u8],g:Graphics) -> Thumb needs {Win,Com,std.Unsafe} {
     let pic:Thumb=previous
     let length=if data.len()>0 {data.len()-1} else {0u64}
-    let next=as_bitmap(rt,data[0..length])
+    let next=as_bitmap(g,data[0..length])
     let suitable=next.bitmap!=0 && data[length]==1
     if next.bitmap!=0 {
         if suitable || pic.bitmap==0 || next.width*next.height>=pic.width*pic.height {
@@ -155,7 +155,7 @@ priv fn queue_image(mut images:Images,id:str,profile:str,size:ImageSize,now:u64)
         else {images.cache.insert(id.clone(),pic)}
     } else {images.active.push(ImageJob {id:id.clone(),size,network:pic.checked,job})}
 }
-priv fn poll_images(mut images:Images,rt:u64,profile:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+priv fn poll_images(mut images:Images,g:Graphics,profile:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     let ready=false
     let now=Win.ticks()
     if images.active.len()==0 && images.stale.len()==0 && now<images.idle_until {return false}
@@ -170,10 +170,10 @@ priv fn poll_images(mut images:Images,rt:u64,profile:str) -> bool needs {Win,Cal
             images.retry_at=std.num.max(images.retry_at,now+std.num.min(std.u64.MAX-now,delay))
         }
         if task.size is .Player {
-            images.preview=image_ready(images.preview,task.network,data,rt)
+            images.preview=image_ready(images.preview,task.network,data,g)
         } else {
             let pic=cached_thumb(images,task.id)
-            images.cache.insert(move task.id,image_ready(pic,task.network,data,rt))
+            images.cache.insert(move task.id,image_ready(pic,task.network,data,g))
         }
         ready=true
     }

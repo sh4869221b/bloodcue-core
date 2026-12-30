@@ -1,0 +1,120 @@
+namespace player
+
+// Native windows own no D3D11 device, bitmap or MF manager. Drop every
+// reference to the old HWND buffers before creating a replacement chain.
+// Keep the HWND, edit controls, playback clock, audio queue and comments.
+priv fn fallback_dialog12(mut d:Dialog) -> bool needs {Win,Com,std.Unsafe} {
+    clear_labels(mut d.s)
+    d.s.paint=Paint {}
+    release_graphics(mut d.g)
+    d.s.dirty=true
+    dialog_graphics(d.s.hwnd,mut d.g) && refresh_size(mut d.s,mut d.g)
+}
+
+priv fn recover_native12(mut app:App,reason:str) -> bool needs {Win,Com,std.Unsafe} {
+    if app.g.scene==0 {return false}
+    if app.m.media!="" {
+        if app.p.a.running && !play_audio(mut app.p.a,false) {lose_audio(mut app.p)}
+        app.p.seek_voice_pending=false
+        app.p.v.recovering=true
+        release(std.mem.replace(mut app.p.v.pending,0))
+        retire_reader(mut app.p.retired,mut app.p.v.queue,mut app.p.v.reader)
+        if !ACCEPT_FILES && app.p.pin==0 {flush_stream(app.p.v.reader)}
+        release(std.mem.replace(mut app.p.v.reader,0))
+        release_video12(mut app.p.v.avc)
+    }
+    clear_images(mut app.images)
+    clear_overlay(mut app.p.overlay)
+    clear_labels(mut app.s)
+    app.s.paint=Paint {}
+    let px=app.g.px
+    let py=app.g.py
+    let target=app.g.target
+    release_graphics(mut app.g)
+    app.g=Graphics {requested:.Native12,fallback:true,px,py,target}
+    if !init_graphics(app.s.hwnd,mut app.g,.D3D11) {
+        log("recovery=failed reason=graphics")
+        app.m.done=true
+        return false
+    }
+    log_renderer(app.g,reason)
+    for d in mut app.windows {
+        if d.s.hwnd!=0 && d.g.scene!=0 && !fallback_dialog12(mut d) {d.close=true}
+    }
+    mark_dirty(mut app)
+    true
+}
+
+// Only a picture reader is replaced. Avoid a new network login, audio
+// decoder, voice or request generation. A local file must still match its
+// pinned identity. Release the first sample before seeking the new reader.
+priv fn stage_recovery12(mut app:App,move candidate:OpenCandidate,method:DecodePath) -> bool
+    needs {Win,Com,std.Unsafe}
+{
+    let OpenCandidate {data}=move candidate
+    defer {discard_candidate(OpenCandidate {data})}
+    if data.first==0 || (app.m.active_id.index!=0 && !same_id(app.m.active_id,data.id)) {return false}
+    let next=Video {reader:data.reader,fallback_color:data.fallback_color}
+    let temporary=Graphics {}
+    defer {release_picture(mut temporary);release(next.pending)}
+    if !stage_picture(app.g,mut temporary,mut next,data.first,method) {return false}
+    release(std.mem.replace(mut data.first,0))
+    next.ready=true
+    next.pts=data.pts
+    next.eof=data.eof
+    let target=app.p.t.media
+    if target!=0 {
+        if !video_seek(mut next,target) {return false}
+        for i in 0..128u64 {
+            if !frame(mut next,mut temporary,target) {return false}
+            if picture_pending(next) || next.eof || (next.ready && next.pts>=target) {break}
+        }
+        if !next.ready {return false}
+    }
+    data.reader=0
+    next.uploaded+=app.p.v.uploaded+1
+    next.decoded+=app.p.v.decoded+1
+    next.skipped+=app.p.v.skipped
+    std.mem.swap(mut app.g.surface,mut temporary.surface)
+    std.mem.swap(mut app.p.v,mut next)
+    app.p.seek_voice_pending=!app.start_pending && app.p.t.source==.Voice && app.p.t.state==.Playing
+    app.p.dirty=true
+    app.p.stats.last=0
+    app.m.overlay_revision+=1
+    bloodcue.anchor(mut app.p.t,target,std.perf.now_ns())
+    if app.m.pending=="" {mark_open(mut app.m,.Ready(method))}
+    log_video_backend(app.g,method)
+    log("recovery=ready media_ms=${target/10000} video_ms=${app.p.v.pts/10000}")
+    mark_dirty(mut app)
+    true
+}
+
+priv fn cancel_recovery12(mut app:App) needs {Win} {
+    if app.repair.task.thread!=0 {let _=Win.signal(app.repair.task.cancel)}
+}
+
+priv fn service_recovery12(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let retry=false
+    let software=false
+    if app.repair.task.thread!=0 {
+        if !ready_job(app.repair.task) {return app.p.v.recovering}
+        let method=app.repair.method
+        let candidate=finish_open(mut app.repair)
+        if !app.p.v.recovering {discard_candidate(move candidate);return false}
+        if stage_recovery12(mut app,move candidate,method) {return false}
+        retry=method is .Hardware
+        software=true
+    } else if !app.p.v.recovering {return false}
+    else {retry=true}
+    if retry && app.p.v.source!="" {
+        let manager=if !software && app.g.vd!=0 && app.g.vc!=0 && env("BLOOD_SOFTWARE")!="1" {
+            app.g.manager
+        } else {0u64}
+        app.repair=prepare_reader(app.p.v.source,manager,1,false,true)
+        if app.repair.task.thread!=0 {return true}
+    }
+    log("recovery=failed reason=reader")
+    close_media(mut app)
+    tell(mut app.m,"D3D11 で再生位置を復元できませんでした。動画を開き直してください",true)
+    false
+}

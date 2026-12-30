@@ -1,0 +1,131 @@
+namespace player
+
+// MF reports 100 ns units. An unfragmented MP4 may have a positive
+// composition offset on its first sample, cancelled by a matching edit.
+// Distinguish an already edited reader from one returning media times.
+// Never subtract a guessed number of B frames or a track's arbitrary PTS.
+@derive(Copy,Eq)
+priv struct AvcClock {
+    scale:u64=0
+    delta:u64=0
+    count:u64=0
+    edit:u64=0
+    shift:u64=0
+    key_step:u64=0
+}
+
+priv fn avc_clock(scale:u64,delta:u64,count:u64,edit:u64,first_offset:u64,raw:u64) -> AvcClock {
+    // Bound all products below u64::MAX for a 24-hour MF source.
+    if scale==0 || scale>10000000 || delta==0 || delta>scale || delta*240<scale ||
+        count==0 || count>86400*240 || edit==0 || edit!=first_offset || edit%delta!=0 ||
+        edit>delta*6 || edit>=count*delta {return AvcClock {}}
+    let ticks=(edit*10000000+scale/2)/scale
+    if raw!=0 && (raw+2<ticks || raw>ticks+2) {return AvcClock {}}
+    AvcClock {scale,delta,count,edit:ticks,shift:if raw==0 {0u64} else {ticks}}
+}
+
+// An uninterrupted sample table with a single edit and regular sync
+// points lets us identify which timeline the first IDR after a seek uses.
+// If several sync samples could fit, retain the initial reader mapping.
+priv fn avc_key_step(keys:[u8],clock:AvcClock) -> u64 {
+    if keys.len()<16 || std.bytes.load_u32_be(keys,0)!=0 {return 0}
+    let n=std.bytes.load_u32_be(keys,4).to_u64()
+    if n<2 || keys.len()!=8+n*4 || std.bytes.load_u32_be(keys,8)!=1 {return 0}
+    let second=std.bytes.load_u32_be(keys,12).to_u64()
+    if second<2 || second>clock.count {return 0}
+    let step=second-1
+    if (n-1)*step>=clock.count || n*step<clock.count {return 0}
+    for i in 2..n {
+        if std.bytes.load_u32_be(keys,8+i*4).to_u64()!=1+i*step {return 0}
+    }
+    step
+}
+
+priv fn avc_sample_number(clock:AvcClock,pts:u64) -> u64 {
+    let period=clock.delta*10000000
+    (pts*clock.scale+period/2)/period
+}
+priv fn avc_sample_tick(clock:AvcClock,index:u64) -> u64 {
+    (index*clock.delta*10000000+clock.scale/2)/clock.scale
+}
+priv fn avc_key_match(clock:AvcClock,pts:u64) -> bool {
+    let n=avc_sample_number(clock,pts)
+    if n>=clock.count || n%clock.key_step!=0 {return false}
+    let tick=avc_sample_tick(clock,n)
+    pts<=tick+2 && tick<=pts+2
+}
+priv fn avc_seek_clock(mut clock:AvcClock,raw:u64) {
+    if clock.key_step==0 || raw>864000000000 {return}
+    let edited=avc_key_match(clock,raw)
+    let media=raw+2>=clock.edit && avc_key_match(clock,raw-std.num.min(raw,clock.edit))
+    if edited!=media {clock.shift=if media {clock.edit} else {0u64}}
+}
+
+// Directly round the *absolute* rational sample time. Adding a rounded
+// duration per frame drifts. Converting decoding time and composition
+// offset to MF units separately may lose up to two ticks. Respect genuine
+// off-grid timestamps and leave all unknown / adaptive timelines alone.
+priv fn avc_presentation(clock:AvcClock,raw:u64) -> u64 {
+    if clock.scale==0 || raw>864000000000 {return raw}
+    let pts=raw-std.num.min(raw,clock.shift)
+    let n=avc_sample_number(clock,pts)
+    if n>=clock.count {return pts}
+    let tick=avc_sample_tick(clock,n)
+    if pts<=tick+2 && tick<=pts+2 {tick} else {pts}
+}
+
+// A reader may round a sub-frame position forward to the next keyframe.
+// Ask for the start of the current sample and keep the exact requested
+// time for the video decision, voice and overlay. An unedited provider
+// may return the previous GOP. Decode it rather than skipping the target.
+priv fn avc_reader_tick(clock:AvcClock,target:u64) -> u64 {
+    if clock.scale==0 || target>864000000000 {return target}
+    let n=avc_sample_number(clock,target)
+    if n>clock.count {return target}
+    if n>0 && avc_sample_tick(clock,n)>target {n-=1}
+    avc_sample_tick(clock,n)
+}
+
+test "a two-frame MP4 composition edit is applied once and does not convert a B into the next IDR" {
+    let edited=avc_clock(15360,256,960,512,512,0)
+    let media=avc_clock(15360,256,960,512,512,333333)
+    assert edited.shift==0 && media.shift==333333
+    assert avc_presentation(media,19999999)==19666667
+    assert avc_presentation(media,20333333)==20000000
+    assert avc_presentation(edited,19999999)==20000000
+    assert avc_presentation(edited,20000000)==20000000
+    assert avc_presentation(edited,19999997)==19999997
+    assert avc_presentation(media,20333340)==20000007
+    assert avc_presentation(AvcClock {},19999999)==19999999
+    assert avc_reader_tick(edited,19999999)==19833333 && avc_reader_tick(edited,20000000)==20000000
+    assert avc_reader_tick(media,20000001)==20000000 && avc_reader_tick(media,20166666)==20000000
+    assert avc_reader_tick(media,20166667)==20166667 && avc_reader_tick(AvcClock {},19999999)==19999999
+    for i in [0u64,1u64,2u64,118u64,119u64,120u64,121u64,122u64,373u64,958u64,959u64] {
+        let tick=(i*10000000+30)/60
+        assert avc_presentation(edited,i*10000000/60)==tick
+        assert avc_presentation(media,(i+2)*10000000/60)==tick
+    }
+}
+
+test "a reader may switch edit conventions on a seek without changing the audio or comment clock" {
+    let c=avc_clock(15360,256,360,512,512,0)
+    let keys:[u8;20]=[0,0,0,0,0,0,0,3,0,0,0,1,0,0,0,121,0,0,0,241]
+    c.key_step=avc_key_step(keys,c)
+    assert c.key_step==120
+    avc_seek_clock(mut c,20333333)
+    assert c.shift==333333 && avc_presentation(c,20333333)==20000000
+    avc_seek_clock(mut c,20000000)
+    assert c.shift==0 && avc_presentation(c,20000000)==20000000
+    avc_seek_clock(mut c,333333)
+    assert c.shift==333333
+    avc_seek_clock(mut c,20000123)
+    assert c.shift==333333
+    keys[19]=240
+    assert avc_key_step(keys,c)==0 && avc_key_step(keys[0..16],c)==0
+    assert avc_clock(15360,256,960,512,512,123456).scale==0
+    assert avc_clock(15360,256,960,512,256,333333).scale==0
+    assert avc_clock(15360,0,960,512,512,333333).scale==0
+    assert avc_clock(0,256,960,512,512,333333).scale==0
+    let rate=avc_clock(30000,1001,2500000,2002,2002,667333)
+    assert avc_presentation(rate,800800667333)==800800000000
+}

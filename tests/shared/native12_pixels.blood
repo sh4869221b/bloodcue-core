@@ -1,0 +1,145 @@
+namespace player
+
+// Read only the probe's synthetic movie. The fence completed before the
+// decode output moved into the pixel shader and back to COMMON. Repack
+// the visible aperture in NV12 order, excluding row and macroblock padding.
+priv fn raw_pixels12(g:Graphics,video:Video) -> Vec<u8> needs {Win,Com,FrameRead,std.Unsafe} {
+    let v=video.avc
+    let view=video.view
+    let index=v.state.shown
+    let d=g.dx12
+    let w=v.w.to_u64()
+    let h=v.h.to_u64()
+    if !native_window(g) || v.output==0 || index>=v.surfaces || w>2048 || h>1152 ||
+        view.w<2 || view.h<2 || view.x+view.w>w || view.y+view.h>h ||
+        (view.x|view.y|view.w|view.h)&1!=0 {return []}
+    let pitch=(w+255)/256*256
+    let uv=(pitch*h+511)/512*512
+    let size=uv+pitch*h/2
+    let dev=d.device
+    let resource=buffer12(dev,size,3,1024)
+    if resource==0 {return []}
+    defer {release(resource)}
+    let p:[u64;1]=[0]
+    if Com.out_guid(slot(dev,9),dev,0,IID_ID3D12CommandAllocator,mut p)<0 {return []}
+    let allocator=p[0]
+    defer {release(allocator)}
+    if Com.dx_list(slot(dev,12),dev,0,0,allocator,0,IID_ID3D12GraphicsCommandList,mut p)<0 {return []}
+    let list=p[0]
+    defer {release(list)}
+    nv_barrier12(list,26,v.output,index,v.surfaces,0,2048)
+    for i in 0..2u64 {
+        let format=if i==0 {61u32} else {49u32}
+        let src:[u64;6]=[v.output,0,index+i*v.surfaces,0,0,0]
+        let dst:[u64;6]=[resource,1,i*uv,pair(format,(w/(1+i)).to_u32()),pair((h/(1+i)).to_u32(),1),pitch]
+        FrameRead.copy12(slot(list,16),list,dst,0,0,0,src,0)
+    }
+    nv_barrier12(list,26,v.output,index,v.surfaces,2048,0)
+    if Com.unlock(slot(list,9),list)<0 {return []}
+    let last=completed12(d)
+    if last>=std.u64.MAX-1 {return []}
+    Com.dx_array(slot(d.queue,10),d.queue,1,[list])
+    if !wait_for_draw12(d,last+1) {Com.begin(slot(dev,58),dev);return []}
+    let map=mapped12(resource,size)
+    if map==0 {return []}
+    defer {unmap12(resource,0)}
+    let width=view.w.to_u64()
+    let rows=view.h.to_u64()
+    log("probe=nv12-readback diagnostic=true decoded_cpu_transfer=true bytes=${rows*width*3/2} y_subresource=$index uv_subresource=${index+v.surfaces}")
+    let data=Vec.zeroed_u8(rows*width*3/2)
+    for y in 0..rows*3/2 {
+        let off=if y<rows {(view.y.to_u64()+y)*pitch} else {uv+(view.y.to_u64()/2+y-rows)*pitch}
+        Win.copy_out(mut data[y*width..y*width+width],map+off+view.x.to_u64(),width)
+    }
+    move data
+}
+
+priv fn equal_planes12(g:Graphics,v:Video,ref:Vec<u8>,frame:u64) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+    let bytes=raw_pixels12(g,v)
+    let w=v.view.w.to_u64()
+    let h=v.view.h.to_u64()
+    if bytes.len()==0 || bytes.len()!=w*h*3/2 || ref.len()!=bytes.len() {return false}
+    let different=0u64
+    let luma=0u64
+    let first=bytes.len()
+    let worst=0u64
+    for at in 0..bytes.len() {
+        let actual=bytes[at].to_u64()
+        let expected=ref[at].to_u64()
+        if actual!=expected {
+            if different==0 {first=at}
+            different+=1
+            if at<w*h {luma+=1}
+            worst=std.num.max(worst,std.num.max(actual,expected)-std.num.min(actual,expected))
+        }
+    }
+    let crc=std.hash.crc32c(bytes)
+    log("probe=nv12-pts-${v.pts}-bytes-${bytes.len()}-changed-$different-peak-$worst-crc-$crc")
+    if frame==0 {return different==0}
+    let source=motion_identity12(crc)
+    let expected=motion_crc12(frame)
+    log("probe=aperture-$frame-observed-$source-y-$luma-uv-${different-luma}-crc-$crc-expected-$expected")
+    if first<bytes.len() {log("probe=first-difference-$first-actual-${bytes[first]}-expected-${ref[first]}")}
+    different==0 && source==frame && crc==expected
+}
+
+// Optional hardware-only probe. No capability injection, synthetic clock
+// or CPU fallback is accepted here. A CPU reader independently decodes only
+// the reference pictures while the actual player is paused, outside timing.
+priv fn hardware_probe12(mut app:App,q:Launch,origin:u64) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    if !native_window(app.g) || !(app.p.v.path is .Native12) || app.g.fallback || !app.m.demo ||
+        !app.m.config.offline || !app.m.config.muted || app.p.t.source!=.Voice || app.p.a.master==0 ||
+        app.p.v.avc.completed<2 || app.p.v.view.w!=1920 || app.p.v.view.h!=1080 || !no_browser(app) {
+        log("probe=hardware-selection-failed")
+        return false
+    }
+    if !check_seek_start(mut app) || !contract_settings_resize(mut app) ||
+        !contract_moving_windows(mut app) || !app.p.seek_voice_pending || !advance_test(mut app,220) ||
+        app.p.seek_voice_pending || !native_window(app.g) || !probe_pcm_progress(app.p) {
+        log("probe=hardware-playback-failed")
+        return false
+    }
+    if !test_key(mut app,app.s.hwnd,32) || app.p.t.state!=.Paused ||
+        !test_key(mut app,app.s.hwnd,122) || !app.m.full || !test_key(mut app,app.s.hwnd,27) ||
+        app.m.full || !size_player(mut app,1099,693) {return false}
+    let references=motion_reference12(q.media)
+    if references.len()!=4 {log("probe=hardware-reference-failed");return false}
+    let hls=app.p.pin==0
+    // Seek forwards and backwards, including an IDR and P/B pictures.
+    for frame in [120u64,373u64,65u64,300u64] {
+        let position=(frame*bloodcue.SECOND+30)/60
+        let target=seek_tick12(frame,origin,hls)
+        let before=app.p.v.avc.completed
+        if !attempt_seek(mut app,target) || !advance_test(mut app,100) || !native_window(app.g) ||
+            app.p.v.avc.completed<=before || app.p.v.avc.status!=0 || !app.p.v.ready {
+            log("probe=hardware-landing-$frame")
+            return false
+        }
+        let a=app.p.v.avc
+        let index=a.state.shown
+        let future=oldest_avc(a.state)
+        if index>=a.surfaces || future>=a.surfaces {return false}
+        let shown=a.state.slots[index]
+        let next=a.state.slots[future].pts
+        let kind=if shown.idr {"IDR"} else if shown.kind==2 {"I"} else if shown.kind==1 {"B"} else {"P"}
+        let scene=scene_read(app.g.scene)
+        let same=scene.picture==a.output && scene.slice==index && scene.planes==a.surfaces
+        log("probe=landing-$frame-$kind-serial-${shown.serial}-pts-${shown.pts}-target-$target")
+        log("probe=landing_detail frame=$frame target=$target requested=${avc_reader_tick(a.clock,target)} raw_pts=${shown.raw_pts} shift=${a.clock.shift} pts=${shown.pts} next_pts=$next poc=${shown.top} idr_serial=${shown.group} decoded=${a.completed-before} same_output=$same")
+        // Always read back a valid decode, even if its type or time is
+        // unexpected. A type mismatch must not hide the actual pixel error.
+        let exact=equal_planes12(app.g,app.p.v,references[motion_index12(frame)],frame)
+        if !exact {log("probe=hardware-planes-$frame")}
+        if !same || !exact || kind!=expected_frame12(frame) || shown.serial<=before ||
+            shown.top!=(2*(frame%120)).to_i32() || shown.pts!=app.p.v.pts ||
+            shown.pts>target || target>=next || app.p.t.media!=target || app.p.overlay.clock!=target/10000 ||
+            (!hls && shown.pts!=position) || shown.pts>origin+position+10000 || shown.pts+10000<origin+position {
+            log("probe=hardware-identity-$frame")
+            return false
+        }
+    }
+    let clock=app.p.t.media/10000
+    if !scene_compare12(mut app,clock) || !native_window(app.g) || !no_browser(app) || app.p.a.underruns!=0 {return false}
+    log("contract=renderer-hardware-pixels")
+    true
+}
