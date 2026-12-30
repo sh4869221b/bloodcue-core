@@ -177,7 +177,9 @@ priv fn winhttp_send(session:HttpSession,request:HttpsRequest,session_line:str) 
     let disabled: [u32;1] = [7]
     if Win.option(req, 63, disabled, 4) == 0 { fail native_http_failure(.Option) }
     let extra = if request.post is .Some(_) { "Content-Type: text/plain;charset=UTF-8\r\nX-Client-Os-Type: others\r\n" } else { "" }
-    let headers = wide("$REQUEST_HEADERS$extra$session_line")
+    // Commons public metadata needs no watch-site frontend headers.
+    let headers = if request.host==browse.TREE_HOST {wide("Accept: application/json\r\n")}
+        else {wide("$REQUEST_HEADERS$extra$session_line")}
     let payload = if request.post is .Some(body) { std.bytes.of_str(body) } else { Vec.new<u8>() }
     let count = payload.len().to_u32()
     payload.push(0)

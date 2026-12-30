@@ -6,6 +6,13 @@
 
 この記録は分割元の開発コミット `39eb7333c6281ff6e6013fca6c9a17c0367aa7a8` の結果です。ソースを 3 リポジトリに整理した後の CI 結果は、[Core](https://github.com/sh4869221b/bloodcue-core/actions)、[Local](https://github.com/sh4869221b/bloodcue-local/actions)、[Stream](https://github.com/sh4869221b/bloodcue-stream/actions) で対象のコミットごとに確認してください。CI は実機や本番アカウントでの動作を保証しません。
 
+## 関連作品の回帰テスト
+
+現在の各 PR では、上記の分割元の記録とは別に次の検査を実行します。
+
+- `tests/packaged_dialogs.py` は配布用 ZIP から取り出した通常版を同期デモで起動し、タイトルをクリックして概要を開きます。「関連作品」を選んだのち左キーで戻り、同じウィンドウであることと、一時停止設定に応じた映像・コメントの進行と停止を確認します。
+- `tests/shared/related_probe.blood` は合成応答で、Local の ID 指定、Stream の詳細と再生要求、ページ移動、空の一覧、表示できない作品、拒否、遅延した応答、混雑とオフラインを検査します。`dialog_playback.blood` は Ctrl+I で開いた関連作品の表示中に動画と音声の進行を確認します。実際の配信やアカウントを使う検査ではありません。
+
 ## 検証環境
 
 - Debian 13 x86-64、Blood 0.0.23、Zig 0.14.1。外部パッケージは固定した `pkg/regex`。Docker は使用していません。

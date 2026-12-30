@@ -1,0 +1,261 @@
+namespace player
+
+priv const TREE_PARENTS:u64=37340
+priv const TREE_CHILDREN:u64=37341
+priv const TREE_REFRESH:u64=37342
+priv const TREE_PREV:u64=37343
+priv const TREE_NEXT:u64=37344
+priv const TREE_OPEN:u64=37345
+priv const TREE_DETAIL:u64=37346
+priv const TREE_COPY:u64=37347
+
+/// Only the last page on each side of this committed source is retained.
+/// A failed page turn leaves both lists and the selection intact.
+priv struct Related {
+    data:browse.Tree=browse.Tree {}
+    loaded:bool=false
+    children:bool=false
+    offline:bool=false
+    job:Job=Job {}
+    pending:browse.TreeSide=.Both
+    failure:Option<browse.Failure>=.None
+}
+
+priv fn related_page(v:Related) -> view browse.TreePage from {v} {
+    if v.children {v.data.children} else {v.data.parents}
+}
+priv fn related_error(reason:browse.Failure) -> str {
+    match reason {
+        .Login => "ログインが必要な一覧は取得できません"
+        .Refused => "この一覧へのアクセスが拒否されました"
+        .Missing => "コンテンツツリーが見つかりません"
+        .Busy => "時間をおいてから再試行してください"
+        .Incomplete => "作品数が変わりました。「更新」で再取得できます"
+        _ => browse.problem(reason)
+    }
+}
+priv fn start_related(mut app:App,mut d:Dialog,query:browse.TreeQuery) needs {Win,Callbacks,std.Unsafe} {
+    if d.section!=.Overview(.Related) || d.overview.related.job.thread!=0 ||
+        !current_overview(d,app.m) || query.id!=d.overview.id ||
+        (!app.m.demo && (app.m.config.offline || browse.tree_path(query) is .None)) {return}
+    d.overview.related.pending=query.side
+    d.overview.related.failure=.None
+    say(mut d,"",false)
+    if !app.m.demo && Win.ticks()<app.tree_after {
+        d.overview.related.failure=.Some(.Busy)
+        return
+    }
+    if app.old_overviews.len()>=3 {
+        d.overview.related.failure=.Some(.Cancelled)
+        say(mut d,"前の読み込みを終了しています",false)
+        return
+    }
+    d.overview.related.job=submit(Callbacks.tree_fn().raw(),std.json.encode(query))
+    if d.overview.related.job.thread==0 {d.overview.related.failure=.Some(.Network)}
+}
+
+priv fn install_related(mut v:Related,move data:browse.Tree) {
+    match v.pending {
+        .Both => {
+            if !v.loaded {v.children=data.parents.total==0 && data.children.total!=0}
+            v.data=move data
+        }
+        .Parents => v.data.parents=move data.parents
+        .Children => v.data.children=move data.children
+    }
+    v.loaded=true
+    v.failure=.None
+}
+priv fn reset_related_rows(mut d:Dialog,focus:u64) needs {Win} {
+    reset_link_capture(mut d)
+    d.s.focus=focus
+    d.selected=0
+    d.top=0
+    d.count=0
+    say(mut d,"",false)
+}
+priv fn related_tick(mut app:App,mut d:Dialog) needs {Win,Callbacks,std.Unsafe} {
+    let offline=app.m.config.offline && !app.m.demo
+    if d.overview.related.offline!=offline {
+        retire(mut app.old_overviews,mut d.overview.related.job)
+        d.overview.related=Related {offline}
+        reset_related_rows(mut d,TAB_ID+1)
+    }
+    if offline || !bloodcue.valid_id(d.overview.id) {return}
+    if d.overview.related.job.thread==0 {
+        if !d.overview.related.loaded && d.overview.related.failure is .None && Win.minimized(d.s.hwnd)==0 {
+            start_related(mut app,mut d,browse.TreeQuery {id:d.overview.id.clone()})
+        }
+        return
+    }
+    if !ready_job(d.overview.related.job) {return}
+    let bytes=collect(mut d.overview.related.job,.Receive)
+    let reply=std.json.decode_bytes<TreeReply>(bytes) ?? tree_failure(.Invalid)
+    match move reply {
+        .Failed {reason,delay} => {
+            let now=Win.ticks()
+            app.tree_after=std.num.max(app.tree_after,now+std.num.min(delay,std.u64.MAX-now))
+            d.overview.related.failure=.Some(reason)
+            d.s.dirty=true
+        }
+        .Found(data) => {
+            let focus=if d.s.focus==TREE_PREV || d.s.focus==TREE_NEXT || d.s.focus==TREE_REFRESH {LIST_AREA} else {d.s.focus}
+            install_related(mut d.overview.related,move data)
+            reset_related_rows(mut d,focus)
+        }
+    }
+}
+
+priv fn related_action(mut app:App,mut d:Dialog,id:u64) needs {Win,Callbacks,std.Unsafe} {
+    if !current_overview(d,app.m) {return}
+    if id==CHANGE_ID && ACCEPT_FILES && app.m.media!="" && !app.m.demo && d.overview.id=="" {
+        app.request=ui_request(CHANGE_ID)
+        return
+    }
+    if !bloodcue.valid_id(d.overview.id) || (!app.m.demo && app.m.config.offline) {return}
+    let v=d.overview.related
+    if id==TREE_PARENTS || id==TREE_CHILDREN {
+        if !v.loaded || v.children==(id==TREE_CHILDREN) {return}
+        retire(mut app.old_overviews,mut d.overview.related.job)
+        d.overview.related.children=id==TREE_CHILDREN
+        d.overview.related.failure=.None
+        reset_related_rows(mut d,id)
+        return
+    }
+    if v.job.thread!=0 {return}
+    if id==TREE_REFRESH {
+        start_related(mut app,mut d,browse.TreeQuery {id:d.overview.id.clone()})
+        return
+    }
+    if !v.loaded {return}
+    let p=related_page(v)
+    if id==TREE_PREV || id==TREE_NEXT {
+        if (id==TREE_PREV && p.number==0) || (id==TREE_NEXT && !browse.tree_more(p)) {return}
+        let number=if id==TREE_NEXT {p.number+1} else {p.number-1}
+        let q=browse.TreeQuery {id:d.overview.id.clone(),side:if v.children {.Children} else {.Parents},page:number}
+        start_related(mut app,mut d,q)
+        return
+    }
+    if d.selected>=p.items.len() || (id!=TREE_OPEN && id!=TREE_DETAIL && id!=TREE_COPY) {return}
+    if app.m.demo {say(mut d,"同期デモでは公式ページに接続しません",false);return}
+    let work=p.items[d.selected]
+    let url=browse.work_link(work)
+    if url=="" {say(mut d,"この作品は現在開けません",true);return}
+    if id==TREE_COPY || ACCEPT_FILES || !work.video {
+        let ok=copy_visible_info(d.s.hwnd,url)
+        say(mut d,if ok {"公式URLをコピーしました"} else {"コピーできません"},!ok)
+    } else {
+        open_related_video(mut app,work,id==TREE_DETAIL)
+    }
+}
+
+priv fn related_status(v:Related,demo:bool) -> str {
+    if v.job.thread!=0 {return "関連作品を取得しています…"}
+    if v.failure is .Some(reason) {return related_error(reason)}
+    if demo {return "同期デモ・合成データ"}
+    let p=related_page(v)
+    let text=if v.children {"この動画から生まれた作品"} else {"この動画の元になった作品"}
+    if p.total<=browse.TREE_SIZE {return text}
+    let pages=(p.total-1)/browse.TREE_SIZE+1
+    "$text    ${p.number+1} / $pages"
+}
+priv fn draw_related(mut d:Dialog,app:App,body:Rect) needs {Com,std.Unsafe} {
+    let t=d.s.palette
+    let w=body.w
+    let y=body.y
+    let id=d.overview.id
+    let demo=app.m.demo
+    let v=d.overview.related
+    let source=media_title(app.m)
+    let title=if demo {"同期デモ"} else if id!="" && source!=id {"$id    $source"} else {source}
+    let heading=rect(20.0,y+7.0,w-134.0,30.0)
+    fit_label(mut d.s,heading,title,14.0,t.text,true)
+    hit(mut d.s,HINT_ID,heading,title,false)
+    if !bloodcue.valid_id(id) || v.offline {
+        let info=if app.m.media=="" {"動画を開くと関連作品を確認できます"}
+            else if id=="" {"この動画にニコニコ動画のIDが指定されていません"}
+            else if v.offline {browse.problem(.Offline)}
+            else {"この動画IDではコンテンツツリーを取得できません"}
+        option_hint(mut d.s,y+50.0,info)
+        if ACCEPT_FILES && id=="" && app.m.media!="" {
+            button(mut d.s,CHANGE_ID,rect(20.0,y+89.0,150.0,34.0),"動画IDを指定",false)
+        }
+        return
+    }
+    let busy=v.job.thread!=0
+    let failed=v.failure is .Some(_)
+    if !busy && !demo {
+        button(mut d.s,TREE_REFRESH,rect(w-101.0,y+6.0,81.0,32.0),if failed && !v.loaded {"再試行"} else {"更新"},false)
+    }
+    if !v.loaded {
+        let status=related_status(v,demo)
+        let r=rect(20.0,y+46.0,w-40.0,34.0)
+        fit_label(mut d.s,r,status,13.0,if failed {t.danger} else {t.muted},false)
+        hit(mut d.s,HINT_ID+1,r,status,false)
+        return
+    }
+    choice_bar(mut d.s,y+43.0,["親作品  ${v.data.parents.total} 件","子作品  ${v.data.children.total} 件"],
+        TREE_PARENTS,if v.children {1u64} else {0u64})
+    let p=related_page(v)
+    let more=browse.tree_more(p)
+    let pages=p.number!=0 || more
+    let header=rect(21.0,y+79.0,w-if pages {152.0f32} else {42.0f32},32.0)
+    let status=related_status(v,demo)
+    fit_label(mut d.s,header,status,12.5,if failed {t.danger} else {t.muted},false)
+    hit(mut d.s,HINT_ID+1,header,status,false)
+    if !busy && p.number!=0 {button(mut d.s,TREE_PREV,rect(w-125.0,y+80.0,49.0,29.0),"前へ",false)}
+    if !busy && more {button(mut d.s,TREE_NEXT,rect(w-70.0,y+80.0,50.0,29.0),"次へ",false)}
+    let area=rect(20.0,y+113.0,w-40.0,body.h-163.0)
+    let count=p.items.len()
+    start_list(mut d,area,count,49.0)
+    if count==0 {
+        let empty=if p.total!=0 || p.number!=0 {"このページに表示できる作品はありません"}
+            else if v.children {"公開されている子作品はありません"} else {"公開されている親作品はありません"}
+        draw_text(mut d.s,area,empty,13.0,t.muted,1,false)
+        return
+    }
+    for i in d.top..std.num.min(count,d.top+d.page) {
+        let row=list_item(mut d,area,i)
+        let ink=list_ink(d,i)
+        let work=p.items[i]
+        let meta=if work.id=="" {"非公開・削除済み・情報なし"} else {"${work.kind}    ${work.id}"}
+        fit_label(mut d.s,rect(row.x+9.0,row.y+1.0,row.w-18.0,24.0),work.title,14.0,ink,true)
+        fit_label(mut d.s,rect(row.x+9.0,row.y+25.0,row.w-18.0,19.0),meta,12.0,if i==d.selected || t.contrast {ink} else {t.muted},false)
+        d.s.hits[d.s.hits.len()-1].hint="${work.title}    $meta"
+    }
+    let foot=bottom(body)-43.0
+    if demo {option_hint(mut d.s,foot+5.0,"合成データのため移動・共有はできません");return}
+    if busy || d.selected>=count || p.items[d.selected].id=="" {return}
+    let x=20.0f32
+    if !ACCEPT_FILES && p.items[d.selected].video {
+        primary(mut d.s,TREE_OPEN,rect(x,foot,79.0,34.0),"再生")
+        button(mut d.s,TREE_DETAIL,rect(x+85.0,foot,76.0,34.0),"詳細",false)
+        x+=169.0
+    }
+    button(mut d.s,TREE_COPY,rect(x,foot,145.0,34.0),"公式URLをコピー",false)
+}
+
+test "the first public group is useful even for an original with only child works" {
+    let v=Related {}
+    install_related(mut v,browse.Tree {children:browse.TreePage {total:22}})
+    assert v.loaded && v.children && browse.tree_more(related_page(v))
+    v.pending=.Children
+    install_related(mut v,browse.Tree {children:browse.TreePage {number:1,total:22}})
+    assert related_page(v).number==1 && !browse.tree_more(related_page(v))
+    v.children=false
+    v.pending=.Parents
+    install_related(mut v,browse.Tree {parents:browse.TreePage {number:1,total:21}})
+    assert related_page(v).total==21 && v.data.children.number==1 && v.data.children.total==22
+    v.failure=.Some(.Refused)
+    assert related_status(v,false)==related_error(.Refused) && related_page(v).total==21
+}
+
+test "both overview tabs keep their single window, clear old row actions and wrap in either direction" {
+    let d=Dialog {section:.Overview(.Description),count:8,selected:6,top:3,message:"old",problem:true}
+    d.s.scroll=120
+    let m=Model {media:"video",video_id:"sm9"}
+    prepare_tab(mut d,adjacent_tab(d.section,false).get()?,m)
+    assert d.section==.Overview(.Related) && window_code(section_kind(d.section))==TITLE_HINT && reading_window(d.section)
+    assert d.top==0 && d.selected==0 && d.count==0 && d.s.scroll==0 && d.s.focus==TAB_ID+1 && !d.problem
+    assert adjacent_tab(d.section,true)==.Some(.Overview(.Description))
+}

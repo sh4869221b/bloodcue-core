@@ -35,6 +35,9 @@ priv enum SettingsTab { General, Rates, Captions, Past }
 @derive(Copy, Eq)
 priv enum ReadingTab { Timeline, Blocked }
 
+@derive(Copy, Eq)
+priv enum OverviewTab { Description, Related }
+
 /// The window owns one section. A reading window can never have an
 /// active rate editor, and the login window carries no tab position.
 @derive(Copy, Eq)
@@ -46,7 +49,7 @@ priv enum DialogSection {
     Filters
     VideoId
     Login
-    Overview
+    Overview(OverviewTab)
     Saved(SavedTab)
 }
 @derive(Copy, Eq)
@@ -56,6 +59,7 @@ priv const SAVED_TABS:[DialogSection;3]=[.Saved(.Pins),.Saved(.Recent),.Saved(.P
 priv const SETTINGS_TABS: [DialogSection;4] = [
     .Settings(.General), .Settings(.Rates), .Settings(.Captions), .Settings(.Past)
 ]
+priv const OVERVIEW_TABS: [DialogSection;2] = [.Overview(.Description), .Overview(.Related)]
 priv const READING_TABS: [DialogSection;2] = [.Comments(.Timeline), .Comments(.Blocked)]
 
 priv fn section_kind(section: DialogSection) -> DialogKind {
@@ -67,7 +71,7 @@ priv fn section_kind(section: DialogSection) -> DialogKind {
         .Filters => .Filters
         .VideoId => .VideoId
         .Login => .Login
-        .Overview => .Overview
+        .Overview(_) => .Overview
         .Saved(_) => .Saved
     }
 }
@@ -81,7 +85,7 @@ priv fn window_page(request: WindowRequest) -> DialogSection {
         .Show(.Filters) => .Filters
         .Show(.VideoId) => .VideoId
         .Show(.Login) => .Login
-        .Show(.Overview) => .Overview
+        .Show(.Overview) => OVERVIEW_TABS[0]
         .Show(.Saved) => SAVED_TABS[0]
         .EditRate => .Settings(.Rates)
         .EditFont => .Settings(.Captions)
@@ -94,7 +98,8 @@ priv fn tab_count(kind: DialogKind) -> u64 {
         .Settings => SETTINGS_TABS.len()
         .Comments => READING_TABS.len()
         .Saved => SAVED_TABS.len()
-        .Shortcuts | .About | .Filters | .VideoId | .Login | .Overview => 0
+        .Overview => OVERVIEW_TABS.len()
+        .Shortcuts | .About | .Filters | .VideoId | .Login => 0
     }
 }
 
@@ -104,7 +109,8 @@ priv fn dialog_tab(kind: DialogKind, index: u64) -> Option<DialogSection> {
         .Settings => .Some(SETTINGS_TABS[index])
         .Comments => .Some(READING_TABS[index])
         .Saved => .Some(SAVED_TABS[index])
-        .Shortcuts | .About | .Filters | .VideoId | .Login | .Overview => .None
+        .Overview => .Some(OVERVIEW_TABS[index])
+        .Shortcuts | .About | .Filters | .VideoId | .Login => .None
     }
 }
 
@@ -113,7 +119,8 @@ priv fn tab_index(section: DialogSection) -> u64 {
         .Settings(_) => std.slice.find_index(SETTINGS_TABS, { x => x == section }).unwrap_or(0)
         .Saved(_) => std.slice.find_index(SAVED_TABS, {x=>x==section}).unwrap_or(0)
         .Comments(_) => std.slice.find_index(READING_TABS, { x => x == section }).unwrap_or(0)
-        .Shortcuts | .About | .Filters | .VideoId | .Login | .Overview => 0
+        .Overview(_) => std.slice.find_index(OVERVIEW_TABS, { x => x == section }).unwrap_or(0)
+        .Shortcuts | .About | .Filters | .VideoId | .Login => 0
     }
 }
 
@@ -162,7 +169,7 @@ test "dialog aliases choose a page without treating account commands as windows"
 }
 
 test "tab keys and mouse positions stay inside each window and wrap at both ends" {
-    for kind in [DialogKind.Settings, DialogKind.Comments, DialogKind.Saved] {
+    for kind in [DialogKind.Settings, DialogKind.Comments, DialogKind.Saved, DialogKind.Overview] {
         let count = tab_count(kind)
         let start = window_page(.Show(kind))
         assert dialog_tab(kind, 0) == .Some(start)
@@ -176,8 +183,9 @@ test "tab keys and mouse positions stay inside each window and wrap at both ends
         }
     }
     assert dialog_tab(.Settings, 1) is .Some(.Settings(.Rates))
+    assert dialog_tab(.Overview, 1) is .Some(.Overview(.Related))
     assert dialog_tab(.Comments, 1) is .Some(.Comments(.Blocked))
-    for kind in [DialogKind.Shortcuts, DialogKind.About, DialogKind.Filters, DialogKind.VideoId, DialogKind.Login, DialogKind.Overview] {
+    for kind in [DialogKind.Shortcuts, DialogKind.About, DialogKind.Filters, DialogKind.VideoId, DialogKind.Login] {
         let here = window_page(.Show(kind))
         assert dialog_tab(kind, 0) is .None
         assert adjacent_tab(here, true) is .None && adjacent_tab(here, false) is .None

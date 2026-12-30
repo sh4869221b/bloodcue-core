@@ -61,7 +61,8 @@ priv fn contract_settings_resize(mut app:App) -> bool needs {Win,Callbacks,Com,F
 
 priv fn contract_moving_windows(mut app:App) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
     if !set_rate(mut app,100) || !close_child(mut app,SETTINGS) {return false}
-    if !attempt_seek(mut app,0) || !child_shortcut(mut app,73,TITLE_HINT) || !moving_window(mut app,TITLE_HINT) ||
+    if !attempt_seek(mut app,0) || !child_shortcut(mut app,73,TITLE_HINT) || !child_click(mut app,TITLE_HINT,TAB_ID+1) ||
+        !moving_window(mut app,TITLE_HINT) ||
         !moving_caption(mut app,TITLE_HINT,false) {return false}
     if !set_rate(mut app,200) || !child_shortcut(mut app,76,COMMENT_LIST) ||
         !moving_window(mut app,COMMENT_LIST) || !close_child(mut app,TITLE_HINT) ||
@@ -302,7 +303,8 @@ priv fn contract_dialog_pause(mut app:App) -> bool needs {Win,Callbacks,Com,std.
         !child_click(mut app,SETTINGS,PAUSE_DIALOGS) || !paused_together(mut app) {return false}
     let clock=app.p.t.media
     let frames=app.p.v.uploaded
-    if !child_shortcut(mut app,73,TITLE_HINT) || !child_shortcut(mut app,76,COMMENT_LIST) ||
+    if !child_shortcut(mut app,73,TITLE_HINT) || !child_click(mut app,TITLE_HINT,TAB_ID+1) ||
+        !paused_together(mut app) || !child_shortcut(mut app,76,COMMENT_LIST) ||
         !close_child(mut app,SETTINGS) || !close_child(mut app,TITLE_HINT) ||
         !paused_together(mut app) || app.p.t.media!=clock || !close_child(mut app,COMMENT_LIST) ||
         app.p.t.state!=.Playing || app.p.t.media<=clock || app.p.v.uploaded<=frames ||

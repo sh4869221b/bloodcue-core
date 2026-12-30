@@ -1,4 +1,4 @@
-"""Check F1 pause/resume through the stock Windows executable on its demo.
+"""Check F1 and the title → related works tab with pause/resume through the stock Windows executable on its demo.
 Only address windows owned by the child process. No injected desktop input.
 """
 import argparse
@@ -24,6 +24,8 @@ user.FindWindowExW.restype = wt.HWND
 user.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
 user.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ct.c_int]
 user.IsWindowVisible.argtypes = [wt.HWND]
+user.GetClientRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT)]
+user.GetDpiForWindow.argtypes = [wt.HWND]
 user.InvalidateRect.argtypes = [wt.HWND, ct.POINTER(wt.RECT), wt.BOOL]
 user.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 
@@ -46,18 +48,35 @@ def child(proc, name, prefix):
                     return hwnd
             prev = hwnd
         time.sleep(0.012)
-    raise RuntimeError("Missing synthetic player or key guide")
+    raise RuntimeError(f"Missing window for {prefix}")
 
 
-def post(proc, hwnd, msg, code=0):
-    require(owned(hwnd, proc) and user.PostMessageW(hwnd, msg, code, 1), "Window ownership changed")
+def post(proc, hwnd, msg, code=0, data=1):
+    require(owned(hwnd, proc) and user.PostMessageW(hwnd, msg, code, data), "Window ownership changed")
 
 
-def trial(exe, product, root, pause):
+def click(proc, hwnd, *, title=False):
+    require(owned(hwnd, proc), "Unexpected window")
+    box = wt.RECT()
+    require(user.GetClientRect(hwnd, ct.byref(box)), "No client area")
+    scale = user.GetDpiForWindow(hwnd) / 96
+    # Stay in the title strip above the comment link, or the second tab.
+    x = box.right - round(210 * scale) if title else 3 * box.right // 4
+    y = round((15 if title else 67) * scale)
+    require(0 < x < box.right and 0 < y < box.bottom, "Invalid client point")
+    point = (y << 16) | x
+    post(proc, hwnd, 0x200, 0, point)
+    post(proc, hwnd, 0x201, 1, point)
+    post(proc, hwnd, 0x202, 0, point)
+
+
+def trial(exe, product, root, pause, related):
     folder = root / ("NiconeonBlood" if product == "Local" else "BloodCueStream")
     folder.mkdir()
     settings = folder / "settings.json"
     config = dict(version=1, offline=True, font=28)
+    if related:
+        config.update(theme=2 if pause else 1)
     if pause:
         config.update(pause_dialogs=True, shared_ng=2, past_interval_seconds=197)
     settings.write_text(json.dumps(config), encoding="utf-8")
@@ -78,8 +97,14 @@ def trial(exe, product, root, pause):
                     continue
                 start = row
                 player = child(proc, cls, f"BloodCue {product}")
-                post(proc, player, 0x100, 112)  # F1
-                guide = child(proc, cls, "ショートカットキー")
+                if related:
+                    click(proc, player, title=True)
+                    guide = child(proc, cls, "動画情報・概要欄")
+                    click(proc, guide)
+                    require(child(proc, cls, "動画情報・関連作品") == guide, "Replaced the overview window")
+                else:
+                    post(proc, player, 0x100, 112)  # F1
+                    guide = child(proc, cls, "ショートカットキー")
                 if pause:
                     require(child(proc, cls, f"BloodCue {product}  ·  停止") == player, "Player did not pause")
                     # A paused player does not continuously repaint. Request
@@ -91,6 +116,9 @@ def trial(exe, product, root, pause):
                     time.sleep(0.15)
                 else:
                     time.sleep(1.2)
+                if related:
+                    post(proc, guide, 0x100, 37)  # Left moves focus back to the description.
+                    require(child(proc, cls, "動画情報・概要欄") == guide, "Cannot return to the description")
                 post(proc, guide, 0x10)
                 gate = time.monotonic()
             require(proc.wait() == 0 and start and gate and events[-1]["event"] == "close", "Demo incomplete")
@@ -120,12 +148,13 @@ def trial(exe, product, root, pause):
         ticks = [r for r in events if r["event"] == "tick" and
                  0 < int(r["elapsed_ms"])-int(start["elapsed_ms"]) <= 1200]
         require(not edges and ticks and all(int(ticks[-1][key]) > int(start[key])
-                for key in ("uploaded", "presents", "media_ms", "video_ms", "comment_ms")), "Playback stalled under F1")
+                for key in ("uploaded", "presents", "media_ms", "video_ms", "comment_ms")), "Playback stalled under the reading window")
     saved = json.loads(settings.read_bytes())
     require(saved["font"] == 28 and saved["pause_dialogs"] is pause and
             saved["past_interval_seconds"] == (197 if pause else 60) and
             saved["shared_ng"] == (2 if pause else 0), "Lost old or new preferences")
-    print(f"{product} packaged F1 pause={pause} clocks, resume and preferences passed")
+    view = "related works" if related else "F1"
+    print(f"{product} packaged {view} pause={pause} clocks, resume and preferences passed")
 
 
 if __name__ == "__main__":
@@ -133,6 +162,7 @@ if __name__ == "__main__":
     parser.add_argument("--exe", type=Path, required=True)
     parser.add_argument("--product", choices=("Local", "Stream"), required=True)
     args = parser.parse_args()
-    for enabled in (False, True):
-        with tempfile.TemporaryDirectory(prefix="BloodCue-Demo-") as tmp:
-            trial(args.exe.resolve(), args.product, Path(tmp), enabled)
+    for check_related in (False, True):
+        for enabled in (False, True):
+            with tempfile.TemporaryDirectory(prefix="BloodCue-Demo-") as tmp:
+                trial(args.exe.resolve(), args.product, Path(tmp), enabled, check_related)

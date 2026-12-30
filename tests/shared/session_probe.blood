@@ -13,6 +13,7 @@ priv fn send_https(session:HttpSession,request:HttpsRequest,line:str) -> Vec<u8>
         fail .Cancelled
     }
     check_request(session)?
+    if env("BLOODCUE_PROFILE_STEP")=="related" {return related_wire(request,line)?}
     if env("BLOODCUE_PROFILE_STEP")=="automatic" {return automatic_wire(session,request,line)?}
     if env("BLOODCUE_PROFILE_STEP")=="comments" && line=="" && request.host=="www.nicovideo.jp" &&
         request.path.starts_with("/api/watch/v3_guest/sm9?actionTrackId=") {
@@ -215,6 +216,11 @@ priv fn session_probe(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     if stage=="panels-save" || stage=="panels-reopen" || stage=="panels-clear" {
         if !panels_probe(mut app,q,stage) {log("probe=reader-restore-failed");return 25u8}
         log("probe=profile-$stage-ok")
+        return 0u8
+    }
+    if stage=="related" {
+        if !related_probe(mut app,q) {log("probe=profile-related-failed");return 30u8}
+        log("probe=profile-related-ok")
         return 0u8
     }
     if stage=="comments" {
