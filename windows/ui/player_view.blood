@@ -1,11 +1,15 @@
 namespace player
 
 priv fn draw_main(mut app:App,now:u64) -> bool needs { Win,Com,std.Unsafe } {
-    if draw_scene(mut app,now) {return true}
-    recover_native12(mut app,"draw") && draw_scene(mut app,now)
+    draw_player(mut app,now,false)
 }
 
-priv fn draw_scene(mut app:App,now:u64) -> bool needs {Win,Com,std.Unsafe} {
+priv fn draw_player(mut app:App,now:u64,animation:bool) -> bool needs {Win,Com,std.Unsafe} {
+    if draw_scene(mut app,now,animation) {return true}
+    recover_native12(mut app,"draw") && draw_scene(mut app,now,false)
+}
+
+priv fn draw_scene(mut app:App,now:u64,animation:bool) -> bool needs {Win,Com,std.Unsafe} {
     let start=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
     if !app.m.full {
         let library=library_control(app.s.focus)
@@ -55,7 +59,8 @@ priv fn draw_scene(mut app:App,now:u64) -> bool needs {Win,Com,std.Unsafe} {
     }
     draw_clock(mut app.s,app.m,f)
     if f.floating {draw_shade(mut app.s)}
-    draw_library(mut app.s,app.m,f.library,app.images,app.shelf)
+    draw_library_frame(mut app.s,app.m,f.library,app.images,app.shelf,mut app.g.panel,
+        animation && ready && !app.p.dirty && !f.floating)
     if f.floating {draw_drawer_edge(mut app.s,f.library,app.m)}
     let preview=preview_video(app.s,app.m.lib,now)
     update_visible(mut app.images,app.m.config.offline || app.m.demo || app.m.pending_demo,

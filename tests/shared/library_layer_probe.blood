@@ -1,0 +1,108 @@
+namespace player
+
+priv fn equal_hit_rect(a:Rect,b:Rect) -> bool {
+    a.x==b.x && a.y==b.y && a.w==b.w && a.h==b.h
+}
+priv fn equal_hits(a:[Hit],b:[Hit]) -> bool {
+    if a.len()!=b.len() {return false}
+    for i in 0..a.len() {
+        if a[i].id!=b[i].id || a[i].hint!=b[i].hint || a[i].tab!=b[i].tab ||
+            !equal_hit_rect(a[i].area,b[i].area) || !equal_hit_rect(a[i].bounds,b[i].bounds) {return false}
+    }
+    true
+}
+
+// The same frozen synthetic scene, with and without reuse. Include EndDraw
+// and report the extra time to drain the final frame separately from submit.
+priv fn panel_trial(mut app:App,tick:u64,reference:[u8],reuse:bool,trial:u64) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+    for i in 0..4u64 {if !draw_player(mut app,tick,reuse) {return false}}
+    if read_frame(app.g)!=reference {return false}
+    let before=app.g.panel.reuses
+    let n=48u64
+    let start=std.perf.now_ns()
+    for i in 0..n {if !draw_player(mut app,tick,reuse) {return false}}
+    let submitted=std.perf.now_ns()-start
+    let actual=read_frame(app.g)
+    let drained=std.perf.now_ns()-start
+    let hits=app.g.panel.reuses-before
+    log("cost=panel trial=$trial reuse=$reuse n=$n hits=$hits submit_ns=$submitted drain_ns=$drained")
+    actual==reference && hits==(if reuse {n} else {0u64})
+}
+
+priv fn check_library_layer(mut app:App) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+    if app.p.t.state!=.Paused || !app.m.demo || !app.m.config.offline || !no_browser(app) ||
+        active_renderer(app.g)!=.D3D11 {return false}
+    let tick=Win.ticks()
+    app.g.target=.Readback
+    defer {app.g.target=.SwapChain}
+    clear_images(mut app.images)
+    app.m.lib=daily_library()
+    app.s.scale=1.0
+    app.s.palette=Theme {}
+    app.s.width=app.g.px.to_f32()
+    app.s.height=app.g.py.to_f32()
+    app.s.since=tick
+    for i in 0..6u64 {
+        if i==1 {
+            // No list revision changes when an asynchronous image arrives.
+            let pic=as_bitmap(app.g,decode_image(SAMPLE_PNG))
+            if pic.bitmap==0 {return false}
+            app.images.cache.insert("sm23000000",pic)
+        }
+        if i==2 {
+            app.s.hot=ROW_ID+1
+            app.s.focus=LIBRARY
+            app.m.lib.rows[1].selected=true
+            app.m.lib.count=1
+            app.m.lib.cursor=1
+        }
+        if i==3 {
+            app.s.hot=0
+            app.m.lib.top=3
+            app.m.lib.prefs.watch_text=true
+            app.m.lib.prefs.width=360
+        }
+        if i==4 {
+            app.m.lib.revision+=1
+            app.s.palette=light_palette()
+            app.s.scale=1.5
+            app.s.width=app.g.px.to_f32()/app.s.scale
+            app.s.height=app.g.py.to_f32()/app.s.scale
+        }
+        if i==5 {
+            app.s.palette=contrast_theme(0,0xffffff,0xffff00,0)
+            app.m.lib.rows[3].subtitle="更新したタイトル"
+            app.m.lib.prefs.thumbs=false
+        }
+        let copies=app.g.panel.copies
+        let reuses=app.g.panel.reuses
+        app.s.dirty=true
+        if !draw_player(mut app,tick,true) || app.g.panel.reuses!=reuses || app.g.panel.copies!=copies {return false}
+        let reference=read_frame(app.g)
+        let hits=app.s.hits.clone()
+        if reference.len()==0 || area_for(app.s,ROW_ID+app.m.lib.top).w<=0.0 {return false}
+        for j in 0..2u64 {
+            if !draw_player(mut app,tick,true) || app.g.panel.copies!=copies+1 || app.g.panel.reuses!=reuses+j ||
+                !equal_hits(hits,app.s.hits) || app.s.rows_drawn!=app.m.lib.revision || read_frame(app.g)!=reference {
+                log("probe=library-mismatch-$i-$j")
+                return false
+            }
+        }
+        if i==5 {
+            app.g.panel.disabled=true
+            if !draw_player(mut app,tick,true) || app.g.panel.reuses!=reuses+1 ||
+                !equal_hits(hits,app.s.hits) || read_frame(app.g)!=reference {return false}
+            app.g.panel.disabled=false
+        }
+        if i==1 {
+            for trial in 0..6u64 {
+                let first=trial%2==1
+                if !panel_trial(mut app,tick,reference,first,trial) || !panel_trial(mut app,tick,reference,!first,trial) {return false}
+            }
+        }
+    }
+    app.m.lib.prefs.show=false
+    if !draw_player(mut app,tick,true) || app.g.panel.bitmap!=0 || app.g.panel.hits.len()!=0 {return false}
+    log("contract=library-layer-pixels-and-hits")
+    true
+}

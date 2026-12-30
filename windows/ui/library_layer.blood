@@ -1,0 +1,131 @@
+namespace player
+
+// An ordinary UI redraw still owns the entire panel. Only a video/comment
+// deadline with no UI invalidation can reuse the last opaque D2D pixels.
+// Keep hit testing and Tab order from exactly the same draw as the pixels.
+@derive(Eq)
+priv struct LibraryStamp {
+    pixels:u64
+    scale:u32
+    active:bool
+    hot:u64
+    focus:u64
+    hint:u64
+    revision:u64
+    generation:u64
+    top:u64
+    cursor:u64
+    selected:u64
+}
+
+priv struct LibraryLayer {
+    bitmap:u64=0
+    pixels:u64=0
+    stamp:Option<LibraryStamp>=.None
+    hits:Vec<Hit>=[]
+    disabled:bool=false
+    copies:u64=0
+    reuses:u64=0
+}
+
+priv fn library_stamp(s:Screen,m:Model,r:Rect) -> Option<LibraryStamp> {
+    // A strong divider reaches outside the panel. Native EDIT positioning,
+    // overlays, and interactive resizing also need the normal drawing path.
+    if s.dirty || s.paint.scene!=0 || s.down!=0 || s.focus==SEARCH || s.focus==SPLIT || s.hot==SPLIT ||
+        !(m.drag is .Idle) || m.popup.kind!=.Closed || modal(m) || m.lib.loading ||
+        r.x!=0.0 || r.y!=0.0 || r.w<1.0 || r.h<1.0 {return .None}
+    let width=r.w*s.scale
+    let height=r.h*s.scale
+    // Nearest-neighbour, one source texel per destination pixel. Never
+    // capture a fractional edge or allocate more than one 16 MiB bitmap.
+    if width<1.0 || height<1.0 || width>4096.0 || height>4096.0 || width*height>4194304.0 ||
+        width.to_u32().to_f32()!=width || height.to_u32().to_f32()!=height {return .None}
+    .Some(LibraryStamp {pixels:pair(width.to_u32(),height.to_u32()),scale:s.scale.to_bits(),
+        active:s.active,hot:s.hot,focus:s.focus,hint:s.key_hint,revision:m.lib.revision,
+        generation:m.lib.generation,top:m.lib.top,cursor:m.lib.cursor,selected:m.lib.count})
+}
+
+priv fn save_library_pixels(mut layer:LibraryLayer,rt:u64,pixels:u64) -> bool needs {Com,std.Unsafe} {
+    if layer.pixels!=pixels {
+        release(layer.bitmap)
+        layer.bitmap=0
+        let out:[u64;1]=[0]
+        if Com.blank_bitmap(slot(rt,4),rt,pixels,0,0,BITMAP_PROPS,mut out)<0 || out[0]==0 {return false}
+        layer.bitmap=out[0]
+        layer.pixels=pixels
+    }
+    // The library has popped both clips. Copy before the thumbnail preview,
+    // tooltip or any other transient content is painted over the panel.
+    let source:[u32;4]=[0,0,(pixels&0xffffffff).to_u32(),(pixels>>32).to_u32()]
+    Com.copy_panel(slot(layer.bitmap,9),layer.bitmap,0,rt,source)>=0
+}
+
+priv fn draw_library_frame(mut s:Screen,m:Model,r:Rect,images:Images,shelf:WatchLibrary,
+                           mut layer:LibraryLayer,animation:bool) needs {Win,Com,std.Unsafe} {
+    if r.w<1.0 {
+        if layer.bitmap==0 {return}
+        release(layer.bitmap)
+        layer.bitmap=0
+        layer.pixels=0
+        layer.stamp=.None
+        layer.hits.clear()
+        return
+    }
+    if animation && !layer.disabled && library_stamp(s,m,r) is .Some(stamp) {
+        if layer.stamp is .Some(old) && stamp==old {
+            let p=s.paint
+            Com.bitmap(slot(p.rt,26),p.rt,layer.bitmap,[0.0,0.0,r.w,r.h],1.0,0,0)
+            s.rows_drawn=stamp.revision
+            for h in layer.hits {s.hits.push(h.clone())}
+            layer.reuses+=1
+            return
+        }
+        let first=s.hits.len()
+        draw_library(mut s,m,r,images,shelf)
+        layer.hits.clear()
+        if save_library_pixels(mut layer,s.paint.rt,stamp.pixels) {
+            for i in first..s.hits.len() {layer.hits.push(s.hits[i].clone())}
+            layer.stamp=.Some(move stamp)
+            layer.copies+=1
+        } else {
+            // The original draw is already on the target. Avoid repeatedly
+            // retrying a failed optional allocation or copy on this target.
+            release(layer.bitmap)
+            layer.bitmap=0
+            layer.pixels=0
+            layer.stamp=.None
+            layer.disabled=true
+        }
+        return
+    }
+    if layer.stamp is .Some(_) {
+        layer.stamp=.None
+        layer.hits.clear()
+    }
+    draw_library(mut s,m,r,images,shelf)
+}
+
+test "panel reuse requires a clean, pixel-aligned, bounded D2D viewport" {
+    let s=Screen {dirty:false,scale:1.5}
+    let m=Model {}
+    let r=rect(0.0,0.0,340.0,720.0)
+    let .Some(before)=library_stamp(s,m,r) else {assert false;return}
+    assert before.pixels==pair(510,1080)
+    assert library_stamp(s,m,rect(0.0,0.0,341.0,720.0)) is .None
+    assert library_stamp(s,m,rect(0.0,0.0,1800.0,1800.0)) is .None
+    s.dirty=true
+    assert library_stamp(s,m,r) is .None
+    s.dirty=false
+    s.paint.scene=1
+    assert library_stamp(s,m,r) is .None
+    s.paint.scene=0
+    s.hot=SPLIT
+    assert library_stamp(s,m,r) is .None
+    s.hot=0
+    s.focus=SEARCH
+    assert library_stamp(s,m,r) is .None
+    s.focus=0
+    m.lib.revision+=1
+    let .Some(after)=library_stamp(s,m,r) else {assert false;return}
+    assert before!=after
+}

@@ -136,6 +136,7 @@ priv fn render_baseline(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,F
     if !contract_transport(mut app) {log("probe=render-transport-failed");return false}
     if !attempt_seek(mut app,5*bloodcue.SECOND) || !size_player(mut app,1099,693) ||
         !check_reference11(mut app) {return false}
+    if !check_library_layer(mut app) {log("probe=library-layer-failed");return false}
     log("contract=renderer-d3d11-pixels")
     true
 }

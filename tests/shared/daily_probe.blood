@@ -69,12 +69,7 @@ priv fn daily_steps(mut app:App,speed:bloodcue.SpeedPercent) -> bool needs {Win,
     true
 }
 
-priv fn daily_screen(mut app:App,preview:str) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
-    pause(mut app.p,true)
-    user_seek(mut app,5*bloodcue.SECOND)
-    if !size_player(mut app,1280,790) || !settled(mut app) || app.p.t.state!=.Paused ||
-       app.p.t.media!=5*bloodcue.SECOND || !app.m.config.offline || !no_browser(app) ||
-       !(app.g.target is .SwapChain) {return false}
+priv fn daily_library() -> Library {
     let lib=Library {loaded:true}
     lib.prefs.show=true
     lib.prefs.thumbs=true
@@ -86,7 +81,16 @@ priv fn daily_screen(mut app:App,preview:str) -> bool needs {Win,Callbacks,Com,F
         lib.visible.push(i)
         lib.rows.push(Entry {name,subtitle,video:id,modified:133999596000000000u64,bytes:987654321+i})
     }
-    app.m.lib=move lib
+    move lib
+}
+
+priv fn daily_screen(mut app:App,preview:str) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    pause(mut app.p,true)
+    user_seek(mut app,5*bloodcue.SECOND)
+    if !size_player(mut app,1280,790) || !settled(mut app) || app.p.t.state!=.Paused ||
+       app.p.t.media!=5*bloodcue.SECOND || !app.m.config.offline || !no_browser(app) ||
+       !(app.g.target is .SwapChain) {return false}
+    app.m.lib=daily_library()
     // Match focus, scale and transient UI state before timing either version.
     app.s.focus=0
     app.s.active=true
@@ -116,10 +120,10 @@ priv fn daily_screen(mut app:App,preview:str) -> bool needs {Win,Callbacks,Com,F
 }
 
 priv fn daily_paint(mut app:App,now:u64,panel:bool) -> bool needs {Win,Com,std.Unsafe} {
-    if !panel {return draw_main(mut app,now)}
+    if !panel {return draw_player(mut app,now,true)}
     let layout=window_layout(app.s,app.m)
     begin_screen(mut app.s,app.g)
-    draw_library(mut app.s,app.m,layout.library,app.images,app.shelf)
+    draw_library_frame(mut app.s,app.m,layout.library,app.images,app.shelf,mut app.g.panel,true)
     finish_screen(mut app.s,app.g)
 }
 
