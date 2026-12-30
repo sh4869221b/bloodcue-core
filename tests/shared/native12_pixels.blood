@@ -99,7 +99,7 @@ priv fn hardware_probe12(mut app:App,q:Launch,origin:u64) -> bool needs {Win,Cal
     // Seek forwards and backwards, including an IDR and P/B pictures.
     for frame in [120u64,373u64,65u64,300u64] {
         let position=(frame*bloodcue.SECOND+30)/60
-        let target=origin+position+if frame==300 && origin==0 {0u64} else {10000u64}
+        let target=seek_tick12(frame,origin)
         let before=app.p.v.avc.completed
         if !attempt_seek(mut app,target) || !advance_test(mut app,100) || !native_window(app.g) ||
             app.p.v.avc.completed<=before || app.p.v.avc.status!=0 || !app.p.v.ready ||
@@ -107,6 +107,14 @@ priv fn hardware_probe12(mut app:App,q:Launch,origin:u64) -> bool needs {Win,Cal
             log("probe=hardware-landing-$frame")
             return false
         }
+        let index=app.p.v.avc.state.shown
+        if index>=app.p.v.avc.surfaces {return false}
+        let shown=app.p.v.avc.state.slots[index]
+        let kind=if shown.idr {"IDR"} else if shown.kind==2 {"I"} else if shown.kind==1 {"B"} else {"P"}
+        // Confirm the exact presentation frame, including both reordered
+        // B pictures in the pinned high-motion clip.
+        log("probe=landing-$frame-$kind-serial-${shown.serial}-pts-${shown.pts}-target-$target")
+        if kind!=expected_frame12(frame) || shown.serial<=before {return false}
         let reference=Video {}
         if !cpu_picture12(mut reference,q.media,position) || reference.view.w!=1920 || reference.view.h!=1080 ||
             !equal_planes12(app.g,app.p.v,reference.cpu) {

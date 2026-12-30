@@ -63,6 +63,8 @@ Select-String -Path $log -Pattern '^(candidate=|support=|texture=|renderer=|pipe
 - `display` は提示直後のサンプルです。再生中に `dxgi_ok=true` で `dxgi_presents`、`uploaded`、`video_ms` が揃って進むかを見ます。`dx12_completed` は D3D12 の完了フェンス値で、D3D11 では 0 です。シークや一時停止の前後は区切って読みます。3 方式ともシーク直後の最初の提示を記録します。D3D12 で音声ありの再生中は、表示中の主画面で最初の提示に続いて音声を再開すると `seek_start=true` になります。連続シークでは最後の移動先から再生されること、一時停止中は再生されないこと、最小化中は音声が継続することも確認します。
 - `media_ms` と `comment_ms` は描画に使った再生時刻とコメント時計です。`comment_cues` は描画側が読み込んだコメント数です。Local では最初の映像が同名コメントの読み込みより早いことがあります。0 件の間はコメント時計を評価せず、読み込み後に時刻と件数を確認します。`voice=true` のときに限り、`audio_after_ms` は提示後に読み取った XAudio2 の消費済みサンプルから推定したメディア時刻です。`audio_after_ms - video_ms` が正なら音声時計が先です。2 倍での値はメディア時間で、実時間の 2 倍に相当します。`underruns`、`p95_ms`、`peak_lag_ms` も確認します。ログだけではモニターの走査、スピーカーの遅延、聴感を確定できません。
 
+CI ではさらに 1080p60 合成動画の 1 枚をソフトウェアで復号し、全周に別の色を加えてネイティブ描画に渡します。960 × 540 に縮小した外周全画素と内部の格子点を、BT.601・BT.709 とフル・リミテッドの 4 通りで整数演算の期待値と照合します。許容差は 8 ビット各色 1 段階です。結果は `probe=scaled-` と `contract=renderer-scene-scaling` です。
+
 CI 成果物の `dist/frames/renderer-100.png` と `renderer-150.png` は混合のバックバッファーで、合成元と D3D11 復帰後の画像に 1 バイトでも差があれば失敗します。`native-100.png` と `native-150.png` は同じ同期デモのソフトウェア復号結果を入力としてネイティブの描画を検査したものです。いずれも 5 秒、ダーク 100% とライト 150% の条件です。文字の輪郭、濁点、端の切れ、弾幕の位置と色を比べます。CI のこの画像だけでは D3D12 Video デコードの成否はわかりません。
 
 ### 配布用 EXE で 1080p60 を自動確認する
@@ -100,7 +102,7 @@ $out = Join-Path $env:TEMP ("BloodCue-Pixels-" + [guid]::NewGuid().ToString('N')
 ./bloodcue-core/tests/native-video.ps1 -Product $label -ProbeSha256 $probeSha -MotionSha256 $motionSha -OutputDirectory $out
 ~~~
 
-実際の D3D12 Video と XAudio2 を要求します。補助窓の移動・リサイズ、速度変更、全画面、複数のシークを確認します。一時停止中に 4 枚の映像を GPU から読み戻し、独立した MF の NV12 出力と可視範囲の全バイトを照合します。各画像は 3,110,400 バイトで、成功時は `changed-0-peak-0` です。出力は `native-video.log` と、テスト用バックバッファーから作る `native-100.png`、`native-150.png` です。デスクトップは撮影しません。診断版の速度は比較に使いません。
+実際の D3D12 Video と XAudio2 を要求します。補助窓の移動・リサイズ、速度変更、全画面、複数のシークを確認します。一時停止中に 0 始まりの 120 枚目（IDR）、373 枚目（B）、65 枚目（B）、300 枚目（P）に順にシークし、`probe=landing-` に位置と種別を記録します。各地点の映像を GPU から読み戻し、独立した MF の NV12 出力と可視範囲の全バイトを照合します。各画像は 3,110,400 バイトで、成功時は `changed-0-peak-0` です。出力は `native-video.log` と、テスト用バックバッファーから作る `native-100.png`、`native-150.png` です。デスクトップは撮影しません。画素を読み戻す試行は速度比較から除きます。
 
 ### Stream で同じ GOP の HLS を確認する
 
@@ -113,7 +115,7 @@ python tests/hls_render.py --probe-sha $probeSha --motion-sha $motionSha --manif
 if ($LASTEXITCODE -ne 0) { throw 'HLS の検証に失敗しました' }
 ~~~
 
-診断版では合成カタログとローカルの素材配信を使います。実際のループバック中継、Media Foundation、プレイヤーの操作・描画を通します。最初に映像 960 枚の読み取り、表示順、シーク後の IDR を確認します。3 方式・2 速度をそれぞれ 3 回、実際の XAudio2 出力をミュートして測定します。`--pixels` では別プロセスで IDR と GOP の途中を前後にシークし、HLS 映像を MP4 の参照画像と照合します。ログと画像は指定した新規フォルダー内です。HLS の値は同じ診断版の 3 方式で比較し、通常版の MP4 の結果とは分けてください。CI 用の `--synthetic-pcm` は実機比較には使用しません。
+診断版では合成カタログとローカルの素材配信を使います。実際のループバック中継、Media Foundation、プレイヤーの操作・描画を通します。最初に映像 960 枚の読み取り、表示順、7 地点のシークで最初の IDR から目標フレームまでの選択を確認します。`probe=avc-landing-` は圧縮サンプルでの確認です。3 方式・2 速度をそれぞれ 3 回、実際の XAudio2 出力をミュートして測定します。`--pixels` では別プロセスで IDR と GOP の途中を前後にシークし、HLS 映像を MP4 の参照画像と照合します。ログと画像は指定した新規フォルダー内です。HLS の値は同じ診断版の 3 方式で比較し、通常版の MP4 の結果とは分けてください。CI 用の `--synthetic-pcm` は実機比較には使用しません。
 
 ### Windows CI の音声試験の読み方
 

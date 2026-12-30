@@ -5,6 +5,43 @@ namespace player
 @derive(Copy)
 priv struct VideoColor {matrix:u32=0,range:u32=0}
 
+// Check the packed DXVA picture independently of the host's object
+// representation. PicEntry is a surface index. All reference metadata
+// after it is indexed by position in the compact sixteen-entry list.
+priv fn check_picture(st:AvcState,c:AvcConfig,unit:AvcUnit,desc:AvcPlan) -> bool {
+    let pp=desc.pp.view_of()
+    if pp.len()!=1040 || std.bytes.load_u16_le(pp,0).to_u64()+1!=c.sequence.mb_w ||
+        std.bytes.load_u16_le(pp,2).to_u64()+1!=c.sequence.mb_h || pp[4].to_u64()!=desc.slot ||
+        pp[5].to_u64()!=c.sequence.refs || std.bytes.load_u16_le(pp,10)!=3 ||
+        std.bytes.load_u32_le(pp,12).to_u64()!=st.serial+1 ||
+        std.bytes.load_u32_le(pp,32)!=desc.top.cast_unsigned() ||
+        std.bytes.load_u32_le(pp,36)!=desc.bottom.cast_unsigned() ||
+        std.bytes.load_u16_le(pp,214).to_u64()!=unit.header.frame || pp[171]!=1 {return false}
+    let flags=std.bytes.load_u16_le(pp,6)
+    if (flags&0x183f)!=0x1810 || ((flags&64)!=0)!=unit.header.reference ||
+        ((flags&0x8000)!=0)!=unit.intra || ((flags&0x4000)!=0)!=(c.sequence.level>=31) {return false}
+    let used=std.bytes.load_u32_le(pp,208)
+    let found=0u32
+    let previous_empty=false
+    for i in 0..16u64 {
+        let idx=pp[16+i].to_u64()
+        let status=(used>>(2*i).to_u32())&3
+        if idx==255 {
+            if status!=0 {return false}
+            previous_empty=true
+            continue
+        }
+        if previous_empty || status!=3 || idx>=avc_surface_count(c.sequence) ||
+            idx==desc.slot || (found&avc_mask(idx))!=0 {return false}
+        let slot=st.slots[idx]
+        if !slot.reference || std.bytes.load_u16_le(pp,176+i*2).to_u64()!=slot.frame ||
+            std.bytes.load_u32_le(pp,40+i*8)!=slot.top.cast_unsigned() ||
+            std.bytes.load_u32_le(pp,44+i*8)!=slot.bottom.cast_unsigned() {return false}
+        found|=avc_mask(idx)
+    }
+    found==desc.references && (!unit.header.idr || found==0)
+}
+
 pub fn main() -> u8 needs {std.sys.Stdio} {
     let data=std.sys.Stdio.read_all_bytes(96000000) ?? return 99u8
     let d=data.view_of()
@@ -33,7 +70,7 @@ pub fn main() -> u8 needs {std.sys.Stdio} {
             std.sys.Stdio.eprintln("DPB failed frame $frame pts $pts frame_num=${unit.header.frame} prev=${st.frame} changes=${unit.header.count}")
             return 93u8
         }
-        if unit.payload.len()%128!=0 || desc.pp[4].to_u64()!=desc.slot || unit.controls.len()!=10*unit.slices {return 92u8}
+        if unit.payload.len()%128!=0 || !check_picture(st,c,unit,desc) || unit.controls.len()!=10*unit.slices {return 92u8}
         if unit.header.kind==1 {bi+=1}
         if unit.slices>1 {multiple+=1}
         if unit.header.idr {idrs+=1;origin=pts}

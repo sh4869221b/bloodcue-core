@@ -59,29 +59,65 @@ priv fn check_avc_file(path:str,width:u64,hls:bool) -> bool needs {Win,Com,std.U
     }
     log("probe=avc-w$width-frames-$frames-shown-$shown-b-$b-idr-$idr-marked-$marked")
     if !end || frames!=960 || shown!=frames || b==0 || marked==0 || idr<2 {return false}
-    for sec in [5u64,11u64,1u64,0u64] {
-        let target=sec*bloodcue.SECOND
-        if !seek_reader(r,target) {return false}
-        let found=false
-        for i in 0..32u64 {
-            let sample=read_sample(r,.Video) ?? return false
-            let info=sample.info
-            let raw=take_buffer(move sample)
-            if raw==0 {continue}
-            let packet=sample_bytes12(raw)
-            release(raw)
-            let unit=avc_access_unit(mut config,packet) ?? return false
-            if hls {log("probe=hls-avc-seek-$sec-pts-${info.pts}-idr-${unit.header.idr}")}
-            if !unit.header.idr || info.pts>origin+target+10000 || (try plan_avc(AvcState {},config,unit)) is .Err(_) {
-                log("probe=avc-seek-$sec-pts-${info.pts}-idr-${unit.header.idr}")
-                return false
-            }
-            found=true
-            break
-        }
-        if !found {return false}
+    let motion=hls || basename(path)=="daily-motion.mp4"
+    for frame in [300u64,660u64,60u64,0u64,120u64,373u64,65u64] {
+        if !avc_seek_landing12(r,config,origin,frame,motion) {log("probe=avc-landing-failed-$frame");return false}
     }
     true
+}
+
+priv fn expected_frame12(frame:u64) -> str {
+    if frame==120 {"IDR"} else if frame==300 {"P"} else if frame==373 || frame==65 {"B"} else {""}
+}
+priv fn seek_tick12(frame:u64,origin:u64) -> u64 {
+    // Land inside the desired frame for non-integral frame times. Leave
+    // the exact five-second comparison on its presentation boundary.
+    origin+(frame*bloodcue.SECOND+30)/60+if frame%60==0 && origin==0 {0u64} else {10000u64}
+}
+
+// Starting at the actual MF seek point, walk the compressed samples and
+// reference decisions all the way to the first displayable target. This
+// proves which packet was selected, independently of GPU availability.
+priv fn avc_seek_landing12(reader:u64,initial:AvcConfig,origin:u64,frame:u64,motion:bool) -> bool
+    needs {Win,Com,std.Unsafe}
+{
+    let target=seek_tick12(frame,origin)
+    let expected=origin+(frame*bloodcue.SECOND+30)/60
+    if !seek_reader(reader,target) {return false}
+    let v=Video12 {config:initial,state:AvcState {serial:960}}
+    let first=0u64
+    for i in 0..192u64 {
+        let sample=read_sample(reader,.Video) ?? return false
+        let info=sample.info
+        let raw=take_buffer(move sample)
+        if raw!=0 {
+            let packet=sample_bytes12(raw)
+            release(raw)
+            let unit=avc_access_unit(mut v.config,packet) ?? return false
+            if v.state.serial==960 {
+                if !unit.header.idr || info.pts>target {return false}
+                first=info.pts
+            }
+            let plan=plan_avc(v.state,v.config,unit) ?? return false
+            commit_avc(mut v.state,plan,unit.header,info.pts)
+        }
+        v.input_end=info.end
+        while native_pending(v) {
+            let index=oldest_avc(v.state)
+            if index>=AVC_SLOTS {return false}
+            let item=v.state.slots[index]
+            if item.pts>target {return false}
+            display_avc(mut v.state,index)
+            if item.pts+10000>=expected {
+                let kind=if item.idr {"IDR"} else if item.kind==2 {"I"} else if item.kind==1 {"B"} else {"P"}
+                let want=expected_frame12(frame)
+                log("probe=avc-landing-$frame-$kind-idr-$first-pts-${item.pts}-serial-${item.serial}-motion-$motion")
+                return item.serial>960 && (!motion || want=="" || kind==want)
+            }
+        }
+        if info.end {return false}
+    }
+    false
 }
 
 priv fn compressed_probe(q:Launch) -> bool needs {Win,Com,std.Unsafe} {
@@ -334,6 +370,8 @@ priv fn run_scene12(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,Frame
     let planes=equal_planes12(app.g,app.p.v,app.p.v.cpu)
     if !planes {log("probe=scene-planes")}
     if !size_player(mut app,1099,693) || !native_window(app.g) || !test_controls(app.s) {return false}
+    if env("BLOODCUE_TEST_MOTION")=="1" &&
+        !scaled_scene12(app.g,join_path(parent_dir(q.media),"daily-motion.mp4")) {log("probe=scene-scaling");return false}
     let color=test_color12(app)
     if !color {log("probe=scene-color")}
     let pixels=scene_compare12(mut app,5000)

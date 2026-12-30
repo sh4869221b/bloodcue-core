@@ -197,6 +197,7 @@ function Test-Product([string]$label, [string]$sha) {
         if ($step -eq 'scene') {
             $markers += @('contract=renderer-avc-mf','contract=renderer-scene-pixels','contract=renderer-scene-windows',
                           'contract=renderer-scene-recovery','probe=nv12-source-software')
+            if (Test-Path -LiteralPath $motion) { $markers += 'contract=renderer-scene-scaling' }
         }
         Invoke-ContractTrial $exe $label $step 'Render' $markers
     }

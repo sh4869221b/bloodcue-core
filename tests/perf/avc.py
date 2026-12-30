@@ -93,6 +93,15 @@ def verify(binary, path, profile, frames):
 def main(motion, unsupported=None):
     with tempfile.TemporaryDirectory(prefix="blood-avc-") as folder:
         tmp = Path(folder)
+        # Decode independently to validate the designated seek samples in
+        # presentation order before using this fixture in either Windows app.
+        raw = subprocess.check_output(["ffprobe", "-v", "error", "-threads", "1", "-select_streams", "v:0",
+                                       "-show_frames", "-show_entries", "frame=pict_type,key_frame", "-of", "json", motion])
+        frames = json.loads(raw)["frames"]
+        targets = {i: (frames[i]["pict_type"], frames[i]["key_frame"]) for i in (120, 373, 65, 300)}
+        if targets != {120: ("I", 1), 373: ("B", 0), 65: ("B", 0), 300: ("P", 0)}:
+            raise ValueError(f"Unexpected seek sample types in motion fixture: {targets}")
+        print("ffprobe seek targets", targets, flush=True)
         binary = compile_parser(tmp)
         for clip in (ROOT / "testdata/sync.mp4", ROOT / "testdata/hd60.mp4", motion):
             verify(binary, clip, 100, 960)
