@@ -146,8 +146,9 @@ priv fn advance_player(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
     let had_voice=app.p.audio_ok && app.p.t.source==.Voice
     let adaptive=!ACCEPT_FILES && app.p.pin==0
     if had_voice && !app.p.a.eof && app.p.a.queue.thread==0 {
-        app.p.a.queue=start_reads(app.p.a.reader,.Audio,adaptive,2,app.p.a.reads.clock) ?? Job {}
+        app.p.a.queue=start_reads(app.p.a.reader,.Audio,adaptive,AUDIO_CAPACITY,app.p.a.reads.clock) ?? Job {}
         if app.p.a.queue.thread==0 {lose_audio(mut app.p)}
+        else if app.p.a.speed>100 {set_audio_ahead(app.p.a.queue,app.p.a.speed)}
     }
     if !app.p.v.eof && app.p.v.queue.thread==0 {
         let limit=picture_reserve(app.p.v)

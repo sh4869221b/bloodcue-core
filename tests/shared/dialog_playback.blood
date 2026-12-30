@@ -181,6 +181,16 @@ priv fn caption_trial(mut app:App,id:u64,resize:bool,keyboard:bool,sent:bool) ->
     let voice=app.p.t.source==.Voice
     let played=app.p.a.played
     let underruns=app.p.a.underruns
+    if voice && app.p.a.queue.thread!=0 {
+        let block=app.p.a.queue.block
+        Win.srw_lock(block)
+        let audio=std.ffi.Ptr.from_raw<SampleQueue>(block+8).read()
+        Win.srw_unlock(block)
+        let percent:u64=app.p.t.speed
+        let limit=reader_limit(audio)
+        log("probe=drag-audio-window-$id-speed-$percent-ahead-$limit-buffered-${audio.count}")
+        if limit!=audio_packets(app.p.t.speed) || audio.count>audio.limit {return false}
+    }
     let steps=if main {24u64} else {14u64}
     let q=DragTest {h,resize,x,y,hit,steps,keyboard,sent}
     let job=submit(Callbacks.release_drag_fn().raw(),std.json.encode(q))

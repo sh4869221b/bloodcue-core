@@ -82,6 +82,8 @@ priv fn open_voice(mut a: Audio, time: u64, speed: bloodcue.SpeedPercent) -> boo
     a.voice = p[0]
     if !apply_volume(a) { return false }
     a.base = time
+    // A seek can resume an existing reader after the audio clock ended.
+    if a.speed!=speed {set_audio_ahead(a.queue,speed)}
     a.speed = speed
     a.epochs += 1
     true
@@ -189,6 +191,7 @@ priv fn restart_rate(mut a: Audio, now: u64, speed: bloodcue.SpeedPercent, pause
     drop_voice(mut a)
     trial.queue=std.mem.replace(mut a.queue,Job {})
     a=move trial
+    set_audio_ahead(a.queue,a.speed)
     true
 }
 
@@ -393,7 +396,7 @@ priv fn fill_audio(mut a: Audio) -> bool needs { Win, Com, std.Unsafe } {
         let decoded=if a.reads.clock.trace {std.perf.now_ns()} else {0u64}
         if sample.info.changed {
             if !same_audio_format(a) { return false }
-            accept_format(a.queue,2)
+            accept_format(a.queue,AUDIO_CAPACITY)
         }
         a.eof = sample.info.end
         if !decode_pcm(mut a, sample) { return false }
