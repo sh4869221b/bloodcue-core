@@ -132,6 +132,15 @@ def fields(line):
     return dict(item.split("=", 1) for item in line.split() if "=" in item)
 
 
+def video_path(rows):
+    # The first key identifies a trace record. Stream also logs video=byte_count
+    # inside relaydiag records for the init and opening HLS fragments.
+    paths = [row["video"] for row in rows if next(iter(row), None) == "video"]
+    if len(paths) != 1 or paths[0] not in ("CPU", "GPU"):
+        raise ValueError(f"Expected one video path, got {paths}")
+    return paths[0]
+
+
 def post_seek(proc, product, forward):
     # Post only to this test child's main window. Never send system-wide
     # keyboard events or interact with a foreground app or existing player.
@@ -171,7 +180,7 @@ def parse(lines, product, speed, *, hls=False):
         raise ValueError("Incomplete playback")
     t = ticks[-1]
     result = {name: int(t[name]) for name in METRICS}
-    video = next(r["video"] for r in rows if r.get("video") in ("GPU", "CPU"))
+    video = video_path(rows)
     picture = next(r for r in rows if r.get("picture") == "staged")
     # Separate CMAF AAC can extend the VOD by the encoder priming
     # samples. Keep the packaged MP4 duration check exact.

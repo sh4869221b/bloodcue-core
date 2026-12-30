@@ -136,10 +136,7 @@ def pipeline_details(rows, requested, check_native=False, require_hardware=False
     if (any((r["compose"], r["present"]) != (compose, present) for r in (device, pipeline))
             or device["d3d11_device"] != legacy or device["d2d_target"] != legacy):
         raise ValueError(f"Unexpected compositor or device {device} {pipeline}")
-    video = [r.get("video") for r in rows if "video" in r]
-    if len(video) != 1 or video[0] not in ("CPU", "GPU"):
-        raise ValueError(f"Missing video path {video}")
-    hardware = video[0] == "GPU"
+    hardware = daily.video_path(rows) == "GPU"
     expected = ("D3D12Video", "D3D12") if native else (
         ("MF-D3D11", "D3D11VP") if hardware else ("MF-NV12", "CPU"))
     if (pipeline["decode"], pipeline["convert"]) != expected:

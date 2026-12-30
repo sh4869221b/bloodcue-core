@@ -277,6 +277,21 @@ class Renderer(unittest.TestCase):
         rows.extend(["video=GPU", f"pipeline={mode} decode={decode} compose={composition} present={present} fallback=false"])
         return rows
 
+    def test_hls_fragment_sizes_are_not_video_backend_records(self):
+        diagnostics = ["relaydiag=init video=847 audio=732",
+                       "relaydiag=opening video=1246572 audio=16384 mapped=1262956 reserved=0 slot=1"]
+        for mode in renderer.MODES:
+            lines = diagnostics + self.playback(mode)
+            result = renderer.inspect_trace(lines, mode, require_audio=True, require_hardware=True)
+            self.assertEqual(result["actual"], mode)
+            self.assertFalse(result["fallback"])
+            for bad in (["relaydiag=error video=GPU"], ["video=847"], ["video=GPU", "video=GPU"],
+                        ["video=GPU", "video=CPU"]):
+                changed = [row for row in lines if not row.startswith("video=")] + bad
+                with self.subTest(mode=mode, bad=bad), self.assertRaisesRegex(ValueError, "one video path"):
+                    renderer.inspect_trace(changed, mode, require_hardware=True)
+        self.assertEqual(daily.video_path(map(daily.fields, diagnostics + ["video=CPU"])), "CPU")
+
     def test_native_trace_needs_decoder_graphics_glyph_and_audio_evidence(self):
         data = self.playback(renderer.NATIVE)
         result = renderer.inspect_trace(data, renderer.NATIVE, require_audio=True, require_hardware=True)
