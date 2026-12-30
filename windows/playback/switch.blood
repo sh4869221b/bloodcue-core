@@ -50,7 +50,7 @@ priv fn discard_candidate(move candidate: OpenCandidate) needs { Win, Com, std.U
 }
 
 priv fn read_first(mut q:OpenPacket,path:str) -> bool needs { Win,Com,std.Unsafe } {
-    let network=!ACCEPT_FILES && own_source(path)
+    let network=!ACCEPT_FILES && (own_source(path) || (q.picture_only && recovery_view(path)))
     let bytes=0u64
     if !network {
         if !local_absolute(path) {return false}
@@ -239,8 +239,9 @@ priv fn stage_session(mut app: App, move candidate: OpenCandidate, method: Decod
     if app.connection is .Some(net) {
         if !next.audio_ok {log("stream=audio-not-ready");fail .NoFrame}
         if next.t.length==0 {log("stream=duration-not-ready");fail .NoFrame}
-        if net.seek_views && !ACCEPT_FILES && next.pin==0 && own_source(net.url) {
+        if net.seek_gate!=0 && !ACCEPT_FILES && next.pin==0 && own_source(net.url) {
             next.views.source=net.url.clone()
+            next.views.gate=net.seek_gate
         }
         if !holds_login(app.account,net.login) || net.generation!=app.m.generation || app.m.pending!=watch_address(net.id) {fail .Superseded}
         if net.refresh {

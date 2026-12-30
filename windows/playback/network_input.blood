@@ -6,7 +6,8 @@ namespace player
 priv struct NetworkInput {
     generation:u64,url:str,id:str,title:str,refresh:bool=false,login:Option<u64>=.None,notice:u64=0
     comments:Option<PlaybackComments>=.None
-    seek_views:bool=false
+    // Borrowed from the relay job that owns this staged or live input.
+    seek_gate:u64=0
 }
 
 /// Re-check the capability issued by our own loopback worker. No user or

@@ -1,10 +1,11 @@
 namespace player
 
 priv const JOB_LIMIT: u64 = 67108864
-// A stop event, length, output pointer and zero-initialized SRW lock
-// precede the serialized input. The decoder uses its own OpenPacket layout.
+// A stop event, length, output pointer, zero-initialized SRW lock and
+// optional relay view state precede the serialized input. The decoder
+// uses its own OpenPacket layout.
 priv const COMMIT_LOCK: u64 = 24
-priv const JOB_HEADER: u64 = 32
+priv const JOB_HEADER: u64 = 56
 
 /// Borrow jobs for polling and signaling. The owning slot is emptied
 /// only when its resources transfer to a stale queue or the join succeeds.

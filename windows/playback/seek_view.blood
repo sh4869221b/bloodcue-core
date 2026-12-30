@@ -3,7 +3,33 @@ namespace player
 /// A fresh view is useful across a gap in the reader's fragment index.
 /// Keep the two active readers for ordinary five-second steps, returns to
 /// the opening, and already covered destinations within this view.
-priv struct SeekViews {source:str="",anchor:u64=0,through:u64=0}
+priv struct SeekViews {source:str="",gate:u64=0,active:u64=0,serial:u64=0,anchor:u64=0,through:u64=0}
+
+// Protected by the work block's existing commit lock. Only numbers
+// cross the boundary. The old view stays valid until both new readers
+// accept their positions. A refused operation restores its old view.
+@derive(Copy)
+priv struct ViewState {active:u64=0,pending:u64=0,target:u64=0}
+
+priv fn relay_view(gate:u64) -> ViewState needs {Win,std.Unsafe} {
+    Win.srw_lock(gate)
+    defer {Win.srw_unlock(gate)}
+    std.ffi.Ptr.from_raw<ViewState>(gate+8).read()
+}
+priv fn publish_view(gate:u64,state:ViewState) needs {Win,std.Unsafe} {
+    Win.srw_lock(gate)
+    std.ffi.MutPtr.from_raw<ViewState>(gate+8).write(state)
+    Win.srw_unlock(gate)
+}
+
+// Recovery reopens the selected private view, with no user URL or
+// externally supplied seek destination passed to Media Foundation.
+priv fn recovery_view(path:str) -> bool {
+    let parts=path.split("?view=")
+    if parts.len()!=2 || !own_source(parts[0]) || parts[1].len()>10 {return false}
+    let n=std.text.parse_u64(parts[1]) ?? return false
+    n>0 && n<=0xffffffff && parts[1]=="$n"
+}
 
 priv fn needs_view(view:SeekViews,media:u64,target:u64) -> bool {
     let near=15*bloodcue.SECOND
@@ -42,13 +68,17 @@ priv fn position_readers(mut p:Playback,manager:u64,target:u64,indexed:bool) -> 
         if p.views.source!="" {cover_position(mut p.views,p.t.media,target)}
         return true
     }
-    // No external string is interpolated. Only the private capability
-    // issued to the active session and a bounded 100 ns timestamp.
-    if ACCEPT_FILES || p.pin!=0 || !own_source(p.views.source) || target==0 ||
+    if ACCEPT_FILES || p.pin!=0 || p.views.gate==0 || p.views.serial>=0xffffffff ||
+        !own_source(p.views.source) || target==0 ||
         target>p.t.length || target>LIMIT {return false}
     reap_readers(mut p.retired,.Ready)
     if p.retired.len()>2 {return false}
-    let path="${p.views.source}?at=$target"
+    p.views.serial+=1
+    let id=p.views.serial
+    let gate=p.views.gate
+    publish_view(gate,ViewState {active:p.views.active,pending:id,target})
+    defer {publish_view(gate,ViewState {active:p.views.active})}
+    let path="${p.views.source}?view=$id"
     let device=if p.v.path is .Hardware {manager} else {0u64}
     let compressed=p.v.path is .Native12
     let video=open_reader(path,device,.Video,compressed) ?? return false
@@ -68,9 +98,20 @@ priv fn position_readers(mut p:Playback,manager:u64,target:u64,indexed:bool) -> 
     }
     clear_preroll(mut p.v)
     p.v.changed=!compressed
+    p.views.active=id
     p.views.anchor=target
     p.views.through=target
     true
+}
+
+test "only a numbered view of the current loopback route can be used for video recovery" {
+    assert COMMIT_LOCK+8+std.mem.size_of<ViewState>()==JOB_HEADER
+    let path="http://127.0.0.1:45005/0123456789abcdef0123456789abcdef0123456789abcdef/0.m3u8"
+    assert !own_source("$path?view=1") && recovery_view("$path?view=1")
+    assert !recovery_view("https://example.org/0.m3u8?view=1")
+    for suffix in ["","0","-1","1&x","01","4294967296","1?view=1"] {
+        assert !recovery_view("$path?view=$suffix")
+    }
 }
 
 test "local seeks, short steps and returns to an indexed landing keep their readers" {
