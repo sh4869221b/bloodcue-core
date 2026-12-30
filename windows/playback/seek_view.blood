@@ -9,7 +9,7 @@ priv struct SeekViews {source:str="",gate:u64=0,active:u64=0,serial:u64=0,anchor
 // cross the boundary. The old view stays valid until both new readers
 // accept their positions. A refused operation restores its old view.
 @derive(Copy)
-priv struct ViewState {active:u64=0,pending:u64=0,target:u64=0}
+priv struct ViewState {active:u64=0,pending:u64=0,target:u64=0,supported:bool=false}
 
 priv fn relay_view(gate:u64) -> ViewState needs {Win,std.Unsafe} {
     Win.srw_lock(gate)
@@ -76,8 +76,10 @@ priv fn position_readers(mut p:Playback,manager:u64,target:u64,indexed:bool) -> 
     p.views.serial+=1
     let id=p.views.serial
     let gate=p.views.gate
-    publish_view(gate,ViewState {active:p.views.active,pending:id,target})
-    defer {publish_view(gate,ViewState {active:p.views.active})}
+    publish_view(gate,ViewState {active:p.views.active,pending:id,target,supported:true})
+    defer {
+        if p.views.active!=id {publish_view(gate,ViewState {active:p.views.active,supported:true})}
+    }
     let path="${p.views.source}?view=$id"
     let device=if p.v.path is .Hardware {manager} else {0u64}
     let compressed=p.v.path is .Native12
@@ -90,6 +92,11 @@ priv fn position_readers(mut p:Playback,manager:u64,target:u64,indexed:bool) -> 
     let time=if compressed {avc_reader_tick(p.v.avc.clock,target)} else {target}
     if (audio!=0 && !matches_pcm(p.a,audio)) || !seek_reader(video,time) ||
         (audio!=0 && !seek_reader(audio,target)) {return false}
+    // Let the relay close obsolete ranges before a synchronous reader
+    // flush could wait on one of them. No operation below can refuse.
+    p.views.active=id
+    publish_view(gate,ViewState {active:id,supported:true})
+    release(std.mem.replace(mut p.v.pending,0))
     replace_stream_reader(mut p.retired,mut p.v.queue,mut p.v.reader,video)
     video=0
     if audio!=0 {
@@ -98,7 +105,6 @@ priv fn position_readers(mut p:Playback,manager:u64,target:u64,indexed:bool) -> 
     }
     clear_preroll(mut p.v)
     p.v.changed=!compressed
-    p.views.active=id
     p.views.anchor=target
     p.views.through=target
     true

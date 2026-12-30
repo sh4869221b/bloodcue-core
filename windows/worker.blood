@@ -5,7 +5,7 @@ priv const JOB_LIMIT: u64 = 67108864
 // optional relay view state precede the serialized input. The decoder
 // uses its own OpenPacket layout.
 priv const COMMIT_LOCK: u64 = 24
-priv const JOB_HEADER: u64 = 56
+priv const JOB_HEADER: u64 = 64
 
 /// Borrow jobs for polling and signaling. The owning slot is emptied
 /// only when its resources transfer to a stale queue or the join succeeds.
