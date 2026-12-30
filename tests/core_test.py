@@ -397,6 +397,54 @@ class Renderer(unittest.TestCase):
             with self.assertRaises(ValueError):
                 renderer.inspect_trace(invalid, renderer.NATIVE, require_audio=True)
 
+    def test_replay_hls_2x_single_late_sample_after_two_seeks(self):
+        import json
+        # Synthetic Stream HLS on Windows, job 163175374160. Preserve the
+        # present number, upload count and all three clocks in trace order.
+        samples = [
+            (5, 1, 0, 1, 43), (28, 24, 1016, 1022, 1057), (56, 52, 2033, 2037, 2100),
+            (77, 73, 3083, 3085, 3177), (93, 89, 4083, 4095, 4187), (115, 111, 5133, 5139, 5202),
+            (140, 136, 6116, 6124, 6216), (161, 157, 7200, 7202, 7243), (192, 188, 8200, 8214, 8246),
+            (194, 195, 3233, 3247, 3250), (196, 198, 8249, 8253, 8256), (204, 206, 9133, 9172, 9372),
+            (220, 222, 10366, 10366, 10401), (242, 244, 11366, 11380, 11424), (261, 263, 12383, 12395, 12456),
+        ]
+        trace = ["renderer=D3D11 requested=D3D11 fallback=false reason=startup warp=false adapter=hardware "
+                 "vendor_id=5140 device_id=140 compose=D2D present=D3D11 d3d11_device=true d2d_target=true",
+                 "video=CPU", "pipeline=D3D11 decode=MF-NV12 convert=CPU compose=D2D present=D3D11 fallback=false"]
+        seeks = {194: 3246, 196: 8250}
+        for present, uploaded, pts, media, audio in samples:
+            if present in seeks:
+                trace.append(f"event=seek media_ms={seeks[present]}")
+            trace.append(f"display=D3D11 dxgi_ok=true dxgi_presents={present} dx12_completed=0 uploaded={uploaded} "
+                         f"video_ms={pts} media_ms={media} voice=true audio_after_ms={audio} comment_ms={media} "
+                         "comment_cues=12 seek_start=false decode_status=0 underruns=0 " +
+                         " ".join(f"{k}=0" for k in renderer.TIMINGS))
+        observed = renderer.inspect_trace(trace, "D3D11")
+        self.assertEqual(observed["audio_samples"], 14)
+        self.assertEqual(observed["post_seek_audio_minus_pts_ms"], [17, 7])
+        self.assertEqual(observed["audio_peak"], dict(
+            sample=11, phase="resumed", seek=2, dxgi_presents=204, presents_since_landing=8,
+            video_ms=9133, media_ms=9172, audio_after_ms=9372, media_minus_pts_ms=39,
+            audio_minus_media_ms=200, audio_minus_pts_ms=239))
+        with self.assertRaisesRegex(ValueError, "exceeded 150 media ms") as error:
+            renderer.inspect_trace(trace, "D3D11", require_audio=True)
+        self.assertIn(json.dumps(observed["audio_peak"]), str(error.exception))
+
+    def test_audio_bound_is_inclusive_in_each_phase_and_both_directions(self):
+        for original, pts, phase in ((1010, 990, "steady"), (7010, 6990, "landing"), (2510, 2490, "resumed")):
+            for delta in (-151, -150, 150, 151):
+                with self.subTest(phase=phase, delta=delta):
+                    trace = [line.replace(f"audio_after_ms={original} ",
+                                          f"audio_after_ms={pts+delta} interval_present_us=4501 ")
+                             for line in self.playback("D3D11")]
+                    if abs(delta) > 150:
+                        with self.assertRaisesRegex(ValueError, "exceeded 150 media ms"):
+                            renderer.inspect_trace(trace, "D3D11", require_audio=True)
+                    else:
+                        peak = renderer.inspect_trace(trace, "D3D11", require_audio=True)["audio_peak"]
+                        self.assertEqual((peak["phase"], peak["audio_minus_pts_ms"]), (phase, delta))
+                        self.assertEqual(peak["interval_present_us"], 4501)
+
     def test_fail_on_silent_fallback_frozen_pixels_or_missing_draws(self):
         good = self.playback()
         for bad in [good[:3], good[:-1], good + [good[0]], self.playback("D3D11"),

@@ -178,6 +178,8 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
     frames, steady, resumed = [], [], []
     before_seek = {}
     audio_deltas = []
+    peak = None
+    landing_present = None
     target = None
     landed = []
     landed_audio = []
@@ -209,7 +211,9 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
                 or (renderer == "D3D11" and fence != 0)
                 or (renderer == NATIVE and (not 0 < fence < 2**64-1 or (frames and fence <= frames[-1][1])))):
             raise ValueError(f"Invalid presentation {row}")
-        if target is not None:
+        landing = target is not None
+        if landing:
+            landing_present = present
             # Each mode traces the first post-seek image. D3D12 also
             # defers the primed voice until after its first Present.
             if not target - 150 <= pts <= target + 1500:
@@ -229,7 +233,22 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
             resumed.append(frame)
         if media >= 300:
             if row["voice"] == "true":
+                # Keep the end-to-end comparison, including both seek landings.
+                # The two signed components explain the same sampled difference.
                 audio_deltas.append(audio - pts)
+                if peak is None or abs(audio - pts) > abs(peak["audio_minus_pts_ms"]):
+                    phase = "landing" if landing else "resumed" if jumps else "steady"
+                    peak = dict(sample=len(audio_deltas), phase=phase, seek=jumps, dxgi_presents=present,
+                                presents_since_landing=present - landing_present if jumps else None,
+                                video_ms=pts, media_ms=media, audio_after_ms=audio,
+                                media_minus_pts_ms=media - pts, audio_minus_media_ms=audio - media,
+                                audio_minus_pts_ms=audio - pts)
+                    # Old traces have only cumulative costs. Never substitute
+                    # present_peak_us or read_peak_us for this interval.
+                    for stage in ("audio", "video", "draw", "end_draw", "present"):
+                        key = f"interval_{stage}_us"
+                        if key in row:
+                            peak[key] = int(row[key])
             elif require_audio:
                 raise ValueError("Missing XAudio2 playback clock")
     if jumps != 2 or len(landed) != 2 or len(steady) < 3 or len(resumed) < 2:
@@ -243,7 +262,8 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
     if require_audio and len(audio_deltas) < 3:
         raise ValueError("Missing post-Present audio samples")
     if require_audio and max(map(abs, audio_deltas)) > 150:
-        raise ValueError(f"Sampled audio/video difference exceeded 150 media ms: {audio_deltas}")
+        raise ValueError(f"Sampled audio/video difference exceeded 150 media ms: {audio_deltas} "
+                         f"peak={json.dumps(peak)}")
     return dict(requested=device["requested"], actual=renderer, fallback=device["fallback"] == "true",
                 decode=pipeline["decode"], convert=pipeline["convert"], compose=pipeline["compose"],
                 present=pipeline["present"], pre_seek=before_seek, **timings, **surfaces,
@@ -251,7 +271,7 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
                 device_id=int(device.get("device_id", 0)), dxgi_presents=frames[-1][0],
                 dx12_completed=frames[-1][1], display_samples=len(frames),
                 resumed_samples=len(resumed), post_seek_pts_ms=landed, post_seek_audio_minus_pts_ms=landed_audio,
-                audio_samples=len(audio_deltas),
+                audio_samples=len(audio_deltas), audio_peak=peak,
                 audio_minus_pts_ms=[min(audio_deltas), max(audio_deltas)] if audio_deltas else None)
 
 
