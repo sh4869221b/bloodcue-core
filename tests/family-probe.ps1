@@ -31,7 +31,7 @@ $nonflat = Join-Path $dist 'nonflat.mp4'
 if (Test-Path -LiteralPath $nonflat) { Copy-Item -LiteralPath $nonflat -Destination $trial }
 Copy-Item -LiteralPath (Join-Path $trial 'sync.mp4') -Destination (Join-Path $trial 'replacement.mp4')
 
-$renderSteps = @('baseline','select-native','missing-runtime','unsupported-native','nonflat','scene','restore')
+$renderSteps = @('baseline','select-native','missing-runtime','unsupported-native','nonflat','resume-recovery','scene','restore')
 function Invoke-ContractTrial {
     param([string]$Exe, [string]$Name, [string]$Step, [string]$Identity, [string[]]$Markers,
           [string]$CaseName = $StallCase, [int]$WaitMs = $DelayMs)
@@ -95,6 +95,14 @@ function Invoke-ContractTrial {
                     !($sceneLog -cmatch '^dred=device hr=-\d+$') -or
                     !($sceneLog -cmatch '^dred=(?:breadcrumbs hr=|unavailable reason=device)')) {
                     throw 'Missing removal diagnostics for the synthetic D3D12 scene'
+                }
+            }
+            if ($Step -eq 'resume-recovery') {
+                $linesAll = @($trace -split '\r?\n')
+                if (-not ($linesAll -cmatch '^renderer=D3D11 requested=D3D12Native fallback=true reason=seek ') -or
+                    -not ($linesAll -cmatch '^recovery=ready media_ms=5000 ') -or
+                    $linesAll -cnotcontains 'probe=resume-silent-until-present') {
+                    throw 'The saved-position voice did not wait for the restored D3D11 picture'
                 }
             }
             if ($Step -eq 'nonflat') {

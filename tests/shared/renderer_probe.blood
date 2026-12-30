@@ -181,6 +181,11 @@ priv fn renderer_probe(q:Launch,step:str) -> u8 needs {Win,Callbacks,Com,FrameRe
         log("contract=renderer-$step")
         return 0u8
     }
+    if step=="resume-recovery" {
+        if !resume_recovery12(mut app,q) || !no_browser(app) {return 94u8}
+        log("contract=renderer-resume-recovery")
+        return 0u8
+    }
     if step=="scene" {
         if !run_scene12(mut app,q) || !no_browser(app) {return 94u8}
         log("contract=renderer-scene")
@@ -213,10 +218,58 @@ priv fn renderer_probe(q:Launch,step:str) -> u8 needs {Win,Callbacks,Com,FrameRe
 
 priv fn allow_scene12(device:u64) -> bool needs {Win,Com,std.Unsafe} {
     let step=env("BLOODCUE_RENDER_STEP")
-    step=="scene" || step=="startup-ci" || step=="nonflat" || (step!="unsupported-native" && native_avc12(device))
+    step=="scene" || step=="startup-ci" || step=="nonflat" || step=="resume-recovery" ||
+        (step!="unsupported-native" && native_avc12(device))
 }
 
 priv fn allow_adapter12(flags:u64) -> bool needs {Win} {
     let step=env("BLOODCUE_RENDER_STEP")
-    flags&2==0 || step=="scene" || step=="startup-ci" || step=="nonflat"
+    flags&2==0 || step=="scene" || step=="startup-ci" || step=="nonflat" || step=="resume-recovery"
+}
+
+// Drive the startup restore through real MF video and PCM seeks. The test
+// owns no decoder surfaces, so native preroll must refuse the first packet
+// before any video commands are submitted. The D3D11 replacement is real.
+priv fn resume_recovery12(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    if !app.m.pending_demo || !native_window(app.g) || app.renderer!=.Native12 {return false}
+    if !refresh_player_size(mut app) || !native_window(app.g) {return false}
+    let reader=open_reader(q.media,0,.Video,true) ?? return false
+    app.p.v=Video {source:q.media.clone(),path:.Native12,reader}
+    let t:[u64;1]=[0]
+    if Com.out_index(slot(reader,6),reader,VIDEO,mut t)<0 || t[0]==0 {return false}
+    defer {release(t[0])}
+    app.p.v.avc.config=avc_type(t[0]) ?? return false
+    app.p.hw=app.s.hwnd
+    app.p.t.length=duration(reader)
+    app.m.active_id=get_id(q.media,false)
+    if !audio_init(mut app.p.a,q.media,100) || app.p.a.master!=0 || !prime_audio(mut app.p.a) {return false}
+    app.p.audio_ok=true
+    app.p.t.source=.Voice
+    opened(mut app)
+    let target=5*bloodcue.SECOND
+    app.restart_at=target
+    start_playback(mut app)
+    let voice=app.p.a.voice
+    if app.start_pending || app.restart_at!=0 || !app.g.fallback || active_renderer(app.g)!=.D3D11 ||
+        !app.p.v.recovering || app.p.t.state!=.Playing || app.p.t.media!=target ||
+        app.p.t.source!=.Voice || app.p.a.base!=target || app.p.a.count==0 || voice==0 ||
+        app.p.a.running || pcm_position(voice)!=0 {log("probe=resume-early-voice");return false}
+    // Finish opening the reader without pumping an implicit Present.
+    let began=Win.ticks()
+    while app.p.v.recovering && Win.ticks()-began<15000 {
+        advance_player(mut app)
+        if app.p.a.running || app.p.t.media!=target {return false}
+        if service_recovery12(mut app) {Win.sleep(1)}
+    }
+    if app.p.v.recovering || !app.p.v.ready || app.p.v.reader==0 || !app.p.seek_voice_pending ||
+        app.p.v.pts+200000<target || app.p.v.pts>target+200000 {log("probe=resume-picture");return false}
+    advance_player(mut app)
+    if app.p.a.voice!=voice || app.p.a.running || pcm_position(voice)!=0 || app.p.t.media!=target {return false}
+    let before=swap_count(app.g)
+    if !draw_main(mut app,Win.ticks()) || swap_count(app.g)<=before || !app.p.a.running ||
+        app.p.seek_voice_pending || app.p.t.media!=target {log("probe=resume-present");return false}
+    if !advance_test(mut app,350) || app.p.a.played==0 || app.p.t.media<=target ||
+        app.p.v.pts<=target || app.p.a.underruns!=0 {log("probe=resume-progress");return false}
+    log("probe=resume-silent-until-present")
+    true
 }

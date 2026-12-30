@@ -5,13 +5,14 @@ namespace player
 // Media Foundation, seek, WSOLA, queue storage, clock, underrun detection
 // and pause/resume all stay on their normal paths. No hardware is claimed.
 
-// Staged HLS and the offline HD renderer trial require a voice from
-// the first sample. Only those two test scenarios select this sink here.
+// The offline renderer, staged HLS and resume recovery tests require a
+// deterministic voice from the first sample, even without an endpoint.
 priv fn playback_device(mut a:Audio) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     let hls=!ACCEPT_FILES && env("BLOODCUE_ENGINE")=="stall" && env("BLOODCUE_PROFILE_STEP")=="play"
     let hd=env("BLOODCUE_ENGINE")=="renderer-pcm" && env("BLOODCUE_DAILY")=="1"
     let timed_hls=!ACCEPT_FILES && env("BLOODCUE_ENGINE")=="1" && env("BLOODCUE_HLS_RENDER")=="pcm"
-    if !hls && !hd && !timed_hls {return xaudio_device(mut a)}
+    let recovery=env("BLOODCUE_RENDER_STEP")=="resume-recovery"
+    if !hls && !hd && !timed_hls && !recovery {return xaudio_device(mut a)}
     if a.rate!=48000 || a.align!=2 || a.fmt.bytes!=2 {return false}
     a.engine=pcm_engine()
     if a.engine==0 {return false}
