@@ -80,7 +80,7 @@ def native_surfaces(rows, device):
     return dict(data, frame_num=num, frame_den=den, bitrate=bitrate)
 
 
-def native_seeks(rows):
+def native_seeks(rows, *, targets=None):
     """Relate the compressed preroll to the actual first image following each seek."""
     result, pending = [], None
     for row in rows:
@@ -103,8 +103,13 @@ def native_seeks(rows):
                 raise ValueError("Native preroll and first presented frame disagree")
             result.append(pending)
             pending = None
-    if pending or len(result) != 2:
-        raise ValueError("Missing the two post-seek native frame identities")
+    if pending:
+        raise ValueError("Missing the final post-seek native frame identity")
+    if targets is None:
+        if len(result) != 2:
+            raise ValueError("Missing the two post-seek native frame identities")
+    elif not targets or [item["target"] for item in result] != targets:
+        raise ValueError("Native frame identities disagree with the requested seek sequence")
     return result
 
 

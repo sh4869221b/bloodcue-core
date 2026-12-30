@@ -277,6 +277,19 @@ class Renderer(unittest.TestCase):
         rows.extend(["video=GPU", f"pipeline={mode} decode={decode} compose={composition} present={present} fallback=false"])
         return rows
 
+    def test_stream_checks_each_native_seek_in_order_including_repeated_targets(self):
+        rows = [daily.fields(line) for line in self.playback()]
+        targets = [70_000_000, 20_000_000] * 2
+        self.assertEqual(len(renderer.native_seeks(rows + rows, targets=targets)), 4)
+        with self.assertRaises(ValueError):
+            renderer.native_seeks(rows + rows)
+        for wrong in ([], targets[:-1], targets[::-1]):
+            with self.assertRaises(ValueError):
+                renderer.native_seeks(rows + rows, targets=wrong)
+        changed = [dict(r, shown_serial="1") if r.get("seek_start") == "true" else r for r in rows]
+        with self.assertRaises(ValueError):
+            renderer.native_seeks(rows + changed, targets=targets)
+
     def test_hls_fragment_sizes_are_not_video_backend_records(self):
         diagnostics = ["relaydiag=init video=847 audio=732",
                        "relaydiag=opening video=1246572 audio=16384 mapped=1262956 reserved=0 slot=1"]
