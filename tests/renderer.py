@@ -1,4 +1,4 @@
-"""Run the same packaged Windows player at 1x and 2x on D3D11 and D3D12.
+"""Compare the packaged Windows player at 1x and 2x with two or three renderers.
 
 Uses only generated profiles and offline media. No release download or login.
 A presentation, a completed D3D12 draw and a new video frame are distinct.
@@ -7,6 +7,7 @@ import argparse
 import ctypes
 import json
 from pathlib import Path
+from statistics import median
 import sys
 import tempfile
 
@@ -14,17 +15,93 @@ import daily
 
 
 MODES = ("D3D11", "D3D12")
+NATIVE = "D3D12Native"
+TIMINGS = ("decode_completed", "decode_wait_us", "decode_peak_us", "read_peak_us", "draw_wait_us",
+           "draw_peak_us", "present_us", "present_peak_us", "native_draws", "glyph_runs")
 
 
-def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=False, expected_cues=None):
-    rows = [daily.fields(line) for line in lines]
+def trial_order(repeat, speed, native):
+    """Rotate first/middle/last positions, then reverse for another three blocks."""
+    if not native:
+        return MODES if (repeat + speed) % 2 else tuple(reversed(MODES))
+    modes = MODES + (NATIVE,)
+    if (repeat // 3 + speed) % 2 == 0:
+        modes = tuple(reversed(modes))
+    offset = repeat % 3
+    return modes[offset:] + modes[:offset]
+
+
+def pipeline_details(rows, requested, check_native=False, require_hardware=False):
     devices = [r for r in rows if "renderer" in r]
-    if (len(devices) != 1 or devices[0]["renderer"] != renderer or devices[0]["requested"] != renderer
-            or devices[0]["fallback"] != "false" or devices[0]["reason"] != "startup"):
-        raise ValueError(f"Expected uninterrupted {renderer} playback, got {devices}")
-    device = devices[0]
-    if require_hardware and (device["warp"] != "false" or device["adapter"] != "hardware"):
-        raise ValueError("A hardware DXGI adapter is required")
+    pipelines = [r for r in rows if "pipeline" in r]
+    if len(devices) != 1 or len(pipelines) != 1:
+        raise ValueError(f"Expected one renderer and one decoder, got {devices} {pipelines}")
+    device, pipeline = devices[0], pipelines[0]
+    active = device["renderer"]
+    fallback = device["fallback"] == "true"
+    if (device["requested"] != requested or pipeline["pipeline"] != active
+            or device["fallback"] != pipeline["fallback"] or device["fallback"] not in ("false", "true")):
+        raise ValueError(f"Renderer selection mismatch {device} {pipeline}")
+    if fallback:
+        # A hosted runner may lack the video engine. Only this explicit
+        # CI check can accept it, and the result is labeled as D3D11.
+        if not (check_native and requested == NATIVE and active == "D3D11" and device["reason"] == "init"
+                and any(r.get("error") == "no-D3D12-H264-adapter" for r in rows)):
+            raise ValueError(f"{requested} fell back to {active} ({device['reason']})")
+    elif active != requested or device["reason"] != "startup":
+        raise ValueError(f"Unexpected renderer {device}")
+    native = active == NATIVE
+    compose = "D3D12" if native else "D2D"
+    present = "D3D11" if active == "D3D11" else "D3D12"
+    legacy = "false" if native else "true"
+    if (any((r["compose"], r["present"]) != (compose, present) for r in (device, pipeline))
+            or device["d3d11_device"] != legacy or device["d2d_target"] != legacy):
+        raise ValueError(f"Unexpected compositor or device {device} {pipeline}")
+    video = [r.get("video") for r in rows if "video" in r]
+    if len(video) != 1 or video[0] not in ("CPU", "GPU"):
+        raise ValueError(f"Missing video path {video}")
+    hardware = video[0] == "GPU"
+    expected = ("D3D12Video", "D3D12") if native else (
+        ("MF-D3D11", "D3D11VP") if hardware else ("MF-NV12", "CPU"))
+    if (pipeline["decode"], pipeline["convert"]) != expected:
+        raise ValueError(f"Wrong decode path {pipeline}")
+    if require_hardware or native:
+        if (not hardware or device["warp"] != "false" or device["adapter"] != "hardware"
+                or int(device.get("vendor_id", 0)) in (0, 0x1414) or not int(device.get("device_id", 0))):
+            raise ValueError("A hardware decoder and identifiable non-Microsoft GPU are required")
+    if native:
+        accepted = [r for r in rows if r.get("h264") == "accepted"]
+        if len(accepted) != 1 or int(accepted[0]["tier"]) not in (1, 2, 3) or (
+                int(accepted[0]["profile"]) not in (66, 77, 100)
+                or int(accepted[0]["coded_w"]) != 1920 or int(accepted[0]["coded_h"]) != 1088):
+            raise ValueError(f"Missing 1080p H.264 decoder evidence {accepted}")
+    return device, pipeline
+
+
+def timing_fields(row, native, previous):
+    values = {k: int(row[k]) for k in TIMINGS}
+    if int(row["decode_status"]) != 0 or any(v < 0 for v in values.values()):
+        raise ValueError("Invalid decode status or wait times")
+    for key in ("decode_completed", "native_draws", "glyph_runs"):
+        if native:
+            if values[key] <= previous.get(key, 0):
+                raise ValueError(f"No native {key} progress")
+        elif values[key]:
+            raise ValueError(f"Unexpected native {key}")
+    if native and (values["decode_completed"] < int(row["uploaded"]) or not values["decode_wait_us"]
+                   or values["native_draws"] != int(row["dx12_completed"]) or not values["draw_wait_us"]):
+        raise ValueError("Missing native decode, waits or graphics fence")
+    if any(values[key] < previous.get(key, 0) for key in TIMINGS):
+        raise ValueError("Counter regressed")
+    return values
+
+
+def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=False, expected_cues=None,
+                  check_native=False):
+    rows = [daily.fields(line) for line in lines]
+    device, pipeline = pipeline_details(rows, renderer, check_native, require_hardware)
+    renderer = device["renderer"]
+    timings = {}
     frames, steady, resumed = [], [], []
     audio_deltas = []
     target = None
@@ -32,7 +109,7 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
     landed_audio = []
     jumps = 0
     for row in rows:
-        if require_audio and row.get("event") == "tick" and int(row["underruns"]) != 0:
+        if require_audio and "underruns" in row and int(row["underruns"]) != 0:
             raise ValueError("Audio underrun during playback or seek")
         if row.get("event") == "seek":
             if target is not None:
@@ -43,6 +120,7 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
             continue
         if row["display"] != renderer or row["dxgi_ok"] != "true":
             raise ValueError("Unexpected renderer or failed DXGI counter")
+        timings = timing_fields(row, renderer == NATIVE, timings)
         present, fence, uploaded, pts, media, comment, audio = (
             int(row[k]) for k in ("dxgi_presents", "dx12_completed", "uploaded", "video_ms",
                                   "media_ms", "comment_ms", "audio_after_ms"))
@@ -55,14 +133,14 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
             raise ValueError(f"Missing comment track or stale comment clock {row}")
         if (present <= 0 or (frames and present <= frames[-1][0])
                 or (renderer == "D3D11" and fence != 0)
-                or (renderer == "D3D12" and (not 0 < fence < 2**64-1 or (frames and fence <= frames[-1][1])))):
+                or (renderer != "D3D11" and (not 0 < fence < 2**64-1 or (frames and fence <= frames[-1][1])))):
             raise ValueError(f"Invalid presentation {row}")
         if target is not None:
             # Normally up to 500 ms between samples (1 s of content at
             # 2x). A D3D12 seek additionally traces the very first image.
             if not target - 150 <= pts <= target + 1500:
                 raise ValueError("Seeked video did not reach the requested position")
-            if renderer == "D3D12" and row["voice"] == "true":
+            if renderer != "D3D11" and row["voice"] == "true":
                 if row.get("seek_start") != "true" or media != target or not 0 <= target - pts <= 100:
                     raise ValueError("D3D12 seek voice did not start at the first presented image")
             landed.append(pts)
@@ -91,7 +169,10 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
         raise ValueError("Missing post-Present audio samples")
     if require_audio and max(map(abs, audio_deltas)) > 150:
         raise ValueError(f"Sampled audio/video difference exceeded 150 media ms: {audio_deltas}")
-    return dict(adapter=device["adapter"], warp=device["warp"], vendor_id=int(device.get("vendor_id", 0)),
+    return dict(requested=device["requested"], actual=renderer, fallback=device["fallback"] == "true",
+                decode=pipeline["decode"], convert=pipeline["convert"], compose=pipeline["compose"],
+                present=pipeline["present"], **timings,
+                adapter=device["adapter"], warp=device["warp"], vendor_id=int(device.get("vendor_id", 0)),
                 device_id=int(device.get("device_id", 0)), dxgi_presents=frames[-1][0],
                 dx12_completed=frames[-1][1], display_samples=len(frames),
                 resumed_samples=len(resumed), post_seek_pts_ms=landed, post_seek_audio_minus_pts_ms=landed_audio,
@@ -109,9 +190,11 @@ def run(args):
         root = Path(temp)
         exe = daily.extract(args.archive, args.sha256, args.product, root / "player", clip)
         movie = daily.folder(root, clip) if args.product == "Local" else None
+        trials = []
         for repeat in range(args.runs):
             for speed in (1, 2):
-                for mode in MODES if (repeat + speed) % 2 else reversed(MODES):
+                modes = (NATIVE,) if args.check_native else trial_order(repeat, speed, args.native)
+                for mode in modes:
                     label = f"{args.product}-{repeat + 1}-{speed}x-{mode}"
                     print("trial", label, flush=True)
                     output = []
@@ -119,22 +202,43 @@ def run(args):
                         row = daily.play(exe, args.product, movie, root / label, speed, args.software,
                                          seek=True, renderer=mode, audible=args.audible, trace=output)
                         observed = inspect_trace(output, mode, expected_cues=row["cues"], require_audio=args.require_audio,
-                                                 require_hardware=args.require_hardware)
+                                                 require_hardware=args.require_hardware,
+                                                 check_native=args.check_native)
                         if args.require_audio and (row["audio"] != "true" or row["underruns"] != 0):
                             raise ValueError("Missing audio master or buffer underrun")
                     finally:
                         # All inputs are synthetic. Keep paths, text and any unrelated output out of shared logs.
                         sample = [s for s in output if s.startswith(("renderer=", "display=", "video=",
+                                  "pipeline=", "h264=", "error=", "recovery=", "cost=decoder ",
                                   "event=tick ", "event=seek ", "event=close ", "picture=staged "))]
                         if args.logs:
                             (args.logs / (label + ".log")).write_text("\n".join(sample) + "\n", encoding="utf-8")
                         for line in sample:
-                            if line.startswith(("renderer=", "display=")):
+                            if line.startswith(("renderer=", "display=", "pipeline=", "h264=", "error=")):
                                 print(label, line, flush=True)
                     summary = {k: row[k] for k in ("video", "audio", "elapsed_ms", "media_ms", "uploaded",
                                "comment_frames", "cues", "visible_max", "p95_ms", "peak_lag_ms", "underruns",
-                               "forward_ms", "back_ms")}
-                    print("verified", label, json.dumps(summary | observed), flush=True)
+                               "forward_ms", "back_ms", "decoded", "skipped", "presents", "presents_s",
+                               "steady_cpu_one_core_pct", "start_ms", "over25ms")}
+                    summary["uploaded_fps"] = 1000 * row["uploaded"] / row["elapsed_ms"]
+                    result = dict(trial=repeat + 1, speed=speed, **summary, **observed)
+                    trials.append(result)
+                    if args.logs:
+                        (args.logs / (label + ".json")).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+                    status = "confirmed-fallback" if observed["fallback"] else "verified"
+                    print(status, label, json.dumps(result), flush=True)
+        for speed in (1, 2):
+            for mode in sorted({t["actual"] for t in trials}):
+                group = [t for t in trials if t["speed"] == speed and t["actual"] == mode and not t["fallback"]]
+                if group:
+                    values = {k: round(median(t[k] for t in group), 3) for k in (
+                        "uploaded_fps", "presents_s", "p95_ms", "peak_lag_ms", "forward_ms", "back_ms",
+                        "steady_cpu_one_core_pct", "underruns")}
+                    print("median", speed, mode, len(group), json.dumps(values), flush=True)
+        if args.logs:
+            report = dict(product=args.product, archive_sha256=args.sha256.lower(), video_sha256=digest.lower(),
+                          trials=trials)
+            (args.logs / "summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 
 def main():
@@ -143,6 +247,9 @@ def main():
     parser.add_argument("archive", type=Path, help="Path to the player ZIP")
     parser.add_argument("sha256", help="Expected SHA-256 of that ZIP")
     parser.add_argument("--motion", nargs=2, metavar=("CLIP", "SHA256"), help="Alternate fixture from perf/motion.py")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--native", action="store_true", help="Require all three renderers including D3D12 Video")
+    modes.add_argument("--check-native", action="store_true", help="Check the native request alone, allowing explicit unsupported-adapter fallback")
     parser.add_argument("--software", action="store_true", help="Force CPU video decoding only")
     parser.add_argument("--require-hardware", action="store_true", help="Reject software or unidentified DXGI adapters")
     parser.add_argument("--require-audio", action="store_true", help="Require advancing XAudio2, no underrun and sampled A/V difference within 150 media ms")
@@ -150,6 +257,8 @@ def main():
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--logs", type=Path, help="New directory for synthetic trial logs")
     args = parser.parse_args()
+    if args.software and (args.native or args.require_hardware or args.check_native):
+        parser.error("Forced CPU decode is incompatible with native or hardware checks")
     if sys.platform != "win32" or ctypes.sizeof(ctypes.c_void_p) != 8 or args.runs < 1:
         parser.error("Run on Windows with 64-bit Python and at least one trial")
     run(args)

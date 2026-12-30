@@ -1,0 +1,77 @@
+namespace player
+
+// Read only the probe's synthetic movie. The fence completed before the
+// decode output moved into the pixel shader and back to COMMON. Repack
+// the visible aperture in NV12 order, excluding row and macroblock padding.
+priv fn raw_pixels12(g:Graphics,video:Video) -> Vec<u8> needs {Win,Com,FrameRead,std.Unsafe} {
+    let v=video.avc
+    let view=video.view
+    let index=v.state.shown
+    let d=g.dx12
+    let w=v.w.to_u64()
+    let h=v.h.to_u64()
+    if !native_window(g) || v.output==0 || index>=v.surfaces || w>2048 || h>1152 ||
+        view.w<2 || view.h<2 || view.x+view.w>w || view.y+view.h>h ||
+        (view.x|view.y|view.w|view.h)&1!=0 {return []}
+    let pitch=(w+255)/256*256
+    let uv=(pitch*h+511)/512*512
+    let size=uv+pitch*h/2
+    let dev=d.device
+    let resource=buffer12(dev,size,3,1024)
+    if resource==0 {return []}
+    defer {release(resource)}
+    let p:[u64;1]=[0]
+    if Com.out_guid(slot(dev,9),dev,0,IID_ID3D12CommandAllocator,mut p)<0 {return []}
+    let allocator=p[0]
+    defer {release(allocator)}
+    if Com.dx_list(slot(dev,12),dev,0,0,allocator,0,IID_ID3D12GraphicsCommandList,mut p)<0 {return []}
+    let list=p[0]
+    defer {release(list)}
+    nv_barrier12(list,26,v.output,index,v.surfaces,0,2048)
+    for i in 0..2u64 {
+        let format=if i==0 {61u32} else {49u32}
+        let src:[u64;6]=[v.output,0,index+i*v.surfaces,0,0,0]
+        let dst:[u64;6]=[resource,1,i*uv,pair(format,(w/(1+i)).to_u32()),pair((h/(1+i)).to_u32(),1),pitch]
+        FrameRead.copy12(slot(list,16),list,dst,0,0,0,src,0)
+    }
+    nv_barrier12(list,26,v.output,index,v.surfaces,2048,0)
+    if Com.unlock(slot(list,9),list)<0 {return []}
+    let last=completed12(d)
+    if last>=std.u64.MAX-1 {return []}
+    Com.dx_array(slot(d.queue,10),d.queue,1,[list])
+    if !wait_for_draw12(d,last+1) {Com.begin(slot(dev,58),dev);return []}
+    let map=mapped12(resource,size)
+    if map==0 {return []}
+    defer {unmap12(resource,0)}
+    let width=view.w.to_u64()
+    let rows=view.h.to_u64()
+    let data=Vec.zeroed_u8(rows*width*3/2)
+    for y in 0..rows*3/2 {
+        let off=if y<rows {(view.y.to_u64()+y)*pitch} else {uv+(view.y.to_u64()/2+y-rows)*pitch}
+        Win.copy_out(mut data[y*width..y*width+width],map+off+view.x.to_u64(),width)
+    }
+    move data
+}
+
+priv fn equal_planes12(g:Graphics,v:Video,ref:Software) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+    let bytes=raw_pixels12(g,v)
+    let w=v.view.w.to_u64()
+    let h=v.view.h.to_u64()
+    if bytes.len()==0 || bytes.len()!=w*h*3/2 || ref.width<w || ref.height<h || ref.source.len()!=ref.height*ref.stride*3/2 {return false}
+    let different=0u64
+    let worst=0u64
+    for y in 0..h*3/2 {
+        let row=if y<h {y} else {ref.height+y-h}
+        for x in 0..w {
+            let actual=bytes[y*w+x].to_u64()
+            let expected=ref.source[row*ref.stride+x].to_u64()
+            if actual!=expected {
+                different+=1
+                worst=std.num.max(worst,std.num.max(actual,expected)-std.num.min(actual,expected))
+            }
+        }
+    }
+    let crc=std.hash.crc32c(bytes)
+    log("probe=nv12-pts-${v.pts}-bytes-${bytes.len()}-changed-$different-peak-$worst-crc-$crc")
+    different==0
+}

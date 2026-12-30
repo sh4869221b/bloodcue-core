@@ -1,0 +1,71 @@
+namespace player
+
+// Portable harness for the same host parser as Windows. The two color
+// fields are its only dependency on the platform's media-type wrapper.
+@derive(Copy)
+priv struct VideoColor {matrix:u32=0,range:u32=0}
+
+pub fn main() -> u8 needs {std.sys.Stdio} {
+    let data=std.sys.Stdio.read_all_bytes(96000000) ?? return 99u8
+    let d=data.view_of()
+    if d.len()<4 {return 98u8}
+    let split=std.bytes.load_u32_le(d,0).to_u64()+4
+    if split>d.len() {return 97u8}
+    let c=avc_config(d[4..split]) ?? return 96u8
+    let at=split
+    let st=AvcState {}
+    let bi=0u64
+    let frame=0u64
+    let multiple=0u64
+    let idrs=0u64
+    let marked=0u64
+    let origin=0u64
+    while at+12<=d.len() {
+        let n=std.bytes.load_u32_le(d,at).to_u64()
+        let pts=std.bytes.load_u64_le(d,at+4)
+        at+=12
+        if n>d.len()-at {return 95u8}
+        let unit=avc_access_unit(mut c,d[at..at+n]) ?? {
+            std.sys.Stdio.eprintln("header failed frame $frame pts $pts")
+            return 94u8
+        }
+        let desc=plan_avc(st,c,unit) ?? {
+            std.sys.Stdio.eprintln("DPB failed frame $frame pts $pts frame_num=${unit.header.frame} prev=${st.frame} changes=${unit.header.count}")
+            return 93u8
+        }
+        if unit.payload.len()%128!=0 || desc.pp[4].to_u64()!=desc.slot || unit.controls.len()!=10*unit.slices {return 92u8}
+        if unit.header.kind==1 {bi+=1}
+        if unit.slices>1 {multiple+=1}
+        if unit.header.idr {idrs+=1;origin=pts}
+        // These closed-GOP x264 fixtures use two field counts per frame.
+        if pts<origin || desc.top!=(2*(pts-origin)).to_i32() || desc.top!=desc.bottom {return 87u8}
+        let used=0u64
+        for i in 0..unit.slices {
+            let start=std.bytes.load_u32_le(unit.controls,i*10).to_u64()
+            let bytes=std.bytes.load_u32_le(unit.controls,i*10+4).to_u64()
+            if used!=start || bytes<4 || start+bytes>unit.payload.len() ||
+               unit.payload[start]!=0 || unit.payload[start+1]!=0 || unit.payload[start+2]!=1 {return 86u8}
+            used+=bytes
+        }
+        if used!=unit.payload.len() || desc.references&avc_mask(desc.slot)!=0 ||
+           st.slots[desc.slot].pending || desc.slot==st.shown {return 85u8}
+        if unit.header.adaptive {marked+=1}
+        commit_avc(mut st,desc,unit.header,pts)
+        if st.waiting>c.sequence.reorder {
+            let index=oldest_avc(st)
+            if index>=AVC_SLOTS || st.slots[index].pts!=frame {return 91u8}
+            display_avc(mut st,index)
+            frame+=1
+        }
+        at+=n
+    }
+    while st.waiting!=0 {
+        let index=oldest_avc(st)
+        if index>=AVC_SLOTS || st.slots[index].pts!=frame {return 90u8}
+        display_avc(mut st,index)
+        frame+=1
+    }
+    if at!=d.len() || frame==0 {return 89u8}
+    std.sys.Stdio.write_out("profile=${c.sequence.profile} frames=$frame b=$bi multi=$multiple idr=$idrs mmco=$marked refs=${c.sequence.refs} reorder=${c.sequence.reorder}\n") ?? return 88u8
+    0u8
+}

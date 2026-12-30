@@ -4,7 +4,7 @@ namespace player
 // Alpha masks are produced by DirectWrite, never a CPU UI bitmap.
 // The 24 constants describe coverage, geometry and NV12 colorimetry.
 priv const SCENE_PASS12:str=r#"
-#define SceneRoot "RootConstants(num32BitConstants=24,b0), DescriptorTable(SRV(t0,numDescriptors=2),visibility=SHADER_VISIBILITY_PIXEL), SRV(t2,visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0,filter=FILTER_MIN_MAG_MIP_LINEAR,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP,visibility=SHADER_VISIBILITY_PIXEL)"
+#define SceneRoot "RootConstants(num32BitConstants=24,b0), DescriptorTable(SRV(t0,numDescriptors=2),visibility=SHADER_VISIBILITY_PIXEL), SRV(t2,visibility=SHADER_VISIBILITY_PIXEL)"
 cbuffer Primitive : register(b0) {
     float4 extent;
     float4 tint;
@@ -16,7 +16,24 @@ cbuffer Primitive : register(b0) {
 Texture2DArray<float> luma : register(t0);
 Texture2DArray<float2> chroma : register(t1);
 ByteAddressBuffer ink : register(t2);
-SamplerState linearClamp : register(s0);
+
+// Use explicit plane coordinates. Each view contains exactly one slice,
+// with half as many UV samples per axis as Y. The CPU color reference
+// and the video shader must agree even at the last visible sample.
+float filteredY(float2 p, int2 hi) {
+    int2 a=int2(floor(p));
+    int2 b=min(hi,a+1);
+    float2 t=frac(p);
+    return lerp(lerp(luma.Load(int4(a,0,0)),luma.Load(int4(b.x,a.y,0,0)),t.x),
+                lerp(luma.Load(int4(a.x,b.y,0,0)),luma.Load(int4(b,0,0)),t.x),t.y);
+}
+float2 filteredUV(float2 p, int2 hi) {
+    int2 a=int2(floor(p));
+    int2 b=min(hi,a+1);
+    float2 t=frac(p);
+    return lerp(lerp(chroma.Load(int4(a,0,0)),chroma.Load(int4(b.x,a.y,0,0)),t.x),
+                lerp(chroma.Load(int4(a.x,b.y,0,0)),chroma.Load(int4(b,0,0)),t.x),t.y);
+}
 
 float4 scene_vertex(uint id : SV_VertexID) : SV_Position {
     float2 corner = float2(id==1 || id==4 || id==5, id==2 || id==3 || id==5);
@@ -41,10 +58,11 @@ float4 scene_pixel(float4 position : SV_Position) : SV_Target {
         // padding at the right or bottom. MPEG-2 left chroma siting.
         float2 p = crop.xy + saturate((q-shape.xy)/shape.zw)*crop.zw;
         float2 hi = crop.xy + crop.zw;
-        float2 yPos = clamp(p,crop.xy+0.5,hi-0.5);
-        float2 uvPos = clamp(p+float2(0.5,0),crop.xy+1,hi-1);
-        float y = luma.SampleLevel(linearClamp,float3(yPos/screen.zw,method.y),0)*255;
-        float2 uv = chroma.SampleLevel(linearClamp,float3(uvPos/screen.zw,method.y),0)*255-128;
+        float2 yPos = clamp(p-0.5,crop.xy,hi-1);
+        float2 uvMax = ceil(hi*0.5)-1;
+        float2 uvPos = clamp(p*0.5-float2(0.25,0.5),floor(crop.xy*0.5),uvMax);
+        float y = filteredY(yPos,int2(hi-1))*255;
+        float2 uv = filteredUV(uvPos,int2(uvMax))*255-128;
         y = (y-method.z)*method.w;
         return float4(saturate(y + float3(tint.x*uv.y,-dot(tint.yz,uv),tint.w*uv.x)),1);
     }

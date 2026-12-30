@@ -1,0 +1,111 @@
+"""Feed synthetic x264 pictures to Blood's production AVC parser on Linux.
+
+Only the test adapter uses ffprobe for container packet boundaries and an
+independent presentation order. No FFmpeg code or DLL goes into the apps.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def unpack(data, n):
+    offset = 0
+    while offset < len(data):
+        size = int.from_bytes(data[offset:offset+n], "big")
+        offset += n
+        if not size or size > len(data) - offset:
+            raise ValueError("Unexpected x264 NAL length")
+        yield data[offset:offset+size]
+        offset += size
+
+
+def pictures(path):
+    data = path.read_bytes()
+    raw = subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_packets",
+                                   "-show_entries", "packet=pts,size,pos", "-of", "json", path])
+    packets = json.loads(raw)["packets"]
+    rank = {value: i for i, value in enumerate(sorted(p["pts"] for p in packets))}
+    if len(rank) != len(packets):
+        raise ValueError("Duplicate fixture timestamps")
+    # Controlled MP4 files with one avcC box, one SPS and one PPS.
+    pos = data.index(b"avcC")
+    size = int.from_bytes(data[pos-4:pos], "big")
+    config = data[pos+4:pos+size-4]
+    if config[4:6] != b"\xff\xe1":
+        raise ValueError("Unexpected x264 header")
+    length = int.from_bytes(config[6:8], "big")
+    extra = config[8:8+length], next(unpack(config[9+length:], 2))
+    for annex in (False, True):
+        header = b"".join(b"\0\0\0\1" + nal for nal in extra) if annex else config
+        out = bytearray(struct.pack("<I", len(header)) + header)
+        for item in packets:
+            start = int(item["pos"])
+            packet = data[start:start+int(item["size"])]
+            if annex:
+                packet = b"".join(b"\0\0\1" + nal for nal in unpack(packet, 4))
+            out.extend(struct.pack("<IQ", len(packet), rank[item["pts"]]))
+            out.extend(packet)
+        yield "annex-b" if annex else "avcC", out
+
+
+def compile_parser(tmp):
+    app = tmp / "app"
+    app.mkdir()
+    (tmp / "workspace.blood").write_text('Workspace { toolchain: "0.0.26", members: ["app"] }\n')
+    (app / "package.blood").write_text('Package { name: "player", entry: "player.main", caps: [.Stdio] }\n')
+    for name in ("avc_color", "h264_headers", "h264_slices", "h264_dpb"):
+        shutil.copyfile(ROOT / "windows" / "playback" / (name + ".blood"), app / (name + ".blood"))
+    shutil.copyfile(Path(__file__).with_name("avc_assay.blood"), app / "main.blood")
+    subprocess.run([os.environ["BLOOD"], "build", "player.main", "--release", "--emit", "ir", "-o", "ir"],
+                   cwd=tmp, check=True)
+    binary = tmp / "avc"
+    subprocess.run([os.environ["ZIG"], "cc", "-target", "x86_64-linux-gnu", "-march=haswell", "-O2",
+                    "-Wno-override-module", *sorted((tmp / "ir").glob("*.ll")), "-o", binary], cwd=tmp, check=True)
+    return binary
+
+
+def verify(binary, path, profile, frames):
+    for packetization, stream in pictures(path):
+        result = subprocess.run([binary], input=stream, stdout=subprocess.PIPE, timeout=45)
+        if profile == 110:
+            if result.returncode != 96:
+                raise ValueError("High 10 must be rejected at header negotiation")
+            print(path.name, packetization, "rejected High 10")
+            continue
+        result.check_returncode()
+        row = result.stdout.decode().strip()
+        print(path.name, packetization, row, flush=True)
+        values = {k: int(v) for k, v in (pair.split("=") for pair in row.split())}
+        if (values["profile"] != profile or values["frames"] != frames or values["idr"] < 2
+                or (frames == 180 and values["multi"] != frames)
+                or (profile != 66 and not (values["b"] and values["mmco"]))):
+            raise ValueError("Unexpected AVC fixture coverage")
+
+
+def main(motion):
+    with tempfile.TemporaryDirectory(prefix="blood-avc-") as folder:
+        tmp = Path(folder)
+        binary = compile_parser(tmp)
+        for clip in (ROOT / "testdata/sync.mp4", ROOT / "testdata/hd60.mp4", motion):
+            verify(binary, clip, 100, 960)
+        for name, profile in (("baseline", 66), ("main", 77), ("high", 100), ("high10", 110)):
+            path = tmp / (name + ".mp4")
+            subprocess.run(["ffmpeg", "-nostdin", "-n", "-v", "error", "-f", "lavfi", "-i",
+                            "testsrc2=size=640x358:rate=60:duration=3", "-c:v", "libx264", "-threads", "1",
+                            "-pix_fmt", "yuv420p10le" if profile == 110 else "yuv420p", "-profile:v", name,
+                            "-x264-params", "slices=4:keyint=60:scenecut=0:ref=3", "-an", path], check=True)
+            verify(binary, path, profile, 180)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("motion", type=Path)
+    main(parser.parse_args().motion)

@@ -191,6 +191,9 @@ priv fn test_color12(app:App) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
     if pixels.len()==0 {return false}
     let checked=0u64
     let light=0u64
+    let worst=0u64
+    let errors=0u64
+    log("probe=nv12-layout-${src.width}-${src.height}-${src.stride}-${v.view.x}-${v.view.y}-${v.view.w}-${v.view.h}")
     let c=coefficients(v.color)
     for y in 2..v.view.h.to_u64()-2 {
         let row=y+v.view.y.to_u64()
@@ -207,16 +210,20 @@ priv fn test_color12(app:App) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
                 let expected=((word>>(8*k).to_u32())&255).to_u64()
                 let actual=pixels[offset+k].to_u64()
                 if actual>expected+1 || expected>actual+1 {
-                    log("probe=nv12-color-$x-$y-$k-$expected-$actual")
-                    return false
+                    let error=std.num.max(actual,expected)-std.num.min(actual,expected)
+                    if error>worst {
+                        worst=error
+                        log("probe=nv12-color-$x-$y-$k-$expected-$actual-y$luma-u${src.source[uv]}-v${src.source[uv+1]}")
+                    }
+                    errors+=1
                 }
             }
             if luma>80 {light+=1}
             checked+=1
         }
     }
-    log("probe=nv12-checked-$checked-light-$light")
-    checked>=10000 && light>20
+    log("probe=nv12-checked-$checked-light-$light-errors-$errors-max-$worst")
+    checked>=10000 && light>20 && errors==0
 }
 
 priv fn scene_pixels12(mut app:App) -> Vec<u8> needs {Win,Com,FrameRead,std.Unsafe} {
@@ -304,9 +311,13 @@ priv fn run_scene12(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,Frame
     if app.renderer!=.Native12 || !native_window(app.g) || app.g.fallback || !app.m.pending_demo {return false}
     if !compressed_probe(q) {log("probe=scene-avc");return false}
     if !test_frame12(mut app,q.media) {log("probe=scene-upload");return false}
-    if !size_player(mut app,1099,693) || !native_window(app.g) || !test_controls(app.s) ||
-        !test_color12(app) {log("probe=scene-color");return false}
-    if !scene_compare12(mut app) {log("probe=scene-pixels");return false}
+    let planes=equal_planes12(app.g,app.p.v,app.p.v.cpu)
+    if !planes {log("probe=scene-planes")}
+    if !size_player(mut app,1099,693) || !native_window(app.g) || !test_controls(app.s) {return false}
+    let color=test_color12(app)
+    if !color {log("probe=scene-color")}
+    let pixels=scene_compare12(mut app)
+    if !pixels {log("probe=scene-pixels")}
     if !test_key(mut app,app.s.hwnd,122) || !app.m.full ||
        !test_key(mut app,app.s.hwnd,27) || app.m.full || !native_window(app.g) {log("probe=scene-fullscreen");return false}
     if !scene_window12(mut app,188,SETTINGS) {log("probe=scene-settings");return false}
@@ -330,5 +341,5 @@ priv fn run_scene12(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,Frame
     if !test_key(mut app,app.s.hwnd,32) || !advance_test(mut app,550) ||
         app.p.v.uploaded<=uploaded || app.p.t.media<=5*bloodcue.SECOND || swap_count(app.g)<=count {return false}
     log("contract=renderer-scene-recovery")
-    select_renderer(mut app,.D3D11)
+    planes && color && pixels && select_renderer(mut app,.D3D11)
 }

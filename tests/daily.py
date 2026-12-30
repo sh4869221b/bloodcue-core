@@ -90,7 +90,7 @@ def profile(root, product, *, renderer=None, audible=False):
     state.mkdir(parents=True)
     settings = dict(version=1, offline=True, comments=True, fps=60, muted=True)
     if renderer is not None:
-        if renderer not in ("D3D11", "D3D12"):
+        if renderer not in ("D3D11", "D3D12", "D3D12Native"):
             raise ValueError("Unexpected renderer")
         (state / "renderer.json").write_text(json.dumps(dict(version=1, renderer=renderer)), encoding="utf-8")
     if audible:
