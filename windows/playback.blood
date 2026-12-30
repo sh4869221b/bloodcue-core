@@ -141,6 +141,8 @@ priv fn change_rate(mut p: Playback, speed: bloodcue.SpeedPercent) -> bool needs
 /// Decode and align both streams without publishing a title, moving
 /// the live clock, or making a staged source voice audible.
 priv fn prepare_seek(mut p: Playback, mut g: Graphics, target: u64, positioned:bool) -> bool needs { Win, Com, std.Unsafe } {
+    let tracing=p.stats.trace && p.views.source!=""
+    let start=if tracing {std.perf.now_ns()} else {0u64}
     if p.audio_ok { drop_voice(mut p.a) }
     if p.t.state == .Ended { p.t.state = .Playing }
     p.dirty = true
@@ -156,6 +158,10 @@ priv fn prepare_seek(mut p: Playback, mut g: Graphics, target: u64, positioned:b
             p.t.source=.Wall
         }
     }
+    // Time whole phases, including any I/O they await. Individual read
+    // maxima alone cannot explain a seek through a long video preroll.
+    let picture=if tracing {std.perf.now_ns()} else {0u64}
+    let uploaded=p.v.uploaded
     // Drain decoder preroll in bounded batches before starting the voice.
     for i in 0..128u64 {
         if !frame(mut p.v,mut g,target) { return false }
@@ -164,6 +170,9 @@ priv fn prepare_seek(mut p: Playback, mut g: Graphics, target: u64, positioned:b
         } else if picture_pending(p.v) || p.v.eof || (p.v.ready && p.v.pts >= target) { break }
     }
     if !p.v.ready || (p.v.path is .Native12 && !native_seek_ready(p.v,target)) {return false}
+    if tracing {
+        log("event=stream_prime target=$target audio_us=${(picture-start)/1000} picture_us=${(std.perf.now_ns()-picture)/1000} uploads=${p.v.uploaded-uploaded}")
+    }
     p.t.source = if p.audio_ok && p.a.count > 0 { .Voice } else { .Wall }
     // Publish the new comment time before the next render, even on pause.
     p.stats.comment_ms = target/10000
