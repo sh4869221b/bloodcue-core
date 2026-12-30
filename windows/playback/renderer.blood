@@ -1,0 +1,64 @@
+namespace player
+
+// Both legacy preference files reject unknown fields. An opt-in experimental
+// presenter must not make either file unreadable when returning to a release.
+@derive(Copy,Eq)
+priv enum Renderer { D3D11, D3D12 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct RendererFile {version:u64, renderer:str}
+
+priv fn renderer_name(value:Renderer) -> str {
+    match value {.D3D11=>"D3D11",.D3D12=>"D3D12"}
+}
+priv fn renderer_json(value:Renderer) -> str {
+    std.json.encode(RendererFile {version:1,renderer:renderer_name(value)})
+}
+priv fn load_renderer(mut doc:Document) -> Renderer {
+    if doc.raw=="" || !doc.writable {return .D3D11}
+    if (try std.json.decode<RendererFile>(doc.raw)) is .Ok(value) && value.version==1 {
+        if value.renderer=="D3D12" {return .D3D12}
+        if value.renderer=="D3D11" {return .D3D11}
+    }
+    doc.writable=false
+    .D3D11
+}
+priv fn active_renderer(g:Graphics) -> Renderer {
+    if g.dx12.device!=0 {.D3D12} else {.D3D11}
+}
+priv fn renderer_status(g:Graphics) -> str {
+    let driver=if g.warp {" (WARP)"} else {""}
+    let mode=if g.fallback {"  ·  D3D12 から自動切替"} else {""}
+    "使用中   ${renderer_name(active_renderer(g))}$driver$mode"
+}
+priv fn log_renderer(g:Graphics,reason:str) needs {Win} {
+    let active=renderer_name(active_renderer(g))
+    let requested=if g.fallback {"D3D12"} else {active.clone()}
+    log("renderer=$active requested=$requested fallback=${g.fallback} reason=$reason warp=${g.warp}")
+}
+
+test "renderer opt-in is separate, strict and defaults to D3D11" {
+    let doc=Document {writable:true}
+    assert load_renderer(mut doc)==.D3D11 && doc.writable
+    for value in [Renderer.D3D12, Renderer.D3D11] {
+        doc.raw=renderer_json(value)
+        assert load_renderer(mut doc)==value && doc.writable
+    }
+    for raw in ["{","{}",r#"{"version":1,"renderer":"Other"}"#,r#"{"version":2,"renderer":"D3D12"}"#,
+                r#"{"version":1,"renderer":"D3D12","unknown":true}"#,r#"{"version":1,"renderer":"D3D12","renderer":"D3D11"}"#] {
+        let bad=Document {raw:raw.clone(),writable:true}
+        assert load_renderer(mut bad)==.D3D11 && !bad.writable && bad.raw==raw
+    }
+    assert renderer_status(Graphics {fallback:true}).contains("D3D11")
+}
+
+// A completed shader submission, a DXGI present and a freshly decoded
+// picture are different observations. Record all three next to the same
+// video PTS. Neither DXGI nor an audio clock proves a monitor scanout.
+priv fn trace_display(g:Graphics,p:Playback) needs {Win,Com,std.Unsafe} {
+    let count:[u32;1]=[0]
+    let ok=Com.index(slot(g.swap,17),g.swap,mut count)>=0
+    let completed=if g.dx12.device!=0 {completed12(g.dx12)} else {0u64}
+    log("display=${renderer_name(active_renderer(g))} dxgi_ok=$ok dxgi_presents=${count[0]} dx12_completed=$completed uploaded=${p.v.uploaded} video_ms=${p.v.pts/10000} media_ms=${p.t.media/10000}")
+}

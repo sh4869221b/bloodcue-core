@@ -1,6 +1,11 @@
 namespace player
 
 priv fn draw_main(mut app:App,now:u64) -> bool needs { Win,Com,std.Unsafe } {
+    if draw_scene(mut app,now) {return true}
+    recover_renderer(mut app,"draw") && draw_scene(mut app,now)
+}
+
+priv fn draw_scene(mut app:App,now:u64) -> bool needs {Win,Com,std.Unsafe} {
     let start=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
     if !app.m.full {
         let library=library_control(app.s.focus)
@@ -58,7 +63,12 @@ priv fn draw_main(mut app:App,now:u64) -> bool needs { Win,Com,std.Unsafe } {
     else if preview!="" {hover_image(app.s,preview,app.images)}
     else if app.s.hot!=SEEK {tooltip(mut app.s,now)}
     if !finish_frame(mut app.s,app.g,start,mut app.p.stats.cost) {return false}
-    if ready && !app.start_pending { rendered(mut app.p) }
+    if ready && !app.start_pending {
+        if app.p.stats.trace && app.g.target is .SwapChain && std.perf.now_ns()>=app.p.stats.next_report {
+            trace_display(app.g,app.p)
+        }
+        rendered(mut app.p)
+    }
     app.last_frame=now
     true
 }

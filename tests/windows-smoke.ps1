@@ -71,8 +71,13 @@ try {
 Write-Output 'probe=packaged-icon-and-version-ok'
 
 function Invoke-PlayerTrial {
-    param([string]$Movie, [string]$Speed, [int]$ExpectedCues, [string]$Name)
+    param([string]$Movie, [string]$Speed, [int]$ExpectedCues, [string]$Name, [switch]$Direct12)
     $profile = Join-Path $trial $Name
+    if ($Direct12) {
+        $folder = Join-Path $profile $state
+        [void][IO.Directory]::CreateDirectory($folder)
+        '{"version":1,"renderer":"D3D12"}' | Set-Content -LiteralPath (Join-Path $folder 'renderer.json') -Encoding utf8
+    }
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = Join-Path $dest "BloodCue$label.exe"
     $start.WorkingDirectory = $dest
@@ -100,6 +105,17 @@ function Invoke-PlayerTrial {
             Write-Output $trace
             throw "Player failed $Name, exit code $($p.ExitCode)"
         }
+        $mode = if ($Direct12) { 'D3D12' } else { 'D3D11' }
+        $backends = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^renderer=' })
+        $display = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^display=' })
+        foreach ($line in $backends) { Write-Output "$Name $line" }
+        if ($backends.Count -ne 1 -or $backends[0] -cnotmatch "^renderer=$mode requested=$mode fallback=false reason=startup " -or
+            $display.Count -lt 2 -or $display[-1] -cnotmatch "^display=$mode dxgi_ok=true dxgi_presents=(\d+) dx12_completed=(\d+) " -or
+            [long]$Matches[1] -lt 3 -or ($Direct12 -and [long]$Matches[2] -lt 3)) {
+            Write-Output $trace
+            throw "Missing actual $mode rendering or DXGI progress in $Name"
+        }
+        Write-Output "$Name $($display[-1])"
         $rows = @($trace -split '\r?\n' | Where-Object { $_ -match '^event=tick ' })
         if ($rows.Count -lt 2) { throw "No presentation ticks $Name" }
         $values = @{}
@@ -134,6 +150,7 @@ function Invoke-PlayerTrial {
     }
 }
 
+Invoke-PlayerTrial -Movie '' -Speed '1' -ExpectedCues 12 -Name 'demo-d3d12' -Direct12
 & python (Join-Path $PSScriptRoot 'packaged_dialogs.py') --exe $binary --product $label
 if ($LASTEXITCODE -ne 0) { throw 'Shipped window playback check failed.' }
 

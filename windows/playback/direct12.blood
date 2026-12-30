@@ -1,0 +1,209 @@
+namespace player
+
+// Windows x64. Decode and compose on the existing native D3D11 device.
+// The final pass draws that BGRA8 image on a DIRECT queue on the same
+// adapter. No CPU staging, video format change or D3D11On12 device.
+priv const IID_ID3D11Device5:Guid=Guid {a:0x45dfa0e78ffde202,b:0xa05e1b8037e8019e}
+priv const IID_ID3D11DeviceContext4:Guid=Guid {a:0x4c33f58c917600da,b:0x24fa90b3153ed898}
+priv const IID_ID3D11Fence:Guid=Guid {a:0x4bb71df7affde9d1,b:0x80ab1d25460f348a}
+priv const IID_IDXGIFactory2:Guid=Guid {a:0x4c48e07250c83a1c,b:0xd0a636fa3036b087}
+priv const IID_IDXGISwapChain3:Guid=Guid {a:0x4ab0f1f894d99bdb,b:0xb1da0e17a07d36b2}
+priv const IID_ID3D12Device5:Guid=Guid {a:0x4b802fea8b4f173b,b:0x5db91a190743588f}
+priv const IID_ID3D12Fence:Guid=Guid {a:0x4b91c4d80a753dcf,b:0x765ad9605abef6ad}
+priv const IID_ID3D12CommandQueue:Guid=Guid {a:0x4c225d7e0ec870a6,b:0xed1676e0aa5bfc8c}
+priv const IID_ID3D12Resource:Guid=Guid {a:0x4059a72e696442be,b:0xad0f04985c5b79bc}
+priv const IID_ID3D12CommandAllocator:Guid=Guid {a:0x4b09af596102dee4,b:0x249bf0734db499b9}
+priv const IID_ID3D12GraphicsCommandList:Guid=Guid {a:0x4185ac1b5b160d0f,b:0x55a4a542aeb3a88b}
+priv const IID_ID3D12PipelineState:Guid=Guid {a:0x4c6ff624765a30f3,b:0x45246248e9ac28a8}
+priv const IID_ID3D12RootSignature:Guid=Guid {a:0x4ee872dfc54a6b66,b:0x149242a146a9e58b}
+priv const IID_ID3D12DescriptorHeap:Guid=Guid {a:0x4f49616c8efb471d,b:0x51fa63b77b12f790}
+
+priv const BGRA8:u32=87
+priv const DX_COMMON:u32=0
+priv const DX_RENDER_TARGET:u32=4
+priv const DX_PIXEL_RESOURCE:u32=128
+
+priv struct Direct12 {
+    module:u64=0
+    device:u64=0
+    device11:u64=0
+    context11:u64=0
+    queue:u64=0
+    fence11:u64=0
+    ready:u64=0
+    done:u64=0
+    event:u64=0
+    root:u64=0
+    pipeline:u64=0
+    srv:u64=0
+    rtv:u64=0
+    source:u64=0
+    allocator:u64=0
+    buffers:[u64;2]=[0,0]
+    lists:[u64;2]=[0,0]
+}
+
+priv fn release_frames12(mut d:Direct12) needs {Com,std.Unsafe} {
+    for i in 0..2u64 {
+        release(d.lists[i])
+        release(d.buffers[i])
+        d.lists[i]=0
+        d.buffers[i]=0
+    }
+    release(d.allocator)
+    release(d.source)
+    d.allocator=0
+    d.source=0
+}
+
+priv fn close_direct12(mut d:Direct12) needs {Win,Com,std.Unsafe} {
+    release_frames12(mut d)
+    release(d.rtv)
+    release(d.srv)
+    release(d.pipeline)
+    release(d.root)
+    release(d.fence11)
+    release(d.ready)
+    release(d.done)
+    if d.event!=0 {let _=Win.shut(d.event)}
+    release(d.queue)
+    release(d.context11)
+    release(d.device11)
+    release(d.device)
+    if d.module!=0 {let _=Win.dll_free(d.module)}
+    d=Direct12 {}
+}
+
+priv fn matching_adapter(device:u64) -> u64 needs {Com,std.Unsafe} {
+    let dx=query(device,IID_IDXGIDevice1)
+    if dx==0 {return 0}
+    defer {release(dx)}
+    let adapter:[u64;1]=[0]
+    if Com.out(slot(dx,7),dx,mut adapter)<0 {return 0}
+    adapter[0]
+}
+
+// DXGI requires the D3D12 command queue (or the native D3D11 device
+// during recovery). Never attach two flip-model swap chains to one HWND.
+priv fn swap_for_window(adapter:u64,owner:u64,hwnd:u64,w:u32,h:u32) -> u64 needs {Win,Com,std.Unsafe} {
+    let factory:[u64;1]=[0]
+    if failed(Com.query(slot(adapter,6),adapter,IID_IDXGIFactory2,mut factory),"DXGI-factory") {return 0}
+    let f=factory[0]
+    defer {release(f)}
+    // Two buffers, flip sequential, stretch, ignore alpha. Match the D3D11 path.
+    let desc:[u32;12]=[w,h,BGRA8,0,1,0,32,2,0,3,3,0]
+    let swap:[u64;1]=[0]
+    if failed(Com.swap_hwnd(slot(f,15),f,owner,hwnd,desc,0,0,mut swap),"DXGI-swap") {return 0}
+    swap[0]
+}
+
+// Close the unnamed NT handle immediately. Only the two COM resources
+// owned by this process live past the call.
+priv fn share_with_11(d:Direct12,object:u64,method:u64,iid:Guid) -> u64 needs {Win,Com,std.Unsafe} {
+    let handle:[u64;1]=[0]
+    let out:[u64;1]=[0]
+    if failed(Com.dx_handle(slot(d.device,31),d.device,object,0,0x10000000,0,mut handle),"D3D12-share") {return 0}
+    defer {let _=Win.shut(handle[0])}
+    if failed(Com.dx_open(slot(d.device11,method),d.device11,handle[0],iid,mut out),"D3D11-open") {return 0}
+    out[0]
+}
+
+priv fn init_direct12(mut d:Direct12,adapter:u64,dev:u64,ctx:u64) -> bool needs {Win,Com,std.Unsafe} {
+    // D3D12Device5 provides RemoveDevice for a failed in-flight submission.
+    // The descriptor return ABI below is specific to Windows x64.
+    if TARGET_ARM64 {return false}
+    d.module=Win.load_dll(wide("d3d12.dll"),0,0x800)
+    if d.module==0 {return false}
+    let create=Win.proc_address(d.module,"D3D12CreateDevice\0")
+    let p:[u64;1]=[0]
+    if create==0 || failed(Com.dx_device(create,adapter,0xb000,IID_ID3D12Device5,mut p),"D3D12-device") {return false}
+    let device=p[0]
+    d.device=device
+    d.device11=query(dev,IID_ID3D11Device5)
+    d.context11=query(ctx,IID_ID3D11DeviceContext4)
+    if d.device11==0 || d.context11==0 {return false}
+    if failed(Com.dx_create(slot(device,8),device,[0,0,0,0],IID_ID3D12CommandQueue,mut p),"D3D12-queue") {return false}
+    d.queue=p[0]
+    if failed(Com.dx_fence(slot(device,36),device,0,1,IID_ID3D12Fence,mut p),"D3D12-shared-fence") {return false}
+    d.ready=p[0]
+    d.fence11=share_with_11(d,d.ready,67,IID_ID3D11Fence)
+    if d.fence11==0 || failed(Com.dx_fence(slot(device,36),device,0,0,IID_ID3D12Fence,mut p),"D3D12-fence") {return false}
+    d.done=p[0]
+    d.event=Win.create_event(0,0,0,0)
+    if d.event==0 || !make_pipeline12(mut d) {return false}
+    if failed(Com.dx_create(slot(device,14),device,[0,1,1,0],IID_ID3D12DescriptorHeap,mut p),"D3D12-SRV") {return false}
+    d.srv=p[0]
+    if failed(Com.dx_create(slot(device,14),device,[2,2,0,0],IID_ID3D12DescriptorHeap,mut p),"D3D12-RTV") {return false}
+    d.rtv=p[0]
+    true
+}
+
+// D3D12_RESOURCE_DESC for a shared, single-mip Texture2D. The image
+// alternates between D3D11/Direct2D writes and D3D12 shader reads.
+priv fn shared_desc12(w:u32,h:u32) -> [u64;7] {
+    [3,0,w.to_u64(),pair(h,0x10001),pair(BGRA8,1),0,0x21]
+}
+priv fn create_frames12(mut d:Direct12,swap:u64,w:u32,h:u32) -> u64 needs {Win,Com,std.Unsafe} {
+    let dev=d.device
+    let p:[u64;1]=[0]
+    if failed(Com.dx_texture(slot(dev,27),dev,[1,0,0,1,1],1,shared_desc12(w,h),DX_COMMON,0,
+        IID_ID3D12Resource,mut p),"D3D12-BGRA") {return 0}
+    d.source=p[0]
+    let write_srv=heap_start(d.srv,9)
+    let read_srv=heap_start(d.srv,10)
+    let rtv=heap_start(d.rtv,9)
+    let step=Com.dx_increment(slot(dev,15),dev,2).to_u64()
+    if write_srv==0 || read_srv==0 || rtv==0 || step==0 {return 0}
+    Com.dx_view(slot(dev,18),dev,d.source,0,write_srv)
+    if failed(Com.out_guid(slot(dev,9),dev,0,IID_ID3D12CommandAllocator,mut p),"D3D12-allocator") {return 0}
+    d.allocator=p[0]
+    // Immutable lists, one per physical buffer. Rebuild only on resize.
+    for i in 0..2u64 {
+        if failed(Com.out_guid(slot(swap,9),swap,i.to_u32(),IID_ID3D12Resource,mut p),"D3D12-back") {return 0}
+        d.buffers[i]=p[0]
+        let cpu=rtv+i*step
+        Com.dx_view(slot(dev,20),dev,d.buffers[i],0,cpu)
+        if failed(Com.dx_list(slot(dev,12),dev,0,0,d.allocator,d.pipeline,IID_ID3D12GraphicsCommandList,mut p),"D3D12-list") {return 0}
+        d.lists[i]=p[0]
+        if !record_frame12(d,d.lists[i],d.buffers[i],cpu,read_srv,w,h) {return 0}
+    }
+    share_with_11(d,d.source,48,IID_ID3D11Texture2D)
+}
+
+priv fn completed12(d:Direct12) -> u64 needs {Com,std.Unsafe} {
+    Com.dx_word(slot(d.done,8),d.done)
+}
+priv fn wait_for_draw12(d:Direct12,serial:u64) -> bool needs {Win,Com,std.Unsafe} {
+    if failed(Com.dx_sync(slot(d.queue,14),d.queue,d.done,serial),"D3D12-Signal") {return false}
+    if completed12(d)<serial {
+        if failed(Com.dx_event(slot(d.done,9),d.done,serial,d.event),"D3D12-event") {return false}
+        if Win.wait(d.event,1500)!=0 {log("error=D3D12-wait");return false}
+    }
+    // UINT64_MAX signals a removed device, not a completed frame.
+    completed12(d)==serial
+}
+
+// A single shared image deliberately limits this experiment to one
+// outstanding draw. Never put a wait on the decoder's immediate context.
+// Drain the D3D12 draw before the next write, resize, teardown or readback.
+priv fn submit_frame12(d:Direct12,swap:u64) -> bool needs {Win,Com,std.Unsafe} {
+    let index=Com.dx_index(slot(swap,36),swap).to_u64()
+    let last=completed12(d)
+    if index>=2 || last>=std.u64.MAX-1 {return false}
+    let serial=last+1
+    if failed(Com.dx_sync(slot(d.context11,147),d.context11,d.fence11,serial),"D3D11-Signal") {return false}
+    Com.begin(slot(d.context11,111),d.context11) // ID3D11DeviceContext::Flush
+    if failed(Com.dx_sync(slot(d.queue,15),d.queue,d.ready,serial),"D3D12-Wait") {return false}
+    Com.dx_array(slot(d.queue,10),d.queue,1,[d.lists[index]])
+    if wait_for_draw12(d,serial) {return true}
+    // The UI may be about to destroy the chain. Cancel work which could
+    // still be referencing our lists or textures before releasing them.
+    Com.begin(slot(d.device,58),d.device)
+    false
+}
+
+test "the shared texture retains the full client dimensions in BGRA8" {
+    let desc=shared_desc12(1919,1079)
+    assert desc[2]==1919 && desc[3]==pair(1079,65537)
+    assert desc[4]==pair(87,1) && desc[6]==0x21
+}

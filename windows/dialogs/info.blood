@@ -169,7 +169,7 @@ priv fn draw_info(mut d:Dialog,app:App,b:Rect) needs {Com,std.Unsafe} {
         fit_label(mut d.s,commit,COMMIT_ID,13.0,t.text,false)
         hit(mut d.s,40016,commit,COMMIT_ID,false)
         option_title(mut d.s,y+162.0,"再生方式と対応形式")
-        option_hint(mut d.s,y+194.0,"Media Foundation   ·   D3D11 / D2D   ·   XAudio2   ·   WSOLA")
+        option_hint(mut d.s,y+194.0,"Media Foundation   ·   D2D → ${renderer_name(active_renderer(app.g))}   ·   XAudio2   ·   WSOLA")
         option_hint(mut d.s,y+219.0,"MP4・M4V・MOV ほか   Windows のデコーダーに依存します")
         option_hint(mut d.s,y+259.0,"Blood 0.0.26   ·   pkg/regex   ·   Zig 0.14.1")
         primary(mut d.s,DETAILS,rect(22.0,y+309.0,175.0,37.0),"診断情報を表示")
@@ -181,7 +181,7 @@ priv fn info_action(app:App,mut d:Dialog,id:u64) needs {Win} {
         show_notice(mut d,id)
     } else if id==DETAILS || id==INFO_REFRESH {
         d.notice=0
-        d.detail=diagnostic_text(app.m.diagnostics,Win.ticks(),os_build())
+        d.detail=diagnostic_text(app.m.diagnostics,Win.ticks(),"${os_build()}   ·   描画 ${renderer_status(app.g)}")
         d.more=true
         d.s.scroll=0
         d.s.focus=INFO_REFRESH

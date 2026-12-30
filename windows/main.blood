@@ -13,6 +13,8 @@ priv struct App {
     p:Playback=Playback {}
     sources:SourceJobs=SourceJobs {}
     picker:Picker=Picker {}
+    renderer_file:Document=Document {}
+    renderer:Renderer=.D3D11
     preferences:Document=Document {}
     shelf:WatchLibrary=WatchLibrary {}
     images:Images=Images {}
@@ -111,7 +113,9 @@ priv fn setup(mut app: App, q: Launch)
     if !app.positions.file.writable {tell(mut app.m,"ウィンドウ位置の記録を読み込めないため、上書きしません",true)}
     let _=recall_box(app.positions,app.s.hwnd,0)
     apply_theme(mut app.s,current_theme(appearance(app.m.config)))
-    if !graphics(app.s.hwnd,mut app.g) { fail .Graphics }
+    app.renderer_file=open_doc(join_path(q.profile,"renderer.json"),1024)
+    app.renderer=load_renderer(mut app.renderer_file)
+    if !graphics(app.s.hwnd,mut app.g,app.renderer) { fail .Graphics }
     app.live=open_region(app.s.hwnd)
     start_source(mut app,q)
     open_account(mut app,q.demo)

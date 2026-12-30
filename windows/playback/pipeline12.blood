@@ -1,0 +1,116 @@
+namespace player
+
+// The input is already composed at client resolution (including Japanese
+// glyphs, comments and the scaled video). Sample exact texels. No filtering,
+// blending, gamma adjustment, extra scaling or alpha premultiplication.
+priv const FINAL_PASS:str=r#"
+#define FinalRoot "DescriptorTable(SRV(t0), visibility=SHADER_VISIBILITY_PIXEL)"
+Texture2D<float4> frame : register(t0);
+float4 vertex(uint id : SV_VertexID) : SV_Position {
+    return float4(id == 1 ? 3.0 : -1.0, id == 2 ? -3.0 : 1.0, 0.0, 1.0);
+}
+float4 pixel(float4 position : SV_Position) : SV_Target {
+    return frame.Load(int3(position.xy, 0));
+}
+"#
+
+priv fn shader_blob(compile:u64,entry:str,profile:str) -> u64 needs {Win,Com} {
+    let p:[u64;1]=[0]
+    if failed(Com.dx_compile(compile,FINAL_PASS,FINAL_PASS.len(),0,0,0,"$entry\0","$profile\0",0,0,mut p,0),profile) {return 0}
+    p[0]
+}
+
+// D3D12_GRAPHICS_PIPELINE_STATE_DESC, x64, 656 bytes. Each word
+// holds either a pointer, a SIZE_T, or two adjacent little-endian DWORDs.
+priv fn final_pipeline(root:u64,vs:u64,vs_len:u64,ps:u64,ps_len:u64) -> [u64;82] {
+    let desc:[u64;82]=[0;82]
+    desc[0]=root
+    desc[1]=vs
+    desc[2]=vs_len
+    desc[3]=ps
+    desc[4]=ps_len
+    // BlendState.RenderTarget[0..7] at offset 128. ONE, ZERO, ADD, NOOP,
+    // all channels enabled. IndependentBlendEnable and BlendEnable are zero.
+    for i in 0..8u64 {
+        let at=16+5*i
+        desc[at+1]=pair(2,1)
+        desc[at+2]=pair(1,2)
+        desc[at+3]=pair(1,1)
+        desc[at+4]=pair(4,15)
+    }
+    desc[56]=pair(0xffffffff,3) // SampleMask, SOLID
+    desc[57]=1                 // CULL_NONE
+    desc[59]=pair(0,1)         // DepthClipEnable
+    // Depth and stencil disabled. Use valid comparison and stencil enums.
+    desc[63]=8
+    desc[64]=pair(0xffff,1)
+    desc[65]=pair(1,1)
+    desc[66]=pair(8,1)
+    desc[67]=pair(1,1)
+    desc[68]=8
+    desc[71]=pair(0,3)         // TRIANGLE
+    desc[72]=pair(1,BGRA8)     // one render target
+    desc[77]=1                 // single sample
+    desc
+}
+
+priv fn make_pipeline12(mut d:Direct12) -> bool needs {Win,Com,std.Unsafe} {
+    let module=Win.load_dll(wide("d3dcompiler_47.dll"),0,0x800)
+    if module==0 {return false}
+    defer {let _=Win.dll_free(module)}
+    let compile=Win.proc_address(module,"D3DCompile\0")
+    if compile==0 {return false}
+    let signature=shader_blob(compile,"FinalRoot","rootsig_1_0")
+    if signature==0 {return false}
+    defer {release(signature)}
+    let p:[u64;1]=[0]
+    let dev=d.device
+    if failed(Com.dx_root(slot(dev,16),dev,0,Com.dx_word(slot(signature,3),signature),
+        Com.dx_word(slot(signature,4),signature),IID_ID3D12RootSignature,mut p),"D3D12-root") {return false}
+    d.root=p[0]
+    let vs=shader_blob(compile,"vertex","vs_5_0")
+    if vs==0 {return false}
+    defer {release(vs)}
+    let ps=shader_blob(compile,"pixel","ps_5_0")
+    if ps==0 {return false}
+    defer {release(ps)}
+    let desc=final_pipeline(d.root,Com.dx_word(slot(vs,3),vs),Com.dx_word(slot(vs,4),vs),
+        Com.dx_word(slot(ps,3),ps),Com.dx_word(slot(ps,4),ps))
+    if failed(Com.dx_pipeline(slot(dev,10),dev,desc,IID_ID3D12PipelineState,mut p),"D3D12-pipeline") {return false}
+    d.pipeline=p[0]
+    true
+}
+
+priv fn heap_start(heap:u64,index:u64) -> u64 needs {Com,std.Unsafe} {
+    // On Windows x64 these COM methods return an aggregate via an
+    // implicit result pointer following 'this', even for one UINT64.
+    let value:[u64;1]=[0]
+    let _=Com.dx_descriptor(slot(heap,index),heap,mut value)
+    value[0]
+}
+priv fn transition12(resource:u64,before:u32,after:u32) -> [u64;4] {
+    [0,resource,pair(0xffffffff,before),after.to_u64()]
+}
+priv fn record_frame12(d:Direct12,list:u64,back:u64,rtv:u64,srv:u64,w:u32,h:u32) -> bool needs {Win,Com,std.Unsafe} {
+    Com.dx_array(slot(list,26),list,1,transition12(back,DX_COMMON,DX_RENDER_TARGET))
+    Com.dx_array(slot(list,26),list,1,transition12(d.source,DX_COMMON,DX_PIXEL_RESOURCE))
+    Com.dx_signature(slot(list,30),list,d.root)
+    Com.dx_array(slot(list,28),list,1,[d.srv])
+    Com.dx_table(slot(list,32),list,0,srv)
+    Com.dx_viewport(slot(list,21),list,1,[0.0,0.0,w.to_f32(),h.to_f32(),0.0,1.0])
+    Com.dx_scissor(slot(list,22),list,1,[0,0,w,h])
+    Com.dx_targets(slot(list,46),list,1,[rtv],0,0)
+    Com.dx_topology(slot(list,20),list,4)
+    Com.dx_draw(slot(list,12),list,3,1,0,0)
+    Com.dx_array(slot(list,26),list,1,transition12(d.source,DX_PIXEL_RESOURCE,DX_COMMON))
+    Com.dx_array(slot(list,26),list,1,transition12(back,DX_RENDER_TARGET,DX_COMMON))
+    !failed(Com.unlock(slot(list,9),list),"D3D12-Close")
+}
+
+test "final pass uses a single unblended BGRA8 target with no depth or MSAA" {
+    let desc=final_pipeline(100,200,300,400,500)
+    assert desc[0]==100 && desc[1]==200 && desc[4]==500
+    assert desc[16]==0 && desc[20]==pair(4,15) && desc[62]==0
+    assert desc[71]==pair(0,3) && desc[72]==pair(1,87) && desc[77]==1
+    assert transition12(73,DX_RENDER_TARGET,DX_COMMON)==[0u64,73,0x4ffffffff,0]
+}
