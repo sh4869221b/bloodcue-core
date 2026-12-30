@@ -177,7 +177,7 @@ function Test-Product([string]$label, [string]$sha) {
     foreach ($step in 'select','unsupported','restart','restore') {
         $markers = @("contract=renderer-$step")
         if ($step -eq 'restart') {
-            $markers += @('contract=renderer-both-buffers-exact','contract=renderer-d3d11-d3d12-exact',
+            $markers += @('contract=renderer-seek-start','contract=renderer-both-buffers-exact','contract=renderer-d3d11-d3d12-exact',
                           'contract=renderer-fallback-and-resume')
         }
         Invoke-ContractTrial $exe $label $step 'Render' $markers

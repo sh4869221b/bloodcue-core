@@ -29,6 +29,7 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
     audio_deltas = []
     target = None
     landed = []
+    landed_audio = []
     jumps = 0
     for row in rows:
         if require_audio and row.get("event") == "tick" and int(row["underruns"]) != 0:
@@ -57,10 +58,15 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
                 or (renderer == "D3D12" and (not 0 < fence < 2**64-1 or (frames and fence <= frames[-1][1])))):
             raise ValueError(f"Invalid presentation {row}")
         if target is not None:
-            # Trace samples are 500 ms apart (1000 ms of content at 2x).
+            # Normally up to 500 ms between samples (1 s of content at
+            # 2x). A D3D12 seek additionally traces the very first image.
             if not target - 150 <= pts <= target + 1500:
                 raise ValueError("Seeked video did not reach the requested position")
+            if renderer == "D3D12" and row["voice"] == "true":
+                if row.get("seek_start") != "true" or media != target or not 0 <= target - pts <= 100:
+                    raise ValueError("D3D12 seek voice did not start at the first presented image")
             landed.append(pts)
+            landed_audio.append(audio - pts if row["voice"] == "true" else None)
             target = None
         frame = (present, fence, uploaded, pts, media, audio)
         frames.append(frame)
@@ -88,7 +94,8 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
     return dict(adapter=device["adapter"], warp=device["warp"], vendor_id=int(device.get("vendor_id", 0)),
                 device_id=int(device.get("device_id", 0)), dxgi_presents=frames[-1][0],
                 dx12_completed=frames[-1][1], display_samples=len(frames),
-                resumed_samples=len(resumed), post_seek_pts_ms=landed, audio_samples=len(audio_deltas),
+                resumed_samples=len(resumed), post_seek_pts_ms=landed, post_seek_audio_minus_pts_ms=landed_audio,
+                audio_samples=len(audio_deltas),
                 audio_minus_pts_ms=[min(audio_deltas), max(audio_deltas)] if audio_deltas else None)
 
 

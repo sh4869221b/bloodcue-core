@@ -112,9 +112,32 @@ priv fn select_renderer(mut app:App,desired:Renderer) -> bool needs {Win,Callbac
     doc.writable && load_renderer(mut doc)==desired && app.renderer==desired && active_renderer(app.g)==active
 }
 
+priv fn check_seek_start(mut app:App) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    if !attempt_seek(mut app,2*bloodcue.SECOND) || !app.p.seek_voice_pending || app.p.a.running {return false}
+    pause(mut app.p,true)
+    if !advance_test(mut app,120) || app.p.seek_voice_pending || app.p.a.running ||
+        app.p.t.state!=.Paused || app.p.t.media!=2*bloodcue.SECOND {return false}
+    pause(mut app.p,false)
+    let h=app.s.hwnd
+    let _=Win.show(h,6)
+    if !attempt_seek(mut app,3*bloodcue.SECOND) || !advance_test(mut app,250) ||
+        Win.minimized(h)==0 || app.p.seek_voice_pending || !app.p.a.running || app.p.t.media<=3*bloodcue.SECOND {return false}
+    let _=Win.show(h,9)
+    if !advance_test(mut app,130) || Win.minimized(h)!=0 {return false}
+    // Two requests in one pump must not briefly start the superseded voice.
+    if !attempt_seek(mut app,bloodcue.SECOND) || app.p.a.running ||
+        !attempt_seek(mut app,0) || !app.p.seek_voice_pending || app.p.a.running {return false}
+    let before=swap_count(app.g)
+    if !draw_main(mut app,Win.ticks()) || swap_count(app.g)<=before || app.p.t.media!=0 ||
+        app.p.seek_voice_pending || !app.p.a.running || active_renderer(app.g)!=.D3D12 {return false}
+    log("contract=renderer-seek-start")
+    true
+}
+
 priv fn render_restart(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
     if app.renderer!=.D3D12 || active_renderer(app.g)!=.D3D12 || app.g.fallback {return false}
     if !probe_audio_clock(mut app,q.media) {log("probe=render-audio-failed");return false}
+    if !check_seek_start(mut app) {log("probe=render-seek-start-failed");return false}
     if !contract_settings_resize(mut app) {log("probe=render-resize-failed");return false}
     if !contract_moving_windows(mut app) {log("probe=render-windows-failed");return false}
     if !contract_transport(mut app) {log("probe=render-transport-failed");return false}

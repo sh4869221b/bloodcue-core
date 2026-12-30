@@ -64,8 +64,9 @@ priv fn draw_scene(mut app:App,now:u64) -> bool needs {Win,Com,std.Unsafe} {
     else if app.s.hot!=SEEK {tooltip(mut app.s,now)}
     if !finish_frame(mut app.s,app.g,start,mut app.p.stats.cost) {return false}
     if ready && !app.start_pending {
+        let seek_start=app.g.target is .SwapChain && finish_seek_voice(mut app.p)
         if app.p.stats.trace && app.g.target is .SwapChain && std.perf.now_ns()>=app.p.stats.next_report {
-            trace_display(app.g,app.p)
+            trace_display(app.g,app.p,seek_start)
         }
         rendered(mut app.p)
     }

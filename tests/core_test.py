@@ -210,15 +210,26 @@ class Renderer(unittest.TestCase):
         rows = [f"renderer={mode} requested={mode} fallback=false reason=startup warp=false adapter=hardware"]
         for i in range(1, 6):
             if i == 4:
-                rows += ["event=seek media_ms=6500",
+                rows += ["event=seek media_ms=7000",
                          f"display={mode} dxgi_ok=true dxgi_presents=100 dx12_completed={100 if mode == 'D3D12' else 0} "
-                         "uploaded=87 video_ms=6990 media_ms=7000 voice=true audio_after_ms=7010 comment_ms=7000 comment_cues=12",
+                         "uploaded=87 video_ms=6990 media_ms=7000 voice=true audio_after_ms=7010 comment_ms=7000 comment_cues=12 "
+                         f"seek_start={str(mode == 'D3D12').lower()}",
                          "event=seek media_ms=2000"]
             fence = 30*i if mode == "D3D12" else 0
             rows.append(f"display={mode} dxgi_ok=true dxgi_presents={30*i} dx12_completed={fence} "
                         f"uploaded={28*i} video_ms={500*i-10} media_ms={500*i} "
-                        f"voice=true audio_after_ms={500*i+10} comment_ms={500*i} comment_cues=12")
+                        f"voice=true audio_after_ms={500*i+10} comment_ms={500*i} comment_cues=12 "
+                        f"seek_start={str(i == 4 and mode == 'D3D12').lower()}")
         return rows
+
+    def test_d3d12_first_seek_image_owns_the_new_audio_start(self):
+        good = self.playback()
+        self.assertEqual(renderer.inspect_trace(good, "D3D12")["post_seek_audio_minus_pts_ms"], [20, 20])
+        for old, new in (("seek_start=true", "seek_start=false"),
+                         ("event=seek media_ms=7000", "event=seek media_ms=6990"),
+                         ("video_ms=6990", "video_ms=6899")):
+            with self.subTest(field=old), self.assertRaisesRegex(ValueError, "first presented image"):
+                renderer.inspect_trace([row.replace(old, new) for row in good], "D3D12", require_audio=True)
 
     def test_only_the_first_image_can_precede_the_comment_track(self):
         data = self.playback("D3D11")

@@ -135,6 +135,11 @@ priv fn start_playback(mut app:App) needs { Win,Com,std.Unsafe } {
 }
 priv fn advance_player(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
     if app.start_pending || app.m.media=="" || app.p.t.state != .Playing {return}
+    if app.p.seek_voice_pending {
+        // Minimized windows deliberately skip Present but keep playing.
+        if Win.minimized(app.s.hwnd)==0 {return}
+        let _=finish_seek_voice(mut app.p)
+    }
     app.p.a.reads.clock.trace=app.p.stats.trace
     app.p.v.reads.clock.trace=app.p.stats.trace
     let had_voice=app.p.audio_ok && app.p.t.source==.Voice

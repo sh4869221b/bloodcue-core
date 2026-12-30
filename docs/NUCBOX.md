@@ -54,7 +54,7 @@ Select-String -Path $log -Pattern '^(renderer=|display=|video=|event=(tick|seek|
 ~~~
 
 - `renderer` が実際の方式、`requested` が起動時の希望です。`fallback=true` の `reason` は初期化が `init`、描画・提示が `draw`、リサイズが `resize` です。`adapter` は DXGI アダプター種別、`warp` は WARP による再試行の有無、`video=GPU/CPU` は動画処理の経路です。
-- `display` は提示直後のサンプルです。再生中に `dxgi_ok=true` で `dxgi_presents`、`uploaded`、`video_ms` が揃って進むかを見ます。`dx12_completed` は D3D12 の完了フェンス値で、D3D11 では 0 です。シークや一時停止の前後は区切って読みます。
+- `display` は提示直後のサンプルです。再生中に `dxgi_ok=true` で `dxgi_presents`、`uploaded`、`video_ms` が揃って進むかを見ます。`dx12_completed` は D3D12 の完了フェンス値で、D3D11 では 0 です。シークや一時停止の前後は区切って読みます。D3D12 ではシーク直後の最初の提示も記録します。音声ありの再生中は、表示中の主画面で最初の提示に続いて音声を再開すると `seek_start=true` になります。連続シークでは最後の移動先から再生されること、一時停止中は再生されないこと、最小化中は音声が継続することも確認します。
 - `media_ms` と `comment_ms` は描画に使った再生時刻とコメント時計です。`comment_cues` は描画側が読み込んだコメント数です。Local では最初の映像が同名コメントの読み込みより早いことがあります。0 件の間はコメント時計を評価せず、読み込み後に時刻と件数を確認します。`voice=true` のときに限り、`audio_after_ms` は提示後に読み取った XAudio2 の消費済みサンプルから推定したメディア時刻です。`audio_after_ms - video_ms` が正なら音声時計が先です。2 倍での値はメディア時間で、実時間の 2 倍に相当します。`underruns`、`p95_ms`、`peak_lag_ms` も確認します。ログだけではモニターの走査、スピーカーの遅延、聴感を確定できません。
 
 CI 成果物の `dist/frames/renderer-100.png` と `renderer-150.png` は、オフラインの同期デモを 5 秒で止めたときの D3D12 バックバッファーです。ダーク 100% とライト 150% の各条件で、合成元と D3D11 復帰後の画像に 1 バイトでも差がある場合は試験を失敗にします。これは検査用 EXE 内で行う比較です。デスクトップや実際の動画は撮影しません。

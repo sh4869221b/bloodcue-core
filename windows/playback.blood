@@ -43,6 +43,7 @@ priv struct Playback {
     audio_ok: bool = false
     dirty: bool = true
     seek_to_end: bool = false
+    seek_voice_pending: bool = false
     hw: u64 = 0
     pin: u64 = 0
 }
@@ -71,6 +72,7 @@ priv fn report(p: Playback, event: str) needs { Win } {
 }
 
 priv fn lose_audio(mut p: Playback) needs { Win, Com, std.Unsafe } {
+    p.seek_voice_pending=false
     retire_reader(mut p.retired,mut p.a.queue,mut p.a.reader)
     close_audio(mut p.a)
     p.audio_ok = false
@@ -99,7 +101,7 @@ priv fn tick(mut p: Playback) needs { Win, Com, std.Unsafe } {
 priv fn pause(mut p: Playback, paused: bool) needs { Win, Com, std.Unsafe } {
     let next = if paused { bloodcue.PlayState.Paused } else { bloodcue.PlayState.Playing }
     if p.t.state == next || p.t.state == .Ended { return }
-    if p.t.source == .Voice && !play_audio(mut p.a,!paused) { lose_audio(mut p) }
+    if p.t.source == .Voice && !play_audio(mut p.a,!paused && !p.seek_voice_pending) { lose_audio(mut p) }
     if paused { tick(mut p) }
     let now = p.t.media
     bloodcue.anchor(mut p.t,now,std.perf.now_ns())
@@ -164,11 +166,29 @@ priv fn prepare_seek(mut p: Playback, mut g: Graphics, target: u64) -> bool need
     true
 }
 priv fn prime_seek(mut p: Playback, mut g: Graphics, target: u64) -> bool needs { Win, Com, std.Unsafe } {
+    p.seek_voice_pending=false
     if !prepare_seek(mut p,mut g,target) {return false}
-    if p.t.source == .Voice && p.t.state != .Paused && !play_audio(mut p.a,true) { lose_audio(mut p) }
+    if p.t.source == .Voice && p.t.state == .Playing {
+        // A D3D12 draw may have to wait for the shared texture and for
+        // Present. Keep the primed voice stopped until the new image is
+        // submitted successfully, just as we do at initial movie startup.
+        if g.dx12.device!=0 {p.seek_voice_pending=true}
+        else if !play_audio(mut p.a,true) {lose_audio(mut p)}
+    }
+    if g.dx12.device!=0 && p.stats.trace {p.stats.next_report=0}
     update_title(p)
     report(p,"seek")
     true
+}
+
+// A second seek replaces the pending voice. A pause before the first
+// presentation wins. A recovered D3D11 chain can finish this same seek.
+priv fn finish_seek_voice(mut p:Playback) -> bool needs {Win,Com,std.Unsafe} {
+    if !p.seek_voice_pending {return false}
+    p.seek_voice_pending=false
+    if p.t.state!=.Playing || p.t.source!=.Voice {return false}
+    if !play_audio(mut p.a,true) {lose_audio(mut p);return false}
+    p.a.running
 }
 
 priv fn record_interval(mut s:Stats,now:u64,playing:bool) {

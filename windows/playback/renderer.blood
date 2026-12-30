@@ -73,7 +73,7 @@ test "renderer opt-in is separate, strict and defaults to D3D11" {
 // A completed shader submission, a DXGI present and a freshly decoded
 // picture are different observations. Record all three next to the same
 // video PTS. Neither DXGI nor an audio clock proves a monitor scanout.
-priv fn trace_display(g:Graphics,p:Playback) needs {Win,Com,std.Unsafe} {
+priv fn trace_display(g:Graphics,p:Playback,seek_start:bool) needs {Win,Com,std.Unsafe} {
     let count:[u32;1]=[0]
     let ok=Com.index(slot(g.swap,17),g.swap,mut count)>=0
     let completed=if g.dx12.device!=0 {completed12(g.dx12)} else {0u64}
@@ -88,5 +88,5 @@ priv fn trace_display(g:Graphics,p:Playback) needs {Win,Com,std.Unsafe} {
         let frames=std.num.min(played*p.a.speed/100,p.a.rendered)
         after=(p.a.base+ticks_at(frames,p.a.rate))/10000
     }
-    log("display=${renderer_name(active_renderer(g))} dxgi_ok=$ok dxgi_presents=${count[0]} dx12_completed=$completed uploaded=${p.v.uploaded} video_ms=${p.v.pts/10000} media_ms=${p.t.media/10000} voice=$voice audio_after_ms=$after comment_ms=${p.overlay.clock} comment_cues=${p.overlay.track.cues.len()}")
+    log("display=${renderer_name(active_renderer(g))} dxgi_ok=$ok dxgi_presents=${count[0]} dx12_completed=$completed uploaded=${p.v.uploaded} video_ms=${p.v.pts/10000} media_ms=${p.t.media/10000} voice=$voice audio_after_ms=$after comment_ms=${p.overlay.clock} comment_cues=${p.overlay.track.cues.len()} seek_start=$seek_start")
 }
