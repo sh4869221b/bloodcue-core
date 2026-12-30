@@ -391,6 +391,7 @@ priv extern service Callbacks {
     @c_symbol("bc_modal") fn modal_fn() -> std.ffi.CFn<fn(u64)>
     @c_symbol("bn_picker") fn picker_fn() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("bc_catalog") fn catalog_fn() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("bc_tree") fn tree_fn() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("bn_past") fn past_fn() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("bc_session") fn session_fn() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("bc_history") fn history_fn() -> std.ffi.CFn<fn(u64) -> u32>

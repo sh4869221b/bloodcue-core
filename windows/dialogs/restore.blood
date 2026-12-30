@@ -25,7 +25,7 @@ priv fn reader_choice(p:PlayerPreferences,enabled:bool,windows:[Dialog]) -> Play
         for d in windows {
             if d.close || d.visibility==.Temporary {continue}
             if d.section is .Comments(_) {next.show_comments=true}
-            if d.section is .Overview {next.show_overview=true}
+            if d.section is .Overview(_) {next.show_overview=true}
         }
     }
     next
@@ -57,11 +57,11 @@ priv fn restore_readers(mut app:App) needs {Win,Com,std.Unsafe} {
 test "remember the normal reading workspace only, including parked but not temporary windows" {
     let prior=PlayerPreferences {history:true,keep_audio:true,follow:false}
     let windows=[Dialog {section:.Comments(.Blocked),visibility:.Parked(false)},
-        Dialog {section:.Overview,visibility:.Temporary},Dialog {section:.Login},Dialog {section:.Settings(.General)}]
+        Dialog {section:.Overview(.Description),visibility:.Temporary},Dialog {section:.Login},Dialog {section:.Settings(.General)}]
     let next=reader_choice(prior,true,windows)
     assert next.remember_readers && next.show_comments && !next.show_overview
     assert next.history && next.keep_audio && !next.follow
-    let restored=reader_choice(next,true,[Dialog {section:.Overview,visibility:.Reopened(true)},Dialog {section:.Comments(.Timeline),close:true}])
+    let restored=reader_choice(next,true,[Dialog {section:.Overview(.Related),visibility:.Reopened(true)},Dialog {section:.Comments(.Timeline),close:true}])
     assert restored.show_overview && !restored.show_comments
     let disabled=reader_choice(restored,false,windows)
     assert !disabled.remember_readers && !disabled.show_comments && !disabled.show_overview

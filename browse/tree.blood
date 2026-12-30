@@ -1,0 +1,142 @@
+namespace browse
+
+/// The public Commons tree returns both first pages in one response. Later
+/// requests replace only the chosen side. Offsets refer to server slots,
+/// including entries for which Commons supplies no public metadata.
+pub const TREE_HOST: str = "public-api.commons.nicovideo.jp"
+pub const TREE_SIZE: u64 = 20
+pub const TREE_LIMIT: u64 = 1048576
+
+@derive(Copy, Eq, std.Json)
+pub enum TreeSide { Both, Parents, Children }
+
+@derive(Eq, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct TreeQuery {
+    id: str
+    side: TreeSide = .Both
+    page: u64 = 0
+}
+
+pub fn tree_path(q: TreeQuery) -> Option<str> {
+    if !bloodcue.valid_id(q.id) || q.id==DEMO_ID || q.page>PAGE_CAP {return .None}
+    let suffix=match q.side {
+        .Both => if q.page==0 {""} else {return .None}
+        .Parents => "/parents"
+        .Children => "/children"
+    }
+    let scope=if q.side==.Children {"&only_mine=0"} else {""}
+    .Some("/v1/tree/${q.id}/relatives$suffix?_offset=${q.page*TREE_SIZE}&_limit=$TREE_SIZE&with_meta=1&_sort=-id$scope")
+}
+
+@derive(std.Json)
+pub struct Work {
+    id: str = ""
+    title: str = "現在表示できない作品"
+    kind: str = ""
+    video: bool = false
+}
+
+@derive(std.Json)
+pub struct TreePage {
+    number: u64 = 0
+    total: u64 = 0
+    items: Vec<Work> = []
+}
+
+@derive(std.Json)
+pub struct Tree {
+    parents: TreePage = TreePage {}
+    children: TreePage = TreePage {}
+}
+
+pub fn tree_more(p: TreePage) -> bool {
+    p.number<PAGE_CAP && (p.number+1)*TREE_SIZE<p.total
+}
+
+priv fn global_id(id: str) -> bool {
+    if id.len()<3 || id.len()>22 || id==DEMO_ID {return false}
+    for i in 0..2u64 {
+        if id.byte(i)<'a' || id.byte(i)>'z' {return false}
+    }
+    numeric(id[2..id.len()],20)
+}
+
+/// Rebuild official links from the validated global ID. Never use watchURL,
+/// treeURL, thumbnail URLs or other addresses from the response.
+pub fn work_link(work: Work) -> str {
+    if !global_id(work.id) {return ""}
+    if work.video && bloodcue.valid_id(work.id) {return share(work.id,0)}
+    "https://commons.nicovideo.jp/works/${work.id}"
+}
+
+priv fn public_work(c: std.json.Cursor) -> Work fails {std.json.Bad} {
+    if !(c.kind()? is .Object) || !bloodcue.unique_fields(c)? {return Work {}}
+    let visibility=c.field("visibleStatus") ?? return Work {}
+    if (visibility.as_str() ?? "")!="visible" {return Work {}}
+    if c.opt_field("requireSensitiveMasking")? is .Some(mask) && (mask.as_bool() ?? true) {return Work {}}
+    let id=data_id(c,"globalId")
+    if !global_id(id) {return Work {}}
+    let kind=if c.opt_field("contentKind")? is .Some(k) {k.as_str() ?? ""} else {""}
+    let label=match kind {
+        "video" => if id.starts_with("ss") || id.starts_with("sc") {"ショート"} else {"動画"}
+        "live" => "生放送"
+        "illust" => "イラスト"
+        "manga" => "マンガ"
+        "3d" => "ニコニ立体"
+        "live_game" => "ニコ生ゲーム"
+        "commons" => {
+            let material=if c.opt_field("commonsMaterialKind")? is .Some(m) {m.as_str() ?? ""} else {""}
+            match material {
+                "declaration" => "コモンズ・ライセンス"
+                "image" => "コモンズ・画像素材"
+                "audio" => "コモンズ・音声素材"
+                "video" => "コモンズ・動画素材"
+                _ => "ニコニ・コモンズ"
+            }
+        }
+        _ => "作品"
+    }
+    let title=field(c,"title",256)
+    let video=kind=="video" && bloodcue.valid_id(id)
+    Work {id:id.clone(),title:if title=="" {id} else {title},kind:label,video}
+}
+
+priv fn tree_page(node: std.json.Cursor, number: u64) -> TreePage fails {std.json.Bad, Failure} {
+    if !bloodcue.unique_fields(node)? {fail Failure.Invalid}
+    let total=node.field("total")?.as_u64()?
+    if number>0 && number*TREE_SIZE>=total {fail Failure.Incomplete}
+    let rows=node.field("contents")?
+    let page=TreePage {number,total}
+    loop {
+        let .Some(row)=rows.next_elem()? else {break}
+        if page.items.len()>=TREE_SIZE || number*TREE_SIZE+page.items.len()>=total {fail Failure.Invalid}
+        page.items.push(public_work(row)?)
+    }
+    move page
+}
+
+priv fn parse_tree(q: TreeQuery, bytes: [u8]) -> Tree fails {std.json.Bad, Failure} {
+    if bytes.len()==0 || bytes.len()>TREE_LIMIT || q.page>PAGE_CAP ||
+        (q.side==.Both && q.page!=0) || !bloodcue.valid_id(q.id) {fail Failure.Invalid}
+    let raw=std.json.Cursor.new(bytes)
+    let .Some(root)=raw.next_doc()? else {fail Failure.Invalid}
+    if !raw.at_end() || !bloodcue.unique_fields(root)? {fail Failure.Invalid}
+    let meta=root.field("meta")?
+    if !bloodcue.unique_fields(meta)? {fail Failure.Invalid}
+    let status=meta.field("status")?.as_u64()?
+    if status!=200 {fail reason(status)}
+    let data=root.field("data")?
+    if !bloodcue.unique_fields(data)? {fail Failure.Invalid}
+    let tree=Tree {}
+    if q.side!=.Children {tree.parents=tree_page(data.field("parents")?,q.page)?}
+    if q.side!=.Parents {tree.children=tree_page(data.field("children")?,q.page)?}
+    move tree
+}
+
+pub fn decode_tree(q: TreeQuery, bytes: [u8]) -> Tree fails {Failure} {
+    try {parse_tree(q,bytes)?} catch {
+        std.json.Bad {..} => fail .Invalid
+        _ => ?
+    }
+}

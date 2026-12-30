@@ -1,0 +1,58 @@
+namespace player
+
+@derive(std.Json)
+priv enum TreeReply {
+    Found(browse.Tree)
+    Failed {reason:browse.Failure,delay:u64}
+}
+
+priv fn tree_failure(reason:browse.Failure) -> TreeReply {
+    .Failed {reason,delay:if reason==.Busy {RATE_FALLBACK_MS} else {0u64}}
+}
+
+priv fn tree_http_error(e:HttpFailure) -> TreeReply {
+    if e is .Retry {delay,..} {return .Failed {reason:browse_failure(e),delay}}
+    tree_failure(browse_failure(e))
+}
+
+priv fn tree_response(q:browse.TreeQuery,bytes:[u8]) -> TreeReply {
+    match try browse.decode_tree(q,bytes) {
+        .Ok(tree) => .Found(move tree)
+        .Err(reason) => tree_failure(reason)
+    }
+}
+
+/// Guest GET only, even for a signed-in player. The local demo never
+/// reaches WinHTTP. All response projection happens on this worker.
+priv fn fetch_tree(q:browse.TreeQuery,cancel:u64) -> TreeReply needs {Win} {
+    if q.id==browse.DEMO_ID {
+        return tree_response(q,r#"{"meta":{"status":200},"data":{"parents":{"total":2,"contents":[{"contentKind":"video","globalId":"sm9000000000000000002","title":"映像と音の同期テスト","visibleStatus":"visible"},{"contentKind":"commons","commonsMaterialKind":"audio","globalId":"nc9000000000000000003","title":"合図の効果音","visibleStatus":"visible"}]},"children":{"total":1,"contents":[{"contentKind":"video","globalId":"sm9000000000000000004","title":"弾幕を重ねた同期デモ","visibleStatus":"visible"}]}}}"#)
+    }
+    let .Some(path)=browse.tree_path(q) else {return tree_failure(.Invalid)}
+    let req=HttpsRequest {host:browse.TREE_HOST,path,limit:browse.TREE_LIMIT}
+    let session=try {open_http(.Comments,cancel,Win.ticks())?} catch {e=>return tree_http_error(e)}
+    defer {close_http(move session)}
+    let bytes=try {request_bytes(session,req)?} catch {e=>return tree_http_error(e)}
+    tree_response(q,bytes)
+}
+
+@c_fn("bc_tree")
+pub fn tree_worker(block:u64) -> u32 {
+    provide {std.Unsafe} {provide {Win} {
+        let cancel=std.ffi.Ptr.from_raw<u64>(block).read()
+        let q=std.json.decode_bytes<browse.TreeQuery>(input_copy(block)) ?? return 1u32
+        if cancelled(cancel) {return 1u32}
+        let reply=fetch_tree(q,cancel)
+        if !cancelled(cancel) {publish_result(block,std.json.encode(reply))}
+        0u32
+    }}
+}
+
+test "Commons reports public access limits without changing the account or retrying" {
+    assert tree_http_error(.Retry {code:429,delay:18000}) is .Failed {reason:.Busy,delay:18000}
+    assert tree_http_error(.Status(401)) is .Failed {reason:.Login,..}
+    assert tree_http_error(.Status(403)) is .Failed {reason:.Refused,..}
+    assert tree_http_error(.Status(404)) is .Failed {reason:.Missing,..}
+    assert tree_http_error(.Deadline) is .Failed {reason:.Network,..}
+    assert tree_http_error(.Cancelled) is .Failed {reason:.Cancelled,..}
+}
