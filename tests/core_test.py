@@ -44,11 +44,11 @@ class Portable(unittest.TestCase):
             self.assertNotIn("std.Unsafe", "\n".join(p.read_text() for p in (CORE/part).glob("*.blood")))
 
     def test_toolchain_and_windows_regex_pin(self):
-        self.assertEqual((CORE / "workspace.blood").read_text().count('toolchain: "0.0.26"'), 1)
+        self.assertEqual((CORE / "workspace.blood").read_text().count('toolchain: "0.0.27"'), 1)
         lock = (CORE / "windows/package.lock").read_text()
-        self.assertEqual(lock.count('ref: "refs/tags/v0.0.26"'), 1)
-        self.assertIn('commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"', lock)
-        self.assertIn('hash: "blake3:dafa68882863000d06eb17bad561261bfc732f9e62593191d47f14a988cad823"', lock)
+        self.assertEqual(lock.count('ref: "refs/tags/v0.0.27"'), 1)
+        self.assertIn('commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"', lock)
+        self.assertIn('hash: "blake3:54204c1c41969a6255752a5650f2aa5bf2733712d3dc6b3936a5636b36481ef9"', lock)
         self.assertIn('path: "pkg/regex"', lock)
 
 
@@ -219,8 +219,8 @@ class GitPin(unittest.TestCase):
 
     def test_unexpected_dependency_or_version(self):
         spec = self.app/"workspace.blood"
-        spec.write_text(spec.read_text().replace("0.0.26", "0.0.25"))
-        with self.assertRaisesRegex(ValueError, r"Expected Blood 0\.0\.26"):
+        spec.write_text(spec.read_text().replace("0.0.27", "0.0.26"))
+        with self.assertRaisesRegex(ValueError, r"Expected Blood 0\.0\.27"):
             pin.verify()
         (self.app/'.gitmodules').write_text('[submodule "bloodcue-core"]\n\turl = https://example.invalid/\n')
         with self.assertRaisesRegex(ValueError,"origin"):pin.verify()
