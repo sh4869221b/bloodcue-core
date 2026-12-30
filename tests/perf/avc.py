@@ -60,7 +60,10 @@ def pictures(path):
 def compile_parser(tmp):
     app = tmp / "app"
     app.mkdir()
-    (tmp / "workspace.blood").write_text('Workspace { toolchain: "0.0.26", members: ["app"] }\n')
+    # Use the same compiler pin as the player when building the isolated parser.
+    spec = (ROOT / "workspace.blood").read_text(encoding="utf-8")
+    version, = re.findall(r'^ +toolchain: "(\d+\.\d+\.\d+)"$', spec, re.M)
+    (tmp / "workspace.blood").write_text(f'Workspace {{ toolchain: "{version}", members: ["app"] }}\n')
     (app / "package.blood").write_text('Package { name: "player", entry: "player.main", caps: [.Stdio] }\n')
     for name in ("avc_color", "h264_headers", "h264_slices", "h264_time", "h264_dpb"):
         shutil.copyfile(ROOT / "windows" / "playback" / (name + ".blood"), app / (name + ".blood"))
