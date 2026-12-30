@@ -222,6 +222,10 @@ priv fn contract_shelf(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe}
         !child_click(mut app,SAVED_WINDOW,ACCEPT) || !child_click(mut app,SAVED_WINDOW,SAVED_RECORD) ||
         app.m.preferences.history || !close_child(mut app,SAVED_WINDOW) {return false}
     record_view(mut app,e,false)
+    // The shelf and history use independent asynchronous writes. Wait
+    // for the same completion barrier as the first disk check. Closing
+    // the window alone does not guarantee that the purge is on disk.
+    if !settle_profile(mut app) {log("probe=shelf-write-timeout");return false}
     let doc=open_doc(app.shelf.store.path,LIBRARY_LIMIT)
     let disk=shelf_data(mut doc)
     let recent=read_history(app.shelf.history_path) ?? return false

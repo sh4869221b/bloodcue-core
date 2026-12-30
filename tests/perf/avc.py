@@ -90,7 +90,7 @@ def verify(binary, path, profile, frames):
             raise ValueError("Unexpected AVC fixture coverage")
 
 
-def main(motion):
+def main(motion, unsupported=None):
     with tempfile.TemporaryDirectory(prefix="blood-avc-") as folder:
         tmp = Path(folder)
         binary = compile_parser(tmp)
@@ -103,9 +103,22 @@ def main(motion):
                             "-pix_fmt", "yuv420p10le" if profile == 110 else "yuv420p", "-profile:v", name,
                             "-x264-params", "slices=4:keyint=60:scenecut=0:ref=3", "-an", path], check=True)
             verify(binary, path, profile, 180)
+        if unsupported:
+            # Valid eight-bit AVC with a non-flat quantizer. The regular
+            # Windows MF decoder can play it, our short-slice subset must
+            # reject its PPS before submitting any packet to D3D12 Video.
+            subprocess.run(["ffmpeg", "-nostdin", "-n", "-v", "error", "-i", ROOT / "testdata/sync.mp4",
+                            "-t", "4", "-c:v", "libx264", "-threads", "1", "-preset", "veryfast",
+                            "-pix_fmt", "yuv420p", "-x264-params", "cqm=jvt", "-c:a", "copy", unsupported], check=True)
+            for packetization, stream in pictures(unsupported):
+                if subprocess.run([binary], input=stream, timeout=45).returncode != 96:
+                    raise ValueError("Custom quantization matrix must fail at header negotiation")
+                print(unsupported.name, packetization, "rejected non-flat PPS", flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("motion", type=Path)
-    main(parser.parse_args().motion)
+    parser.add_argument("--unsupported", type=Path)
+    args = parser.parse_args()
+    main(args.motion, args.unsupported)

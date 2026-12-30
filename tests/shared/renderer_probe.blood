@@ -203,14 +203,23 @@ priv fn renderer_probe(q:Launch,step:str) -> u8 needs {Win,Callbacks,Com,FrameRe
         log("contract=renderer-scene")
         return 0u8
     }
+    if step=="nonflat" {
+        if !native_window(app.g) || app.renderer!=.Native12 || app.g.fallback {return 95u8}
+        request_media(mut app,join_path(parent_dir(q.media),"nonflat.mp4"),.Demo)
+        app.m.pending_demo=true
+    }
     if !wait_playing(mut app) || !no_browser(app) {return 93u8}
     let native=app.renderer==.D3D11 && active_renderer(app.g)==.D3D11 && !app.g.fallback
     let passed=match step {
-        "hardware"=>hardware_probe12(mut app,q)
+        "hardware"=>hardware_probe12(mut app,q,0)
         "select"=>native && select_renderer(mut app,.D3D12)
         "unsupported"=>app.renderer==.D3D12 && active_renderer(app.g)==.D3D11 &&
             app.g.fallback && swap_count(app.g)>0 && app.p.v.uploaded>=2
         "restart"=>render_restart(mut app,q)
+        "nonflat"=>app.renderer==.Native12 && active_renderer(app.g)==.D3D11 && app.g.fallback &&
+            app.m.demo && basename(app.m.media)=="nonflat.mp4" && app.p.v.ready && app.p.v.uploaded>=2 &&
+            !(app.p.v.path is .Native12) && swap_count(app.g)>0 && attempt_seek(mut app,bloodcue.SECOND) &&
+            advance_test(mut app,250) && app.p.v.pts>=bloodcue.SECOND
         "select-native"=>native && select_renderer(mut app,.Native12)
         "unsupported-native"=>app.renderer==.Native12 && active_renderer(app.g)==.D3D11 &&
             app.g.fallback && swap_count(app.g)>0 && app.p.v.uploaded>=2
@@ -224,9 +233,10 @@ priv fn renderer_probe(q:Launch,step:str) -> u8 needs {Win,Callbacks,Com,FrameRe
 
 priv fn allow_scene12(device:u64) -> bool needs {Win,Com,std.Unsafe} {
     let step=env("BLOODCUE_RENDER_STEP")
-    step=="scene" || (step!="unsupported-native" && native_avc12(device))
+    step=="scene" || step=="nonflat" || (step!="unsupported-native" && native_avc12(device))
 }
 
 priv fn allow_adapter12(flags:u64) -> bool needs {Win} {
-    flags&2==0 || env("BLOODCUE_RENDER_STEP")=="scene"
+    let step=env("BLOODCUE_RENDER_STEP")
+    flags&2==0 || step=="scene" || step=="nonflat"
 }

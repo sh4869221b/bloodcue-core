@@ -49,12 +49,16 @@ try {
 } finally {
     $env:BLOOD_TRACE = $prior
 }
-Select-String -Path $log -Pattern '^(renderer=|pipeline=|h264=|display=|video=|error=|recovery=|event=(tick|seek|dialog_drag) )' |
+Select-String -Path $log -Pattern '^(candidate=|support=|texture=|renderer=|pipeline=|h264=|display=|video=|error=|recovery=|event=(tick|seek|dialog_drag) )' |
     ForEach-Object { $_.Line }
 ~~~
 
 - `renderer` が実際の方式、`requested` が起動時の希望です。`fallback=true` の場合は `reason` と `error` を記録します。初期化、映像形式、デコード、シーク、描画、リサイズ、別窓などを区別します。`adapter` は DXGI アダプター種別、`vendor_id` と `device_id` は 10 進数、`warp` は WARP による再試行の有無です。ドライバー名とバージョンは Windows でも確認します。
 - ネイティブでは `renderer=D3D12Native`、`d3d11_device=false`、`d2d_target=false`、`h264=accepted`、`pipeline=D3D12Native decode=D3D12Video convert=D3D12 compose=D3D12 present=D3D12 fallback=false` を確認します。混合は `compose=D2D present=D3D12` です。D3D11 と混合でハードウェア処理を比較するときは `decode=MF-D3D11 convert=D3D11VP` を確認します。
+- `candidate` は DXGI と D3D12 のアダプター識別子を内部で照合した結果です。`support=VIDEO_DECODE_SUPPORT` の `stage=adapter` は起動時の予備検査、`stage=stream` は実際の H.264 の符号化寸法と NV12 での照会です。`hr`、`support_flags`、`configuration_flags`、`tier` を記録します。`same_adapter=true` と `same_device=true` を確認します。
+- `texture=NV12` は出力テクスチャから取得した寸法・配列数・形式・フラグです。`reference_only=true` の GPU では参照専用の別配列も作ります。`align32=true` なら高さは 32 の倍数です。確認素材では符号化・出力が 1920 × 1088、表示は上端から 1920 × 1080 で、末尾の余白を表示しません。
+- `h264=accepted` と各 `display` の `output_id` は作成時に割り当てるログ用の番号です。`same_output=true` は表示用に選んだデコード出力と SRV のリソース、配列位置の一致を示します。Y 面は `display_y_subresource`、UV 面はその値に `array_size` を加えた番号です。B フレームの並べ替えで最後に復号した `decode_slot` と表示位置は異なることがあります。`shown_serial` はシーク時に数え直します。
+- 通常のネイティブ再生では `bitstream=cpu-upload` で圧縮データを送り、`statistics=readback` で復号統計を読みます。`decoded_cpu_transfer=false gpu_copy=false` は復号画像を CPU に渡さず、表示専用の別テクスチャにもコピーしないことを示します。診断版の画素比較では一時停止中に追加で画像を読み戻します。
 - `decode_completed` と `decode_status` は D3D12 Video の統計と完了フェンスを確認した画像の数と直近の状態です。`native_draws` は D3D12 で合成した画面数、`glyph_runs` は描画したグリフ列数です。`decode_wait_us`、`draw_wait_us`、`present_us` はそれぞれネイティブ復号の送信から完了まで、D3D12 描画の送信から完了まで、DXGI Present 内の累積時間です。混合の描画待ちには共有フェンスの同期を含みます。`*_peak_us` は最大値で、`read_peak_us` は MF 映像リーダーの最長読み取りです。明示的な D3D12 待ちが存在しない方式では対応するカウンターは 0 です。GPU の実行時間そのものは測っていません。
 - `display` は提示直後のサンプルです。再生中に `dxgi_ok=true` で `dxgi_presents`、`uploaded`、`video_ms` が揃って進むかを見ます。`dx12_completed` は D3D12 の完了フェンス値で、D3D11 では 0 です。シークや一時停止の前後は区切って読みます。D3D12 ではシーク直後の最初の提示も記録します。音声ありの再生中は、表示中の主画面で最初の提示に続いて音声を再開すると `seek_start=true` になります。連続シークでは最後の移動先から再生されること、一時停止中は再生されないこと、最小化中は音声が継続することも確認します。
 - `media_ms` と `comment_ms` は描画に使った再生時刻とコメント時計です。`comment_cues` は描画側が読み込んだコメント数です。Local では最初の映像が同名コメントの読み込みより早いことがあります。0 件の間はコメント時計を評価せず、読み込み後に時刻と件数を確認します。`voice=true` のときに限り、`audio_after_ms` は提示後に読み取った XAudio2 の消費済みサンプルから推定したメディア時刻です。`audio_after_ms - video_ms` が正なら音声時計が先です。2 倍での値はメディア時間で、実時間の 2 倍に相当します。`underruns`、`p95_ms`、`peak_lag_ms` も確認します。ログだけではモニターの走査、スピーカーの遅延、聴感を確定できません。
@@ -97,6 +101,19 @@ $out = Join-Path $env:TEMP ("BloodCue-Pixels-" + [guid]::NewGuid().ToString('N')
 ~~~
 
 実際の D3D12 Video と XAudio2 を要求します。補助窓の移動・リサイズ、速度変更、全画面、複数のシークを確認します。一時停止中に 4 枚の映像を GPU から読み戻し、独立した MF の NV12 出力と可視範囲の全バイトを照合します。各画像は 3,110,400 バイトで、成功時は `changed-0-peak-0` です。出力は `native-video.log` と、テスト用バックバッファーから作る `native-100.png`、`native-150.png` です。デスクトップは撮影しません。診断版の速度は比較に使いません。
+
+### Stream で同じ GOP の HLS を確認する
+
+Stream 診断版の展開先で実行します。上の `$probeSha`、`$motionSha` は Stream の値を使います。配信用の素材は CI で MP4 から映像・音声を再圧縮せずに分割し、各パケットの内容、相対 PTS・DTS、キーフレームと復号順を元の MP4 と照合しています。H.264 は 120 フレームずつの 8 GOP で、B フレームを含みます。Windows 側には FFmpeg は不要です。
+
+~~~powershell
+$manifestSha = 'render-hls/manifest.json の SHA-256'
+$logs = Join-Path $env:TEMP ("BloodCue-HLS-" + [guid]::NewGuid().ToString('N'))
+python tests/hls_render.py --probe-sha $probeSha --motion-sha $motionSha --manifest-sha $manifestSha --runs 3 --logs $logs --pixels
+if ($LASTEXITCODE -ne 0) { throw 'HLS の検証に失敗しました' }
+~~~
+
+診断版では合成カタログとローカルの素材配信を使います。実際のループバック中継、Media Foundation、プレイヤーの操作・描画を通します。最初に映像 960 枚の読み取り、表示順、シーク後の IDR を確認します。3 方式・2 速度をそれぞれ 3 回、実際の XAudio2 出力をミュートして測定します。`--pixels` では別プロセスで IDR と GOP の途中を前後にシークし、HLS 映像を MP4 の参照画像と照合します。ログと画像は指定した新規フォルダー内です。HLS の値は同じ診断版の 3 方式で比較し、通常版の MP4 の結果とは分けてください。CI 用の `--synthetic-pcm` は実機比較には使用しません。
 
 ### Windows CI の音声試験の読み方
 

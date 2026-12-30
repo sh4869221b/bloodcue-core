@@ -10,7 +10,8 @@ namespace player
 priv fn playback_device(mut a:Audio) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     let hls=!ACCEPT_FILES && env("BLOODCUE_ENGINE")=="stall" && env("BLOODCUE_PROFILE_STEP")=="play"
     let hd=env("BLOODCUE_ENGINE")=="renderer-pcm" && env("BLOODCUE_DAILY")=="1"
-    if !hls && !hd {return xaudio_device(mut a)}
+    let timed_hls=!ACCEPT_FILES && env("BLOODCUE_ENGINE")=="1" && env("BLOODCUE_HLS_RENDER")=="pcm"
+    if !hls && !hd && !timed_hls {return xaudio_device(mut a)}
     if a.rate!=48000 || a.align!=2 || a.fmt.bytes!=2 {return false}
     a.engine=pcm_engine()
     if a.engine==0 {return false}

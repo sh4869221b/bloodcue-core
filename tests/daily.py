@@ -164,7 +164,7 @@ def check_seek(row, old, forward):
     return at
 
 
-def parse(lines, product, speed):
+def parse(lines, product, speed, *, hls=False):
     rows = [fields(line) for line in lines]
     ticks = [r for r in rows if r.get("event") == "tick"]
     if len(ticks) < 2 or not any(r.get("event") == "close" for r in rows):
@@ -173,7 +173,10 @@ def parse(lines, product, speed):
     result = {name: int(t[name]) for name in METRICS}
     video = next(r["video"] for r in rows if r.get("video") in ("GPU", "CPU"))
     picture = next(r for r in rows if r.get("picture") == "staged")
-    if (int(t["length_ms"]) != 16000 or int(t["rate_pct"]) != speed * 100
+    # Separate CMAF AAC can extend the VOD by the encoder priming
+    # samples. Keep the packaged MP4 duration check exact.
+    length_delta = abs(int(t["length_ms"]) - 16000)
+    if (length_delta > (100 if hls else 0) or int(t["rate_pct"]) != speed * 100
             or (picture["width"], picture["height"]) != ("1920", "1080")
             or result["cues"] != (64 if product == "Local" else 12)
             or min(result["uploaded"], result["presents"], result["comment_frames"]) < 3
@@ -190,11 +193,17 @@ def parse(lines, product, speed):
 
 
 def play(exe, product, movie, isolated, speed, software, seek=False, *,
-         renderer=None, audible=False, trace=None, pcm_probe=False):
+         renderer=None, audible=False, trace=None, pcm_probe=False, hls_probe=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BLOOD_", "BLOODCUE_"))}
     env.update(BLOOD_TRACE="1", BLOOD_POC_SPEED=str(speed), BLOOD_POC_SECONDS="7" if seek else "5",
                BLOOD_SOFTWARE="1" if software else "0")
-    if pcm_probe:
+    if hls_probe:
+        if (product != "Stream" or exe.name != "BloodCueStreamProbe.exe" or movie or audible or not seek
+                or renderer is None or not isolated.name.startswith("BloodCueStreamProbe-Hls-")
+                or not (isolated / "mock-hls" / "index.m3u8").is_file()):
+            raise ValueError("HLS is restricted to the isolated Stream probe and synthetic fixture")
+        env.update(BLOODCUE_ENGINE="1", BLOODCUE_HLS_RENDER="pcm" if pcm_probe else "xaudio")
+    elif pcm_probe:
         if exe.name != f"BloodCue{product}Probe.exe" or audible or not seek or renderer is None:
             raise ValueError("Synthetic PCM is restricted to the isolated HD probe")
         env.update(BLOODCUE_DAILY="1", BLOODCUE_ENGINE="renderer-pcm")
@@ -255,7 +264,7 @@ def play(exe, product, movie, isolated, speed, software, seek=False, *,
                 proc.kill()
     if first is None or (seek and len(seeks) != 2):
         raise ValueError("Missing playback or seek measurements")
-    result = parse(lines, product, speed)
+    result = parse(lines, product, speed, hls=hls_probe)
     if software and result["video"] != "CPU":
         raise ValueError("Software diagnostic was not active")
     # Use the last tick for both the process sample and presentation data.

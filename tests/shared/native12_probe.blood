@@ -3,15 +3,16 @@ namespace player
 // Hardware-independent conformance check for the *compressed* MF path.
 // Exercise real sample boundaries, timestamps, reference slots and seeks.
 // This never submits a packet to a GPU or claims a hardware decode.
-priv fn check_avc_file(path:str,width:u64) -> bool needs {Win,Com,std.Unsafe} {
+priv fn check_avc_file(path:str,width:u64,hls:bool) -> bool needs {Win,Com,std.Unsafe} {
     let r=open_reader(path,0,.Video,true) ?? {log("probe=avc-reader");return false}
-    defer {release(r)}
+    defer {if hls {flush_stream(r)};release(r)}
     let p:[u64;1]=[0]
     if Com.out_index(slot(r,6),r,VIDEO,mut p)<0 || p[0]==0 {return false}
     let t=p[0]
     defer {release(t)}
     let config=avc_type(t) ?? {log("probe=avc-type");return false}
     let state=AvcState {}
+    let origin=0u64
     let frames=0u64
     let shown=0u64
     let b=0u64
@@ -27,6 +28,11 @@ priv fn check_avc_file(path:str,width:u64) -> bool needs {Win,Com,std.Unsafe} {
             release(raw)
             let unit=avc_access_unit(mut config,packet) ?? {log("probe=avc-packet-$frames");return false}
             let plan=plan_avc(state,config,unit) ?? {log("probe=avc-plan-$frames");return false}
+            if frames==0 && hls {
+                origin=info.pts
+                log("probe=hls-avc-first-$origin")
+                if origin>bloodcue.SECOND/10 {return false}
+            }
             if config.sequence.width!=width || unit.payload.len()%128!=0 || unit.controls.len()!=10*unit.slices ||
                 plan.pp[4].to_u64()!=plan.slot {return false}
             if unit.header.kind==1 {b+=1}
@@ -39,7 +45,7 @@ priv fn check_avc_file(path:str,width:u64) -> bool needs {Win,Com,std.Unsafe} {
             let index=oldest_avc(state)
             if index>=AVC_SLOTS {return false}
             let actual=state.slots[index].pts
-            let expected=shown*bloodcue.SECOND/60
+            let expected=origin+shown*bloodcue.SECOND/60
             if actual>expected+10000 || actual+10000<expected {
                 log("probe=avc-pts-$shown-$actual-$expected")
                 return false
@@ -63,7 +69,8 @@ priv fn check_avc_file(path:str,width:u64) -> bool needs {Win,Com,std.Unsafe} {
             let packet=sample_bytes12(raw)
             release(raw)
             let unit=avc_access_unit(mut config,packet) ?? return false
-            if !unit.header.idr || info.pts>target+10000 || (try plan_avc(AvcState {},config,unit)) is .Err(_) {
+            if hls {log("probe=hls-avc-seek-$sec-pts-${info.pts}-idr-${unit.header.idr}")}
+            if !unit.header.idr || info.pts>origin+target+10000 || (try plan_avc(AvcState {},config,unit)) is .Err(_) {
                 log("probe=avc-seek-$sec-pts-${info.pts}-idr-${unit.header.idr}")
                 return false
             }
@@ -76,8 +83,8 @@ priv fn check_avc_file(path:str,width:u64) -> bool needs {Win,Com,std.Unsafe} {
 }
 
 priv fn compressed_probe(q:Launch) -> bool needs {Win,Com,std.Unsafe} {
-    if !check_avc_file(q.media,480) || !check_avc_file(join_path(parent_dir(q.media),"hd60.mp4"),1920) {return false}
-    if env("BLOODCUE_TEST_MOTION")=="1" && !check_avc_file(join_path(parent_dir(q.media),"daily-motion.mp4"),1920) {return false}
+    if !check_avc_file(q.media,480,false) || !check_avc_file(join_path(parent_dir(q.media),"hd60.mp4"),1920,false) {return false}
+    if env("BLOODCUE_TEST_MOTION")=="1" && !check_avc_file(join_path(parent_dir(q.media),"daily-motion.mp4"),1920,false) {return false}
     log("contract=renderer-avc-mf")
     true
 }
@@ -243,7 +250,7 @@ priv fn scene_pixels12(mut app:App) -> Vec<u8> needs {Win,Com,FrameRead,std.Unsa
     if Com.present(slot(app.g.swap,8),app.g.swap,1,0)!=0 {return []}
     move pixels
 }
-priv fn scene_compare12(mut app:App) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+priv fn scene_compare12(mut app:App,clock:u64) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
     app.s.focus=0
     app.s.hot=0
     app.s.down=0
@@ -274,7 +281,7 @@ priv fn scene_compare12(mut app:App) -> bool needs {Win,Com,FrameRead,std.Unsafe
         if clean.len()==0 {log("probe=scene-empty");return false}
         app.m.config.comments=true
         let drawn=scene_pixels12(mut app)
-        if drawn.len()!=clean.len() || app.p.overlay.active.len()==0 || app.p.overlay.clock!=5000 {
+        if drawn.len()!=clean.len() || app.p.overlay.active.len()==0 || app.p.overlay.clock!=clock {
             log("probe=scene-cues")
             return false
         }
@@ -325,7 +332,7 @@ priv fn run_scene12(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,Frame
     if !size_player(mut app,1099,693) || !native_window(app.g) || !test_controls(app.s) {return false}
     let color=test_color12(app)
     if !color {log("probe=scene-color")}
-    let pixels=scene_compare12(mut app)
+    let pixels=scene_compare12(mut app,5000)
     if !pixels {log("probe=scene-pixels")}
     if !test_key(mut app,app.s.hwnd,122) || !app.m.full ||
        !test_key(mut app,app.s.hwnd,27) || app.m.full || !native_window(app.g) {log("probe=scene-fullscreen");return false}

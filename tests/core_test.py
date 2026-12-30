@@ -187,6 +187,16 @@ class Renderer(unittest.TestCase):
                                renderer="D3D12", audible=audible, pcm_probe=True)
                 self.assertFalse((root / "profile").exists())
 
+    def test_synthetic_hls_needs_the_stream_probe_and_isolated_inputs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            trial = root / "BloodCueStreamProbe-Hls-isolated"
+            for name in ("BloodCueStream.exe", "BloodCueStreamProbe.exe", "BloodCueLocalProbe.exe"):
+                with self.assertRaisesRegex(ValueError, "HLS is restricted"):
+                    daily.play(root / name, "Stream", None, trial, 1, False, seek=True,
+                               renderer="D3D12Native", hls_probe=True)
+                self.assertFalse(trial.exists())
+
     def test_explicit_preferences_are_separate_from_legacy_settings(self):
         import json
         with tempfile.TemporaryDirectory() as temp:

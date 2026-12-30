@@ -28,6 +28,8 @@ Copy-Item -LiteralPath $clip -Destination (Join-Path $trial 'sync.mp4')
 Copy-Item -LiteralPath (Join-Path $root 'bloodcue-core/testdata/hd60.mp4') -Destination $trial
 $motion = Join-Path $dist 'daily-motion.mp4'
 if (Test-Path -LiteralPath $motion) { Copy-Item -LiteralPath $motion -Destination $trial }
+$nonflat = Join-Path $dist 'nonflat.mp4'
+if (Test-Path -LiteralPath $nonflat) { Copy-Item -LiteralPath $nonflat -Destination $trial }
 Copy-Item -LiteralPath (Join-Path $trial 'sync.mp4') -Destination (Join-Path $trial 'replacement.mp4')
 
 function Invoke-ContractTrial {
@@ -48,7 +50,7 @@ function Invoke-ContractTrial {
     $start.RedirectStandardError = $true
     foreach ($argument in '--profile-dir',$profile,'--demo') { $start.ArgumentList.Add($argument) }
     $start.Environment['BLOOD_TRACE'] = '1'
-    if ($Step -in 'select','unsupported','restart','select-native','unsupported-native','scene','restore') {
+    if ($Step -in 'select','unsupported','restart','select-native','unsupported-native','nonflat','scene','restore') {
         $start.Environment['BLOODCUE_CONTRACT'] = '1'
         $start.Environment['BLOODCUE_RENDER_STEP'] = $Step
         if ($Step -eq 'scene' -and (Test-Path -LiteralPath $motion)) { $start.Environment['BLOODCUE_TEST_MOTION'] = '1' }
@@ -82,13 +84,19 @@ function Invoke-ContractTrial {
                 Write-Host "$Name $line"
             }
         }
-        if ($Step -in 'select','unsupported','restart','select-native','unsupported-native','scene','restore' -or ($Step -eq 'resize' -and $Direct12Resize)) {
+        if ($Step -in 'select','unsupported','restart','select-native','unsupported-native','nonflat','scene','restore' -or ($Step -eq 'resize' -and $Direct12Resize)) {
             foreach ($line in $trace -split '\r?\n') {
                 if ($line -cmatch '^(renderer=|display=|error=|candidate=|support=|texture=|h264=|recovery=)') { Write-Host "$Name $line" }
                 if ($line -cmatch '^event=tick ') {
                     $clock = $line.Split(' ') | Where-Object { $_ -cmatch '^(?:rate_pct|media_ms|audio_ms|played|submitted_out|queued|underruns)=\d+$' }
                     Write-Host "$Name audio_sample $clock"
                 }
+            }
+            if ($Step -eq 'nonflat') {
+                $linesAll = @($trace -split '\r?\n')
+                if (-not ($linesAll -cmatch '^error=H264-(sequence-header|parameters)$') -or
+                    -not ($linesAll -cmatch '^renderer=D3D11 requested=D3D12Native fallback=true reason=format ') -or
+                    ($linesAll -cmatch '^h264=accepted')) { throw 'Invalid fallback for non-flat H.264 PPS' }
             }
             if ($Step -eq 'resize') {
                 $devices = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^renderer=' })
@@ -179,7 +187,8 @@ function Test-Product([string]$label, [string]$sha) {
         if ($failures) { throw "$failures of $ResizeTrials resize trials failed" }
         return
     }
-    foreach ($step in 'select','unsupported','restart','select-native','unsupported-native','scene','restore') {
+    foreach ($step in 'select','unsupported','restart','select-native','unsupported-native','nonflat','scene','restore') {
+        if ($step -eq 'nonflat' -and !(Test-Path -LiteralPath $nonflat)) { continue }
         $markers = @("contract=renderer-$step")
         if ($step -eq 'restart') {
             $markers += @('contract=renderer-seek-start','contract=renderer-both-buffers-exact','contract=renderer-d3d11-d3d12-exact',
