@@ -16,7 +16,7 @@ import daily
 MODES = ("D3D11", "D3D12")
 
 
-def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=False):
+def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=False, expected_cues=None):
     rows = [daily.fields(line) for line in lines]
     devices = [r for r in rows if "renderer" in r]
     if (len(devices) != 1 or devices[0]["renderer"] != renderer or devices[0]["requested"] != renderer
@@ -45,10 +45,17 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
         present, fence, uploaded, pts, media, comment, audio = (
             int(row[k]) for k in ("dxgi_presents", "dx12_completed", "uploaded", "video_ms",
                                   "media_ms", "comment_ms", "audio_after_ms"))
-        if (present <= 0 or (frames and present <= frames[-1][0]) or media != comment
+        # Local loads the sidecar asynchronously. A first video image can
+        # arrive before paint_comments has a track and a clock to advance.
+        # Never forgive a missing track after startup or a stale active clock.
+        cues = int(row["comment_cues"])
+        pending = not frames and not jumps and media < 300 and cues == comment == 0
+        if not pending and (cues <= 0 or (expected_cues is not None and cues != expected_cues) or comment != media):
+            raise ValueError(f"Missing comment track or stale comment clock {row}")
+        if (present <= 0 or (frames and present <= frames[-1][0])
                 or (renderer == "D3D11" and fence != 0)
                 or (renderer == "D3D12" and (not 0 < fence < 2**64-1 or (frames and fence <= frames[-1][1])))):
-            raise ValueError(f"Invalid presentation or comment clock {row}")
+            raise ValueError(f"Invalid presentation {row}")
         if target is not None:
             # Trace samples are 500 ms apart (1000 ms of content at 2x).
             if not target - 150 <= pts <= target + 1500:
@@ -104,7 +111,7 @@ def run(args):
                     try:
                         row = daily.play(exe, args.product, movie, root / label, speed, args.software,
                                          seek=True, renderer=mode, audible=args.audible, trace=output)
-                        observed = inspect_trace(output, mode, require_audio=args.require_audio,
+                        observed = inspect_trace(output, mode, expected_cues=row["cues"], require_audio=args.require_audio,
                                                  require_hardware=args.require_hardware)
                         if args.require_audio and (row["audio"] != "true" or row["underruns"] != 0):
                             raise ValueError("Missing audio master or buffer underrun")

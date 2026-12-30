@@ -88,5 +88,5 @@ priv fn trace_display(g:Graphics,p:Playback) needs {Win,Com,std.Unsafe} {
         let frames=std.num.min(played*p.a.speed/100,p.a.rendered)
         after=(p.a.base+ticks_at(frames,p.a.rate))/10000
     }
-    log("display=${renderer_name(active_renderer(g))} dxgi_ok=$ok dxgi_presents=${count[0]} dx12_completed=$completed uploaded=${p.v.uploaded} video_ms=${p.v.pts/10000} media_ms=${p.t.media/10000} voice=$voice audio_after_ms=$after comment_ms=${p.overlay.clock}")
+    log("display=${renderer_name(active_renderer(g))} dxgi_ok=$ok dxgi_presents=${count[0]} dx12_completed=$completed uploaded=${p.v.uploaded} video_ms=${p.v.pts/10000} media_ms=${p.t.media/10000} voice=$voice audio_after_ms=$after comment_ms=${p.overlay.clock} comment_cues=${p.overlay.track.cues.len()}")
 }

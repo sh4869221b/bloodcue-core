@@ -212,13 +212,27 @@ class Renderer(unittest.TestCase):
             if i == 4:
                 rows += ["event=seek media_ms=6500",
                          f"display={mode} dxgi_ok=true dxgi_presents=100 dx12_completed={100 if mode == 'D3D12' else 0} "
-                         "uploaded=87 video_ms=6990 media_ms=7000 voice=true audio_after_ms=7010 comment_ms=7000",
+                         "uploaded=87 video_ms=6990 media_ms=7000 voice=true audio_after_ms=7010 comment_ms=7000 comment_cues=12",
                          "event=seek media_ms=2000"]
             fence = 30*i if mode == "D3D12" else 0
             rows.append(f"display={mode} dxgi_ok=true dxgi_presents={30*i} dx12_completed={fence} "
                         f"uploaded={28*i} video_ms={500*i-10} media_ms={500*i} "
-                        f"voice=true audio_after_ms={500*i+10} comment_ms={500*i}")
+                        f"voice=true audio_after_ms={500*i+10} comment_ms={500*i} comment_cues=12")
         return rows
+
+    def test_only_the_first_image_can_precede_the_comment_track(self):
+        data = self.playback("D3D11")
+        data[1] = ("display=D3D11 dxgi_ok=true dxgi_presents=7 dx12_completed=0 uploaded=1 "
+                   "video_ms=0 media_ms=1 voice=true audio_after_ms=75 comment_ms=0 comment_cues=0")
+        renderer.inspect_trace(data, "D3D11", require_audio=True, expected_cues=12)
+        for index, old, new in [(1, "media_ms=1", "media_ms=350"), (1, "comment_cues=0", "comment_cues=12"),
+                                (2, "comment_cues=12", "comment_cues=11"),
+                                (2, "comment_ms=1000 comment_cues=12", "comment_ms=0 comment_cues=0"),
+                                (5, "comment_ms=7000 comment_cues=12", "comment_ms=0 comment_cues=0")]:
+            changed = data.copy()
+            changed[index] = changed[index].replace(old, new)
+            with self.subTest(index=index, old=old), self.assertRaisesRegex(ValueError, "comment track"):
+                renderer.inspect_trace(changed, "D3D11", expected_cues=12)
 
     def test_real_progress_and_audio_are_distinct(self):
         for mode in renderer.MODES:

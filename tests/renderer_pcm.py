@@ -39,7 +39,7 @@ def main():
                     if ("engine=synthetic-pcm-clock" not in trace or "contract=renderer-hd-pcm" not in trace
                             or row["audio"] != "true" or row["underruns"] != 0):
                         raise ValueError("Synthetic clock, pitch or audio queue check failed")
-                    observed = renderer.inspect_trace(trace, mode, require_audio=True)
+                    observed = renderer.inspect_trace(trace, mode, expected_cues=row["cues"], require_audio=True)
                 finally:
                     for line in trace:
                         if line.startswith(("renderer=", "display=", "probe=pcm-clock-", "event=seek ",
