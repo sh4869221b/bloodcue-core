@@ -21,6 +21,11 @@ priv fn panels_probe(mut app:App,q:Launch,step:str) -> bool needs {Win,Callbacks
         if !advance_test(mut app,280) || ((Win.user_get(h,-20) | Win.user_get(info,-20)) & NO_ACTIVATE.to_u64())!=0 {
             log("probe=reader-not-interactive");return false
         }
+        let index=child_index(app,TITLE_HINT)
+        if index>=app.windows.len() || app.windows[index].section!=.Overview(.Description) ||
+            app.windows[index].overview.related.loaded || app.windows[index].overview.related.job.thread!=0 {
+            log("probe=unexpected-tree-on-restore");return false
+        }
         if app.s.focus!=0 || Win.focus()!=app.s.hwnd {log("probe=stolen-player-focus");return false}
         if !test_key(mut app,app.s.hwnd,32) || app.p.t.state!=.Paused {return false}
         if !child_shortcut(mut app,73,TITLE_HINT) || Win.focus()!=info || !close_child(mut app,TITLE_HINT) || app.m.preferences.show_overview || !app.m.preferences.show_comments {return false}

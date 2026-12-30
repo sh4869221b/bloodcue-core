@@ -31,6 +31,7 @@ Package {
         "SetFilePointerEx",
         "bn_picker",
         "bc_catalog",
+        "bc_tree",
         "GetGUIThreadInfo",
         "GetLastActivePopup",
         "GetWindow",

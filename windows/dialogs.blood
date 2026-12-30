@@ -91,7 +91,7 @@ priv fn initial_text(mut d: Dialog, m: Model) {
         .Settings(.Captions) => "${m.config.font}"
         .Settings(.Past) => "${m.config.goal}"
         .VideoId => m.video_id.clone()
-        .Comments(_) | .Shortcuts | .About | .Filters | .Login | .Overview | .Saved(_) => ""
+        .Comments(_) | .Shortcuts | .About | .Filters | .Login | .Overview(_) | .Saved(_) => ""
     }
 }
 priv fn set_input(mut d:Dialog,text:str,focus:bool) needs {Win} {
@@ -102,11 +102,16 @@ priv fn set_input(mut d:Dialog,text:str,focus:bool) needs {Win} {
 }
 priv fn change_tab(mut d: Dialog, section: DialogSection, m: Model) needs { Win } {
     if section_kind(d.section) != section_kind(section) { return }
+    if section is .Overview(_) {clear_pointer(mut d.s)}
     prepare_tab(mut d,section,m)
     let _=Win.set_focus(d.s.hwnd)
 }
 priv fn prepare_tab(mut d:Dialog,section:DialogSection,m:Model) {
     if section_kind(d.section) != section_kind(section) { return }
+    if section is .Overview(_) {
+        d.problem=false
+        d.s.hot=0
+    }
     d.section = section
     d.editing=0
     d.selected=0
@@ -125,6 +130,12 @@ priv fn prepare_tab(mut d:Dialog,section:DialogSection,m:Model) {
                 if m.config.rates[i]==m.config.speed {d.selected=i;d.top=i;break}
             }
         }
+    }
+    if d.section is .Overview(.Description) && d.overview.initialized {
+        if m.media=="" {say(mut d,"動画を開くと情報が表示されます",false)}
+        else if d.overview.id=="" {say(mut d,"動画IDを指定すると公開情報を取得できます",false)}
+        else if d.overview.job.thread!=0 {say(mut d,"動画情報を取得しています…",false)}
+        else if m.demo {say(mut d,"同期デモ・合成データ",false)}
     }
     if d.section is .Saved(_) {d.saved=SavedView {};d.text=""}
     if d.section is .Comments(_) {d.change=0;d.reading.popup=Popup {}}
@@ -262,6 +273,7 @@ priv fn present_dialog(mut app: App, request: WindowRequest, activation:Activati
 }
 priv fn destroy_dialog(mut d:Dialog) needs {Win,Com,std.Unsafe} {
     if d.overview.job.thread!=0 {let _=collect(mut d.overview.job,.Discard)}
+    if d.overview.related.job.thread!=0 {let _=collect(mut d.overview.related.job,.Discard)}
     release_graphics(mut d.g)
     end_screen(mut d.s)
 }
@@ -311,6 +323,7 @@ priv fn draw_dialog(mut d:Dialog,app:App) -> bool needs {Win,Com,std.Unsafe} {
     box(d.s.paint,rect(0.0,top-1.0,w,1.0),t.line)
     draw_text(mut d.s,rect(21.0,5.0,w-42.0,43.0),dialog_title(kind),18.0,t.text,0,true)
     if d.section is .Settings(_) {dialog_tabs(mut d.s,["一般","速度","コメント","過去・ログイン"],tab_index(d.section))}
+    if d.section is .Overview(_) {dialog_tabs(mut d.s,["概要欄","関連作品"],tab_index(d.section))}
     if d.section is .Saved(_) {dialog_tabs(mut d.s,["登録済み","視聴履歴","履歴の管理"],tab_index(d.section))}
     if d.section is .Comments(_) {dialog_tabs(mut d.s,["コメント一覧","NG登録済み  ${app.rules.entries.len()}"],tab_index(d.section))}
     let body=rect(0.0,top,w,maxf(1.0,d.s.height-top-58.0))
@@ -323,7 +336,8 @@ priv fn draw_dialog(mut d:Dialog,app:App) -> bool needs {Win,Com,std.Unsafe} {
         .Filters => draw_rules(mut d, app, body)
         .VideoId => draw_id(mut d, app, body)
         .Login => draw_login(mut d, app, body)
-        .Overview => draw_overview(mut d,app,body)
+        .Overview(.Description) => draw_overview(mut d,app,body)
+        .Overview(.Related) => draw_related(mut d,app,body)
         .Saved(page) => draw_saved(mut d,app,body,page)
         .About | .Shortcuts => draw_info(mut d, app, body)
     }
@@ -368,7 +382,8 @@ priv fn service_dialogs(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
             d.activation=.Normal
         }
         if d.visibility is .Parked(_) && !d.close {
-            if d.section is .Overview {
+            if d.section is .Overview(_) {
+                retire(mut app.old_overviews,mut d.overview.related.job)
                 if d.overview.job.thread!=0 {
                     retire(mut app.old_overviews,mut d.overview.job)
                     say(mut d,"動画情報の読み込みを中止しました。再取得できます",false)
@@ -383,7 +398,7 @@ priv fn service_dialogs(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
             i+=1
             continue
         }
-        if d.section is .Overview && !d.close {overview_tick(mut app,mut d)}
+        if d.section is .Overview(_) && !d.close {overview_tick(mut app,mut d)}
         if d.close && d.section is .Login && hw==app.web.hwnd {login_close_request(mut app,mut d)}
         if !d.close && Win.minimized(hw)==0 {
             if d.section is .Saved(_) && d.saved.revision!=app.shelf.revision {
@@ -417,7 +432,10 @@ priv fn service_dialogs(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
             }
         }
         if d.close {
-            if d.section is .Overview {retire(mut app.old_overviews,mut d.overview.job)}
+            if d.section is .Overview(_) {
+                retire(mut app.old_overviews,mut d.overview.job)
+                retire(mut app.old_overviews,mut d.overview.related.job)
+            }
             if d.section is .Login && hw==app.web.hwnd {login_failed(mut app,WEB_OPEN_ERROR)}
             let active=Win.foreground()==hw
             if d.visibility==.Standard && reading_window(d.section) {

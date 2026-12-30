@@ -31,6 +31,7 @@ priv struct App {
     close_after_clear:bool=false
     rules:Moderation=Moderation {}
     old_overviews:Vec<Job>=[]
+    tree_after:u64=0
     windows:Vec<Dialog>=[]
     dialog_pause:DialogPause=.Idle
     readers_restored:bool=false

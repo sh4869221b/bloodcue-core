@@ -8,16 +8,19 @@ priv const OVERVIEW_COPY:u64=37331
 priv struct Overview {
     id:str=""
     initialized:bool=false
+    description_started:bool=false
     page:browse.Page=browse.Page {}
     job:Job=Job {}
     previous:u64=0
     revision:u64=0
+    related:Related=Related {}
 }
 
 priv fn overview_id(m:Model) -> str {
     if m.media=="" {return ""}
     if m.demo {return browse.DEMO_ID}
-    let id=media_key(m)
+    // Comment overrides must never redirect a Stream overview.
+    let id=if ACCEPT_FILES {m.video_id.clone()} else {m.watch_id.clone()}
     if browse.watch_id(id) && id!=browse.DEMO_ID {id} else {""}
 }
 priv fn matches_video(page:browse.Page,id:str) -> bool {
@@ -50,10 +53,24 @@ priv fn overview_tick(mut app:App,mut d:Dialog) needs {Win,Callbacks,std.Unsafe}
         app.m.config.offline || clearing_account(app.account) || app.m.config.clear_login)
     if !current_overview(d,app.m) || forget {
         retire(mut app.old_overviews,mut d.overview.job)
+        retire(mut app.old_overviews,mut d.overview.related.job)
         d.media=app.m.media.clone()
         d.overview=Overview {initialized:true,id:overview_id(app.m),previous:app.shelf.previous}
-        reset_link_capture(mut d)
-        say(mut d,"",false)
+        reset_related_rows(mut d,if d.section is .Overview(.Related) {TAB_ID+1} else {CLOSE_DIALOG})
+    }
+    if app.m.config.offline && !app.m.demo && d.overview.job.thread!=0 {
+        retire(mut app.old_overviews,mut d.overview.job)
+        say(mut d,browse.problem(.Offline),false)
+    }
+    if d.section is .Overview(.Related) {
+        related_tick(mut app,mut d)
+        return
+    }
+    retire(mut app.old_overviews,mut d.overview.related.job)
+    // A video may change while Related is visible. Defer the ordinary
+    // watch request until the description is actually displayed.
+    if !d.overview.description_started {
+        d.overview.description_started=true
         if app.m.media=="" {say(mut d,"動画を開くと情報が表示されます",false)}
         else if d.overview.id=="" {say(mut d,"動画IDを指定すると公開情報を取得できます",false)}
         else if !forget && source_overview(app.m,d.overview.id) is .Some(page) &&
@@ -69,10 +86,6 @@ priv fn overview_tick(mut app:App,mut d:Dialog) needs {Win,Callbacks,std.Unsafe}
         d.overview.previous=app.shelf.previous
         d.s.dirty=true
     }
-    if app.m.config.offline && !app.m.demo && d.overview.job.thread!=0 {
-        retire(mut app.old_overviews,mut d.overview.job)
-        say(mut d,browse.problem(.Offline),false)
-    }
     if !ready_job(d.overview.job) {return}
     let bytes=collect(mut d.overview.job,.Receive)
     let result=std.json.decode_bytes<CatalogReply>(bytes) ?? CatalogReply.Failed(.Invalid)
@@ -81,7 +94,9 @@ priv fn overview_tick(mut app:App,mut d:Dialog) needs {Win,Callbacks,std.Unsafe}
         .Found(page) => {
             if !matches_video(page,d.overview.id) {say(mut d,browse.problem(.Invalid),true);return}
             d.overview.page=move page
+            let tab=d.s.focus==TAB_ID
             reset_link_capture(mut d)
+            if tab {d.s.focus=TAB_ID}
             say(mut d,if app.m.demo {"同期デモ・合成データ"} else {"公開情報を取得しました"},false)
         }
     }
@@ -147,17 +162,32 @@ priv fn draw_overview(mut d:Dialog,app:App,body:Rect) needs {Win,Com,std.Unsafe}
 }
 
 test "an overview is associated only with the committed video and never a pending request" {
-    let m=Model {media:"clip",watch_id:"sm9",pending:"next"}
+    let m=Model {media:"clip",video_id:"sm9",watch_id:"sm9",pending:"next"}
     let d=Dialog {media:"clip",overview:Overview {initialized:true,id:"sm9"}}
     assert current_overview(d,m)
     let route=browse.Route {section:.Watch,key:browse.DEMO_ID}
     let page=browse.decode(route,.GuestWatch,browse.sample(route))?
     assert matches_video(page,browse.DEMO_ID) && !matches_video(page,"sm9")
+    m.video_id="sm10"
+    assert current_overview(d,m)==!ACCEPT_FILES
     m.watch_id="sm10"
     assert !current_overview(d,m)
     m.watch_id="sm9"
+    m.video_id="sm9"
     m.media="next"
     assert !current_overview(d,m)
     m.demo=true
     assert overview_id(m)==browse.DEMO_ID
+}
+
+test "an ambiguous filename or an unconfirmed Stream target cannot start a related lookup" {
+    let m=Model {media:"C:/folder/sm9/sm10 [sm11].mp4",pending:"sm12"}
+    m.video_id=video_id(m.media)
+    assert m.video_id=="" && overview_id(m)==""
+    m.video_id="sm9"
+    assert overview_id(m)==if ACCEPT_FILES {"sm9"} else {""}
+    m.watch_id="nm10"
+    assert overview_id(m)==if ACCEPT_FILES {"sm9"} else {"nm10"}
+    m.media=""
+    assert overview_id(m)==""
 }

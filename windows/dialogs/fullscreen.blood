@@ -7,7 +7,7 @@ namespace player
 priv enum ReadingWindow { Standard, Parked(bool), Reopened(bool), Temporary }
 
 priv fn reading_window(section:DialogSection) -> bool {
-    section is .Comments(_) | .Overview
+    section is .Comments(_) | .Overview(_)
 }
 priv fn park_reading(mut d:Dialog,minimized:bool) needs {Win} {
     d.visibility=.Parked(minimized)
@@ -43,7 +43,7 @@ priv fn reconcile_reading(mut app:App) needs {Win} {
     }
 }
 test "full screen isolates only the two non-modal reading windows" {
-    for section in [DialogSection.Comments(.Timeline),DialogSection.Comments(.Blocked),DialogSection.Overview] {
+    for section in [DialogSection.Comments(.Timeline),DialogSection.Comments(.Blocked),DialogSection.Overview(.Description),DialogSection.Overview(.Related)] {
         assert reading_window(section)
     }
     for section in [DialogSection.Saved(.Recent),DialogSection.Settings(.Past),DialogSection.Login,DialogSection.Shortcuts] {

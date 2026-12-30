@@ -147,6 +147,11 @@ function Invoke-ContractTrial {
         foreach ($marker in $Markers) {
             if ($lines -cnotcontains $marker) { throw "$Name $Step missing $marker" }
         }
+        if ($Step -eq 'related') {
+            foreach ($request in 'probe=tree-first-public-get','probe=tree-rate-limit') {
+                if (@($lines -ceq $request).Count -ne 1) { throw "$Name repeated or missed $request" }
+            }
+        }
         Assert-LoginStorage (Join-Path $profile $state) -SyntheticLogin:($Step -ceq 'interactive')
         if ($Step -in 'baseline','scene' -and $SaveRendererFrames) {
             $prefix = if ($Step -eq 'scene') { 'native' } else { 'renderer' }
@@ -233,6 +238,8 @@ function Test-Product([string]$label, [string]$sha) {
         Write-Host "$label timing case=read-empty delay=$delay"
         Invoke-ContractTrial $exe $label 'stall' "Empty-$delay" @('contract=stall-passed') 'read-empty' $delay
     }
+    Invoke-ContractTrial $exe $label 'related' 'Related' @('probe=tree-tab-keyboard-paging',
+        'probe=tree-source-action','probe=tree-empty-offline-stale-rate-limit','probe=profile-related-ok')
     foreach ($step in 'history-seed','history-reopen','history-purged') {
         Invoke-ContractTrial $exe $label $step 'History' @("probe=profile-$step-ok")
     }

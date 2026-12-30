@@ -17,7 +17,8 @@ priv fn dialog_action(mut app:App,mut d:Dialog,id:u64) needs {Win,Callbacks,Com,
         .Login => login_action(mut app, mut d, id)
         .About => info_action(app, mut d, id)
         .Saved(page) => saved_action(mut app,mut d,id,page)
-        .Overview => overview_action(mut app,mut d,id)
+        .Overview(.Description) => overview_action(mut app,mut d,id)
+        .Overview(.Related) => related_action(mut app,mut d,id)
         .Shortcuts => {}
         .VideoId => {
             if id != APPLY { return }
@@ -41,6 +42,7 @@ priv fn list_activate(mut app:App,mut d:Dialog) needs {Win,Callbacks,Com,std.Uns
         .Comments(.Blocked) => LIST_ACTION + d.selected
         .Settings(.Rates) => RATE_PICK
         .Saved(_) => SAVED_OPEN
+        .Overview(.Related) => TREE_OPEN
         _ => return
     }
     dialog_action(mut app, mut d, action)
@@ -48,7 +50,7 @@ priv fn list_activate(mut app:App,mut d:Dialog) needs {Win,Callbacks,Com,std.Uns
 priv fn reveal_control(d:Dialog,id:u64) -> u64 {
     let offset=d.s.scroll
     if d.scroll_max==0 || id==CLOSE_DIALOG || (id>=TAB_ID && id<TAB_ID+4) {return offset}
-    let top=if d.section is .Settings(_) {94.0f32} else {52.0f32}
+    let top=if tab_count(section_kind(d.section))>0 {94.0f32} else {52.0f32}
     for target in d.s.hits {
         if target.id!=id {continue}
         let r=target.bounds

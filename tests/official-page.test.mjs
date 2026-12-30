@@ -94,3 +94,12 @@ test('only startup, explicit actions and login results can start account request
     'bloodcue-core/windows/dialogs/options.blood','bloodcue-core/windows/ui/commands.blood'
   ]);
 });
+
+test('the public Commons tree only uses a bounded guest GET and never a web controller',()=>{
+  const worker=source('browse/tree_worker');
+  assert.match(worker,/browse\.tree_path\(q\)/);
+  assert.match(worker,/host:browse\.TREE_HOST,path,limit:browse\.TREE_LIMIT/);
+  assert.match(worker,/request_bytes\(session,req\)/);
+  assert.doesNotMatch(worker,/session_line|send_https|winhttp_send|post:|\.account\b|\.web\b/);
+  assert.doesNotMatch(source('dialogs/related'),/browser_begin|\.web\b|\.account\b|request_bytes|Win\.wait\(/);
+});
