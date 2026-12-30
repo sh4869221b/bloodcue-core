@@ -316,6 +316,8 @@ priv extern service Com {
     @indirect fn rt_hwnd(arg0: u64, arg1: u64, @ptr arg2: [u32], @ptr arg3: [u64], @ptr mut arg4: [u64]) -> i32
     @indirect fn upload_data(arg0: u64, arg1: u64, arg2: u64, @ptr arg3: [u32], arg4: u32) -> i32
     @indirect fn image_data(arg0: u64, arg1: u64, arg2: u64, @ptr arg3: [u32], arg4: u32, @ptr arg5: [u32], @ptr mut arg6: [u64]) -> i32
+    @indirect fn blank_bitmap(fp:u64,rt:u64,size:u64,source:u64,pitch:u32,@ptr props:[u32],@ptr mut bitmap:[u64]) -> i32
+    @indirect fn copy_panel(fp:u64,bitmap:u64,origin:u64,rt:u64,@ptr source:[u32]) -> i32
     @indirect fn shared_bitmap(arg0: u64, arg1: u64, arg2: Guid, arg3: u64, @ptr arg4: [u32], @ptr mut arg5: [u64]) -> i32
     @indirect fn resized(arg0: u64, arg1: u64, arg2: u32, arg3: u32, arg4: u32, arg5: u32, arg6: u32) -> i32
     @indirect fn matrix(arg0: u64, arg1: u64, @ptr arg2: [f32])

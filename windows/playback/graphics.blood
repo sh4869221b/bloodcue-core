@@ -37,6 +37,7 @@ priv struct Graphics {
     swap: u64 = 0
     back: u64 = 0
     surface: VideoSurface = VideoSurface {}
+    panel: LibraryLayer = LibraryLayer {}
     target: DrawTarget = .SwapChain
     px: u32 = 1280
     py: u32 = 720
@@ -74,6 +75,8 @@ priv fn release_processor(mut g: Graphics) needs { Com, std.Unsafe } {
     g.surface.enumerator = 0
 }
 priv fn release_target(mut g:Graphics) needs {Com,std.Unsafe} {
+    release(g.panel.bitmap)
+    g.panel=LibraryLayer {}
     release(g.shadow)
     release(g.ink)
     release(picture_handle(g))

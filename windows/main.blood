@@ -235,13 +235,14 @@ priv fn player_step(mut app: App, began: u64) -> Step
     let active=app.m.media!="" && app.p.t.state == .Playing
     if active && !app.s.dirty && !app.p.dirty && !picture_pending(app.p.v) &&
         !app.p.v.waiting && catching_up(app.p.v,app.p.t.media) && now<app.last_frame+100 {return .Running}
-    if active && app.m.config.comments && app.m.rows.len()>0 && std.perf.now_ns()>=app.p.overlay.due {app.s.dirty=true}
-    if active && (app.last_picture!=app.p.v.uploaded || now>=app.last_frame+40) {app.s.dirty=true}
-    if !app.s.dirty && !app.p.dirty {
+    // Keep the same deadlines, but distinguish animation from a UI invalidation.
+    let animation=active && ((app.m.config.comments && app.m.rows.len()>0 && std.perf.now_ns()>=app.p.overlay.due) ||
+        app.last_picture!=app.p.v.uploaded || now>=app.last_frame+40)
+    if !animation && !app.s.dirty && !app.p.dirty {
         if active {Win.sleep(1)} else {wait_idle(app)}
         return .Running
     }
-    if !draw_main(mut app,now) {fail .Render}
+    if !draw_player(mut app,now,animation) {fail .Render}
     start_playback(mut app)
     app.p.dirty=false
     .Running

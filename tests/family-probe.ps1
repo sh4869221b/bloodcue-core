@@ -75,7 +75,7 @@ function Invoke-ContractTrial {
         $lines = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^(?:contract|probe)=[A-Za-z0-9_-]+$' })
         foreach ($line in $lines) { Write-Host "$Name $line" }
         foreach ($line in $trace -split '\r?\n') {
-            if ($line -cmatch '^(?:cost=(?:frame|save|write|document|storage|stored|history|account|reader|decoder)|event=main_drag) (?:[a-z_]+=(?:\d+|true|false) ?)+$') {
+            if ($line -cmatch '^(?:cost=(?:frame|panel|save|write|document|storage|stored|history|account|reader|decoder)|event=main_drag) (?:[a-z_]+=(?:\d+|true|false) ?)+$') {
                 Write-Host "$Name $line"
             }
         }
@@ -215,7 +215,7 @@ function Test-Product([string]$label, [string]$sha) {
     foreach ($step in $renderSteps) {
         if ($step -eq 'nonflat' -and !(Test-Path -LiteralPath $nonflat)) { continue }
         $markers = @("contract=renderer-$step")
-        if ($step -eq 'baseline') { $markers += 'contract=renderer-d3d11-pixels' }
+        if ($step -eq 'baseline') { $markers += @('contract=renderer-d3d11-pixels','contract=library-layer-pixels-and-hits') }
         if ($step -eq 'scene') {
             $markers += @('contract=renderer-avc-mf','contract=renderer-scene-pixels','contract=renderer-scene-windows',
                           'contract=renderer-scene-recovery','probe=nv12-source-software')
