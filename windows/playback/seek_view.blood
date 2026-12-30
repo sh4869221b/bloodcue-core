@@ -12,6 +12,17 @@ priv fn needs_view(view:SeekViews,media:u64,target:u64) -> bool {
     target>std.num.max(view.through,media)+near
 }
 
+// After a return to the opening MF can continue scanning from there
+// instead of following the previously consumed sparse index again.
+priv fn cover_position(mut view:SeekViews,media:u64,target:u64) {
+    if target<view.anchor {
+        view.anchor=0
+        view.through=target
+    } else {
+        view.through=std.num.max(view.through,std.num.max(media,target))
+    }
+}
+
 /// A reader with a producer is released by that producer. The normal
 /// playback pump starts the new queues after synchronous preroll.
 priv fn replace_stream_reader(mut old:Vec<Job>,mut job:Job,mut reader:u64,next:u64)
@@ -28,9 +39,7 @@ priv fn position_readers(mut p:Playback,manager:u64,target:u64,indexed:bool) -> 
 {
     if !indexed {
         if !hold_reads(p.v.queue) || !hold_reads(p.a.queue) || !video_seek(mut p.v,target) {return false}
-        if p.views.source!="" {
-            p.views.through=std.num.max(p.views.through,std.num.max(p.t.media,target))
-        }
+        if p.views.source!="" {cover_position(mut p.views,p.t.media,target)}
         return true
     }
     // No external string is interpolated. Only the private capability
@@ -72,7 +81,9 @@ test "local seeks, short steps and returns to an indexed landing keep their read
     assert !needs_view(v,90*s,30*s) && needs_view(v,10*s,180*s)
     v.anchor=180*s
     v.through=181*s
-    assert !needs_view(v,181*s,10*s) && !needs_view(v,10*s,180*s)
+    assert !needs_view(v,181*s,10*s)
     assert !needs_view(v,180*s,180*s) && needs_view(v,180*s,96*s)
     assert needs_view(v,180*s,215*s) && !needs_view(v,195*s,190*s)
+    cover_position(mut v,181*s,10*s)
+    assert !needs_view(v,10*s,15*s) && needs_view(v,10*s,180*s)
 }
