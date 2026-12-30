@@ -219,7 +219,8 @@ priv fn format_video(mut v:Video,mut g:Graphics) -> bool needs { Win, Com, std.U
 priv fn video_seek(mut v: Video, target: u64) -> bool needs { Win, Com, std.Unsafe } {
     // A refused seek must leave the future sample, last picture and voice
     // available at the old position. Only reset after the reader accepts it.
-    if v.reader==0 || !seek_reader(v.reader,target) {return false}
+    let position=if v.path is .Native12 {avc_reader_tick(v.avc.clock,target)} else {target}
+    if v.reader==0 || !seek_reader(v.reader,position) {return false}
     discard_reads(v.queue)
     release(v.pending)
     v.pending = 0

@@ -7,6 +7,7 @@ namespace player
 priv struct OpenPacket {
     manager:u64=0
     compressed:bool=false
+    clock12:AvcClock=AvcClock {}
     picture_only:bool=false
     path:u64=0
     stop:u64=0
@@ -75,7 +76,10 @@ priv fn read_first(mut q:OpenPacket,path:str) -> bool needs { Win,Com,std.Unsafe
     }
     if q.first==0 || Win.wait(q.stop,0)!=258 { return false }
     q.length=duration(q.reader)
-    if !network {q.fallback_color=movie_color(q.pin,q.stop,bytes,path)}
+    if !network {
+        q.fallback_color=movie_color(q.pin,q.stop,bytes,path)
+        if q.compressed {q.clock12=file_clock12(q.pin,q.stop,bytes,q.pts)}
+    }
     if Win.wait(q.stop,0)!=258 {return false}
     if q.picture_only {return true}
     q.audio = reader_for(path, 0, .Audio) ?? 0
@@ -205,6 +209,7 @@ priv fn stage_session(mut app: App, move candidate: OpenCandidate, method: Decod
     // Seek only after handing the decoder's first sample back. In
     // particular a new rendition may have a small video surface pool.
     let picture=if method is .Native12 {
+        next.v.avc.clock=data.clock12
         next.v.source=if app.connection is .Some(net) {net.url.clone()} else {app.m.pending.clone()}
         app.g.scene!=0 && stage_native12(app.g.dx12.device,mut temporary,mut next.v,data.first,data.pts)
     } else {app.g.scene==0 && stage_picture(app.g,mut temporary,mut next.v,data.first,method)}
@@ -214,8 +219,8 @@ priv fn stage_session(mut app: App, move candidate: OpenCandidate, method: Decod
     next.t.speed = speed
     next.v.ready = true
     next.v.eof = data.eof
-    if method is .Native12 {next.v.avc.input_end=data.eof}
-    next.v.pts = data.pts
+    next.v.pts=data.pts
+    if method is .Native12 {next.v.avc.input_end=data.eof;next.v.pts=next.v.avc.first_pts}
     next.v.decoded = 1
     next.v.uploaded = 1
     next.a.volume = app.m.config.volume

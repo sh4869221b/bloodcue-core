@@ -1,0 +1,82 @@
+namespace player
+
+// CRC32C over the 1920x1080 Y and interleaved UV planes, row padding
+// excluded. Generated from the pinned clip by a full FFmpeg decode on
+// Linux. The Windows test also compares every byte to an independent MF
+// reader. A neighbouring B picture can have correct pixels but wrong time.
+priv fn motion_crc12(frame:u64) -> u32 {
+    match frame {
+        65=>637458554
+        118=>942513360
+        119=>2166742611
+        120=>1604565254
+        121=>2553987328
+        122=>1273689734
+        300=>3560185048
+        373=>1951362114
+        _=>0
+    }
+}
+priv fn motion_index12(frame:u64) -> u64 {
+    match frame {65=>0,120=>1,300=>2,373=>3,_=>4}
+}
+priv fn motion_identity12(crc:u32) -> u64 {
+    for f in [65u64,118u64,119u64,120u64,121u64,122u64,300u64,373u64] {
+        if crc==motion_crc12(f) {return f}
+    }
+    0
+}
+
+priv fn visible_reference12(s:Software,width:u64,height:u64) -> Vec<u8> {
+    if width<2 || width>2048 || height<2 || height>1152 || (width|height)&1!=0 ||
+        s.width<width || s.height<height || s.stride<width ||
+        s.source.len()!=s.height*s.stride*3/2 {return []}
+    let out=Vec.zeroed_u8(width*height*3/2)
+    for y in 0..height*3/2 {
+        let row=if y<height {y} else {s.height+y-height}
+        out.copy_from_slice(y*width,s.source,row*s.stride,width)
+    }
+    move out
+}
+
+// Do not seek the reference or select it using the timestamp under test.
+// Count actual pictures (not empty ticks) in presentation order from the
+// first decoded sample. Keep only four apertures, never a whole movie.
+priv fn motion_reference12(path:str) -> Vec<Vec<u8>> needs {Win,Com,std.Unsafe} {
+    let r=reader_for(path,0,.Video) ?? {log("probe=ordinal-reader");return []}
+    defer {release(r)}
+    let pictures:Vec<Vec<u8>>=[]
+    let frame=0u64
+    for i in 0..480u64 {
+        let sample=read_sample(r,.Video) ?? return []
+        let info=sample.info
+        let ptr=take_buffer(move sample)
+        if ptr!=0 {
+            defer {release(ptr)}
+            if motion_crc12(frame)!=0 {
+                let v=Video {}
+                if !map_reference12(mut v,r,ptr) || v.view.x!=0 || v.view.y!=0 ||
+                    v.view.w!=1920 || v.view.h!=1080 {log("probe=ordinal-map-$frame");return []}
+                let data=visible_reference12(v.cpu,1920,1080)
+                let crc=std.hash.crc32c(data)
+                let expected=motion_crc12(frame)
+                log("probe=ordinal-$frame-raw-${info.pts}-bytes-${data.len()}-crc-$crc-expected-$expected")
+                if data.len()!=3110400 || crc!=expected {return []}
+                if motion_index12(frame)<4 {
+                    if motion_index12(frame)!=pictures.len() {return []}
+                    pictures.push(move data)
+                }
+                if frame==373 {return move pictures}
+            }
+            frame+=1
+        }
+        if info.end {break}
+    }
+    []
+}
+
+priv fn timeline_probe12(path:str) -> bool needs {Win,Com,std.Unsafe} {
+    if !check_avc_file(path,1920,false,true) || motion_reference12(path).len()!=4 {return false}
+    log("contract=renderer-mp4-timeline")
+    true
+}

@@ -161,9 +161,11 @@ priv fn prepare_seek(mut p: Playback, mut g: Graphics, target: u64) -> bool need
     // Drain decoder preroll in bounded batches before starting the voice.
     for i in 0..128u64 {
         if !frame(mut p.v,mut g,target) { return false }
-        if picture_pending(p.v) || p.v.eof || (p.v.ready && p.v.pts >= target) { break }
+        if p.v.path is .Native12 {
+            if native_seek_ready(p.v,target) {break}
+        } else if picture_pending(p.v) || p.v.eof || (p.v.ready && p.v.pts >= target) { break }
     }
-    if !p.v.ready { return false }
+    if !p.v.ready || (p.v.path is .Native12 && !native_seek_ready(p.v,target)) {return false}
     p.t.source = if p.audio_ok && p.a.count > 0 { .Voice } else { .Wall }
     // Publish the new comment time before the next render, even on pause.
     p.stats.comment_ms = target/10000

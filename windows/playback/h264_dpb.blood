@@ -2,13 +2,16 @@ namespace player
 
 // Three independent reasons to keep an NV12 slice alive: still referenced
 // by H.264, waiting for its presentation time, or the currently drawn frame.
-// The reference list is in decoding order. Display order comes from MF PTS.
+// The reference list is in decoding order. Compare presentation times,
+// breaking ties by the IDR sequence and the H.264 picture order count.
 @derive(Copy)
 priv struct AvcSlot {
     frame:u64=0
     top:i32=0
     bottom:i32=0
     pts:u64=0
+    raw_pts:u64=0
+    group:u64=0
     serial:u64=0
     pending:bool=false
     reference:bool=false
@@ -19,6 +22,9 @@ priv struct AvcState {
     slots:[AvcSlot;16]=[AvcSlot {};16]
     shown:u64=AVC_SLOTS
     waiting:u64=0
+    first_raw:u64=0
+    first_pts:u64=0
+    group:u64=0
     serial:u64=0
     frame:u64=0
     offset:u64=0
@@ -172,23 +178,62 @@ priv fn commit_avc(mut state:AvcState,plan:AvcPlan,h:AvcSlice,pts:u64) {
         if h.idr || plan.remove&avc_mask(i)!=0 {state.slots[i].reference=false}
     }
     state.serial+=1
+    if h.idr {state.group=state.serial}
     if h.reference {
         state.msb=plan.msb
         state.lsb=h.lsb
         state.offset=plan.offset
         state.frame=h.frame
     }
-    state.slots[plan.slot]=AvcSlot {frame:h.frame,top:plan.top,bottom:plan.bottom,pts,
+    state.slots[plan.slot]=AvcSlot {frame:h.frame,top:plan.top,bottom:plan.bottom,pts,raw_pts:pts,group:state.group,
         serial:state.serial,reference:h.reference,pending:true,kind:h.kind,idr:h.idr}
     state.waiting+=1
 }
+priv fn commit_timed_avc(mut state:AvcState,mut clock:AvcClock,plan:AvcPlan,h:AvcSlice,raw:u64) {
+    // Only re-evaluate the reader after the DPB has been flushed. POC
+    // and decode feedback numbers must never replace a presentation time.
+    if state.group==0 && h.idr {
+        avc_seek_clock(mut clock,raw)
+        state.first_raw=raw
+        state.first_pts=avc_presentation(clock,raw)
+    }
+    commit_avc(mut state,plan,h,avc_presentation(clock,raw))
+    state.slots[plan.slot].raw_pts=raw
+}
+
+priv fn earlier_avc(a:AvcSlot,b:AvcSlot) -> bool {
+    if a.pts!=b.pts {return a.pts<b.pts}
+    if a.group!=b.group {return a.group<b.group}
+    let left=if a.top<a.bottom {a.top} else {a.bottom}
+    let right=if b.top<b.bottom {b.top} else {b.bottom}
+    if left!=right {left<right} else {a.serial<b.serial}
+}
+
 priv fn oldest_avc(state:AvcState) -> u64 {
     let at=AVC_SLOTS
     for i in 0..AVC_SLOTS {
-        if state.slots[i].pending && (at==AVC_SLOTS || state.slots[i].pts<state.slots[at].pts) {at=i}
+        if state.slots[i].pending && (at==AVC_SLOTS || earlier_avc(state.slots[i],state.slots[at])) {at=i}
     }
     at
 }
+@derive(Copy,Eq)
+priv enum AvcDue { More, Future, Show(u64), Invalid }
+
+// Both playback and the compressed-sample tests use the same half-open
+// presentation intervals [PTS, next PTS). A frame still in the reorder
+// window cannot prove that the selected picture covers a seek target.
+priv fn avc_due(state:AvcState,reorder:u64,end:bool,target:u64) -> AvcDue {
+    if state.waiting==0 || (!end && state.waiting<=reorder) {return .More}
+    let at=oldest_avc(state)
+    if at>=AVC_SLOTS {return .Invalid}
+    if state.shown<AVC_SLOTS {
+        let next=state.slots[at]
+        if earlier_avc(next,state.slots[state.shown]) {return .Invalid}
+        if next.pts>target {return .Future}
+    }
+    .Show(at)
+}
+
 priv fn display_avc(mut state:AvcState,index:u64) {
     state.slots[index].pending=false
     state.waiting-=1
@@ -228,4 +273,39 @@ test "H264 short references wrap and a B picture is displayed before its future 
     assert wrap.top==18 && wrap.pp[208]==15
     unit.header.frame=5
     assert (try plan_avc(state,c,unit)) is .Err(.InvalidNal)
+}
+
+test "the last P covers the tick before an IDR and the next GOP's B waits for its own timestamp" {
+    let s=AvcState {shown:4,waiting:3}
+    s.slots[4]=AvcSlot {pts:19666667,serial:120,group:1,top:236,kind:1}
+    s.slots[1]=AvcSlot {pts:19833333,serial:118,group:1,top:238,pending:true}
+    s.slots[0]=AvcSlot {pts:20000000,serial:121,group:121,idr:true,pending:true}
+    s.slots[2]=AvcSlot {pts:20666667,serial:122,group:121,top:8,pending:true}
+    assert avc_due(s,2,false,19833332)==.Future && avc_due(s,2,false,19833333)==.Show(1)
+    display_avc(mut s,1)
+    assert avc_due(s,2,false,20000000)==.More
+    s.slots[3]=AvcSlot {pts:20333333,serial:123,group:121,top:4,pending:true,kind:1}
+    s.waiting+=1
+    assert avc_due(s,2,false,19999999)==.Future && avc_due(s,2,false,20000000)==.Show(0)
+    display_avc(mut s,0)
+    s.slots[4]=AvcSlot {pts:20166667,serial:124,group:121,top:2,pending:true,kind:1}
+    s.waiting+=1
+    assert avc_due(s,2,false,20000000)==.Future
+    assert avc_due(s,2,false,20166667)==.Show(4)
+    display_avc(mut s,4)
+    assert avc_due(s,2,true,20333333)==.Show(3)
+    s.slots[3].pts=20000000
+    assert avc_due(s,2,true,20333333)==.Invalid
+}
+
+test "FIFO allocation order cannot decide a tie in presentation timestamps across an IDR" {
+    let s=AvcState {waiting:3}
+    s.slots[0]=AvcSlot {pts:10,serial:8,group:8,idr:true,pending:true}
+    s.slots[2]=AvcSlot {pts:10,serial:6,group:1,top:8,bottom:8,pending:true}
+    s.slots[6]=AvcSlot {pts:10,serial:7,group:1,top:6,bottom:6,kind:1,pending:true}
+    assert oldest_avc(s)==6
+    display_avc(mut s,6)
+    assert oldest_avc(s)==2
+    display_avc(mut s,2)
+    assert oldest_avc(s)==0
 }

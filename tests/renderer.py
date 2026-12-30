@@ -86,6 +86,34 @@ def native_surfaces(rows, device):
     return dict(data, frame_num=num, frame_den=den, bitrate=bitrate)
 
 
+def native_seeks(rows):
+    """Relate the compressed preroll to the actual first image following each seek."""
+    result, pending = [], None
+    for row in rows:
+        if row.get("event") == "avc_seek":
+            if pending is not None:
+                raise ValueError("Overlapping native prerolls")
+            keys = ("target", "request", "raw_first", "first", "shift", "raw_pts", "pts", "next_pts", "poc",
+                    "serial", "decoded", "position_us", "prime_us", "decode_wait_us")
+            pending = {key: int(row[key]) for key in keys}
+            if (not 0 <= pending["request"] <= pending["target"] or
+                    not 0 <= pending["first"] <= pending["pts"] <= pending["target"] < pending["next_pts"] or
+                    not 0 <= pending["decode_wait_us"] <= pending["prime_us"] or
+                    pending["decoded"] < 1 or pending["position_us"] < 0):
+                raise ValueError("A native seek did not cover the requested presentation time")
+        if pending and "display" in row:
+            if (pending["serial"] != int(row["shown_serial"]) or pending["pts"] != int(row["shown_pts"]) or
+                    pending["raw_pts"] != int(row["raw_pts"]) or pending["poc"] != int(row["shown_poc"]) or
+                    pending["shift"] != int(row["shift_ticks"]) or pending["pts"] // 10000 != int(row["video_ms"]) or
+                    pending["target"] // 10000 != int(row["media_ms"])):
+                raise ValueError("Native preroll and first presented frame disagree")
+            result.append(pending)
+            pending = None
+    if pending or len(result) != 2:
+        raise ValueError("Missing the two post-seek native frame identities")
+    return result
+
+
 def pipeline_details(rows, requested, check_native=False, require_hardware=False):
     devices = [r for r in rows if "renderer" in r]
     pipelines = [r for r in rows if "pipeline" in r]
@@ -151,6 +179,8 @@ def inspect_trace(lines, renderer, *, require_audio=False, require_hardware=Fals
     device, pipeline = pipeline_details(rows, renderer, check_native, require_hardware)
     renderer = device["renderer"]
     surfaces = native_surfaces(rows, device) if renderer == NATIVE else {}
+    if renderer == NATIVE:
+        surfaces["native_seeks"] = native_seeks(rows)
     timings = {}
     frames, steady, resumed = [], [], []
     before_seek = {}
@@ -263,7 +293,7 @@ def run(args):
                         sample = [s for s in output if s.startswith(("renderer=", "display=", "video=",
                                   "pipeline=", "h264=", "error=", "recovery=", "cost=decoder ",
                                   "candidate=", "support=", "texture=",
-                                  "event=tick ", "event=seek ", "event=close ", "picture=staged "))]
+                                  "event=tick ", "event=seek ", "event=avc_seek ", "event=close ", "picture=staged "))]
                         if args.logs:
                             (args.logs / (label + ".log")).write_text("\n".join(sample) + "\n", encoding="utf-8")
                         for line in sample:

@@ -54,27 +54,33 @@ priv fn raw_pixels12(g:Graphics,video:Video) -> Vec<u8> needs {Win,Com,FrameRead
     move data
 }
 
-priv fn equal_planes12(g:Graphics,v:Video,ref:Software) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
+priv fn equal_planes12(g:Graphics,v:Video,ref:Vec<u8>,frame:u64) -> bool needs {Win,Com,FrameRead,std.Unsafe} {
     let bytes=raw_pixels12(g,v)
     let w=v.view.w.to_u64()
     let h=v.view.h.to_u64()
-    if bytes.len()==0 || bytes.len()!=w*h*3/2 || ref.width<w || ref.height<h || ref.source.len()!=ref.height*ref.stride*3/2 {return false}
+    if bytes.len()==0 || bytes.len()!=w*h*3/2 || ref.len()!=bytes.len() {return false}
     let different=0u64
+    let luma=0u64
+    let first=bytes.len()
     let worst=0u64
-    for y in 0..h*3/2 {
-        let row=if y<h {y} else {ref.height+y-h}
-        for x in 0..w {
-            let actual=bytes[y*w+x].to_u64()
-            let expected=ref.source[row*ref.stride+x].to_u64()
-            if actual!=expected {
-                different+=1
-                worst=std.num.max(worst,std.num.max(actual,expected)-std.num.min(actual,expected))
-            }
+    for at in 0..bytes.len() {
+        let actual=bytes[at].to_u64()
+        let expected=ref[at].to_u64()
+        if actual!=expected {
+            if different==0 {first=at}
+            different+=1
+            if at<w*h {luma+=1}
+            worst=std.num.max(worst,std.num.max(actual,expected)-std.num.min(actual,expected))
         }
     }
     let crc=std.hash.crc32c(bytes)
     log("probe=nv12-pts-${v.pts}-bytes-${bytes.len()}-changed-$different-peak-$worst-crc-$crc")
-    different==0
+    if frame==0 {return different==0}
+    let source=motion_identity12(crc)
+    let expected=motion_crc12(frame)
+    log("probe=aperture-$frame-observed-$source-y-$luma-uv-${different-luma}-crc-$crc-expected-$expected")
+    if first<bytes.len() {log("probe=first-difference-$first-actual-${bytes[first]}-expected-${ref[first]}")}
+    different==0 && source==frame && crc==expected
 }
 
 // Optional hardware-only probe. No capability injection, synthetic clock
@@ -96,29 +102,39 @@ priv fn hardware_probe12(mut app:App,q:Launch,origin:u64) -> bool needs {Win,Cal
     if !test_key(mut app,app.s.hwnd,32) || app.p.t.state!=.Paused ||
         !test_key(mut app,app.s.hwnd,122) || !app.m.full || !test_key(mut app,app.s.hwnd,27) ||
         app.m.full || !size_player(mut app,1099,693) {return false}
+    let references=motion_reference12(q.media)
+    if references.len()!=4 {log("probe=hardware-reference-failed");return false}
+    let hls=app.p.pin==0
     // Seek forwards and backwards, including an IDR and P/B pictures.
     for frame in [120u64,373u64,65u64,300u64] {
         let position=(frame*bloodcue.SECOND+30)/60
-        let target=seek_tick12(frame,origin)
+        let target=seek_tick12(frame,origin,hls)
         let before=app.p.v.avc.completed
         if !attempt_seek(mut app,target) || !advance_test(mut app,100) || !native_window(app.g) ||
-            app.p.v.avc.completed<=before || app.p.v.avc.status!=0 || !app.p.v.ready ||
-            app.p.v.pts>origin+position+10000 || app.p.v.pts+10000<origin+position || app.p.overlay.clock!=target/10000 {
+            app.p.v.avc.completed<=before || app.p.v.avc.status!=0 || !app.p.v.ready {
             log("probe=hardware-landing-$frame")
             return false
         }
-        let index=app.p.v.avc.state.shown
-        if index>=app.p.v.avc.surfaces {return false}
-        let shown=app.p.v.avc.state.slots[index]
+        let a=app.p.v.avc
+        let index=a.state.shown
+        let future=oldest_avc(a.state)
+        if index>=a.surfaces || future>=a.surfaces {return false}
+        let shown=a.state.slots[index]
+        let next=a.state.slots[future].pts
         let kind=if shown.idr {"IDR"} else if shown.kind==2 {"I"} else if shown.kind==1 {"B"} else {"P"}
-        // Confirm the exact presentation frame, including both reordered
-        // B pictures in the pinned high-motion clip.
+        let scene=scene_read(app.g.scene)
+        let same=scene.picture==a.output && scene.slice==index && scene.planes==a.surfaces
         log("probe=landing-$frame-$kind-serial-${shown.serial}-pts-${shown.pts}-target-$target")
-        if kind!=expected_frame12(frame) || shown.serial<=before {return false}
-        let reference=Video {}
-        if !cpu_picture12(mut reference,q.media,position) || reference.view.w!=1920 || reference.view.h!=1080 ||
-            !equal_planes12(app.g,app.p.v,reference.cpu) {
-            log("probe=hardware-planes-$frame")
+        log("probe=landing_detail frame=$frame target=$target requested=${avc_reader_tick(a.clock,target)} raw_pts=${shown.raw_pts} shift=${a.clock.shift} pts=${shown.pts} next_pts=$next poc=${shown.top} idr_serial=${shown.group} decoded=${a.completed-before} same_output=$same")
+        // Always read back a valid decode, even if its type or time is
+        // unexpected. A type mismatch must not hide the actual pixel error.
+        let exact=equal_planes12(app.g,app.p.v,references[motion_index12(frame)],frame)
+        if !exact {log("probe=hardware-planes-$frame")}
+        if !same || !exact || kind!=expected_frame12(frame) || shown.serial<=before ||
+            shown.top!=(2*(frame%120)).to_i32() || shown.pts!=app.p.v.pts ||
+            shown.pts>target || target>=next || app.p.t.media!=target || app.p.overlay.clock!=target/10000 ||
+            (!hls && shown.pts!=position) || shown.pts>origin+position+10000 || shown.pts+10000<origin+position {
+            log("probe=hardware-identity-$frame")
             return false
         }
     }

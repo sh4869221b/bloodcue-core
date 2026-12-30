@@ -1,7 +1,7 @@
 namespace player
 
 // Some Media Foundation providers publish decoded native types without
-// color metadata. Inspect only the video sample description on the pinned
+// color metadata. Inspect the video sample description and native timing on the pinned
 // file in the open worker. No raw responses, paths or payloads are logged.
 // Skip media data by offset, never allocate according to a box length.
 @derive(Copy)
@@ -119,6 +119,52 @@ priv fn movie_color(file: u64, stop: u64, size: u64, path: str) -> VideoColor ne
         }
     }
     missing
+}
+
+priv fn MovieScan.video_clock(mut s:MovieScan,track:MovieBox,mdia:MovieBox,raw:u64) -> AvcClock
+    needs {Win} fails {MovieIssue}
+{
+    let mdhd=s.find(mdia,.Some(0x6d646864))?
+    let edts=s.find(track,.Some(0x65647473))?
+    let elst=s.find(edts,.Some(0x656c7374))?
+    let minf=s.find(mdia,.Some(0x6d696e66))?
+    let stbl=s.find(minf,.Some(0x7374626c))?
+    let stts=s.find(stbl,.Some(0x73747473))?
+    let ctts=s.find(stbl,.Some(0x63747473))?
+    if elst.end-elst.body>28 || stts.end-stts.body!=16 {fail .Absent}
+    let media=s.read(mdhd.body,mdhd.end,24)?
+    let edit=s.read(elst.body,elst.end,28)?
+    let duration=s.read(stts.body,stts.end,16)?
+    let composition=s.read(ctts.body,ctts.end,16)?
+    if composition.len()!=16 || ctts.end-ctts.body!=8+std.bytes.load_u32_be(composition,4).to_u64()*8 {fail .Absent}
+    let clock=avc_track_clock(media,edit,duration,composition,raw)
+    if clock.scale!=0 && (try s.find(stbl,.Some(0x73747373))) is .Ok(stss) && stss.end-stss.body<=8192 {
+        let keys=s.read(stss.body,stss.end,8192) ?? return clock
+        clock.key_step=avc_key_step(keys,clock)
+    }
+    clock
+}
+
+priv fn file_clock12(file:u64,stop:u64,size:u64,raw:u64) -> AvcClock needs {Win} {
+    let s=MovieScan {file,stop}
+    let none=AvcClock {}
+    let moov=s.find(MovieBox {end:size},.Some(0x6d6f6f76)) ?? return none
+    let at=moov.body
+    let result=none
+    while at<moov.end {
+        let child=s.find(MovieBox {body:at,end:moov.end},.None) ?? return none
+        at=child.end
+        if child.kind==0x6d766578 {return none} // fragmented movie
+        if child.kind!=0x7472616b {continue}
+        let media=s.find(child,.Some(0x6d646961)) ?? return none
+        let hdlr=s.find(media,.Some(0x68646c72)) ?? return none
+        let kind=s.read(hdlr.body,hdlr.end,12) ?? return none
+        if kind.len()!=12 {return none}
+        if std.bytes.load_u32_be(kind,8)!=0x76696465 {continue}
+        if result.scale!=0 {return none} // ambiguous video-track identity
+        result=s.video_clock(child,media,raw) ?? return none
+    }
+    result
 }
 
 test "bounded movie atoms never cross the enclosing box, including extended sizes" {

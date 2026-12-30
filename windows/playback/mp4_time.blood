@@ -1,0 +1,55 @@
+namespace player
+
+// The open worker already holds an immutable handle for the selected
+// local source. Read small metadata prefixes only. No mdat, network IO,
+// packet-index allocation or file reads on the rendering thread.
+priv fn avc_track_clock(mdhd:[u8],elst:[u8],stts:[u8],ctts:[u8],raw:u64) -> AvcClock {
+    let none=AvcClock {}
+    if mdhd.len()<16 || elst.len()<20 || stts.len()!=16 || ctts.len()!=16 {return none}
+    let version=std.bytes.load_u32_be(mdhd,0)
+    if version!=0 && (version!=0x01000000 || mdhd.len()<24) {return none}
+    let scale=std.bytes.load_u32_be(mdhd,if version==0 {12u64} else {20u64}).to_u64()
+    // Exactly one non-empty unit-rate edit. Negative/empty media_time
+    // and intentional opening gaps must remain on the reader's timeline.
+    if std.bytes.load_u32_be(elst,4)!=1 {return none}
+    let edit=0u64
+    let header=std.bytes.load_u32_be(elst,0)
+    if header==0 && elst.len()==20 && std.bytes.load_u32_be(elst,8)>0 &&
+        std.bytes.load_u32_be(elst,16)==65536 {
+        edit=std.bytes.load_u32_be(elst,12).to_u64()
+        if edit>=0x80000000 {return none}
+    } else if header==0x01000000 && elst.len()==28 && std.bytes.load_u64_be(elst,8)>0 &&
+        std.bytes.load_u32_be(elst,24)==65536 {
+        edit=std.bytes.load_u64_be(elst,16)
+        if edit>=0x8000000000000000 {return none}
+    } else {return none}
+    if std.bytes.load_u32_be(stts,0)!=0 || std.bytes.load_u32_be(stts,4)!=1 ||
+        std.bytes.load_u32_be(ctts,0)!=0 || std.bytes.load_u32_be(ctts,4)==0 ||
+        std.bytes.load_u32_be(ctts,8)==0 {return none}
+    let n=std.bytes.load_u32_be(stts,8).to_u64()
+    let step=std.bytes.load_u32_be(stts,12).to_u64()
+    if std.bytes.load_u32_be(ctts,8).to_u64()>n {return none}
+    avc_clock(scale,step,n,edit,std.bytes.load_u32_be(ctts,12).to_u64(),raw)
+}
+
+test "MP4 video timing requires a single matching edit and a constant decode period" {
+    let mdhd:[u8;16]=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,60,0]
+    let elst:[u8;20]=[0,0,0,0,0,0,0,1,0,0,62,128,0,0,2,0,0,1,0,0]
+    let stts:[u8;16]=[0,0,0,0,0,0,0,1,0,0,3,192,0,0,1,0]
+    let ctts:[u8;16]=[0,0,0,0,0,0,3,170,0,0,0,1,0,0,2,0]
+    let media=avc_track_clock(mdhd,elst,stts,ctts,333333)
+    assert media.scale==15360 && media.delta==256 && media.count==960 && media.shift==333333
+    assert avc_track_clock(mdhd,elst,stts,ctts,0).shift==0
+    let mdhd1:[u8;24]=[1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,60,0]
+    let elst1:[u8;28]=[1,0,0,0,0,0,0,1,0,0,0,0,0,0,62,128,0,0,0,0,0,0,2,0,0,1,0,0]
+    assert avc_track_clock(mdhd1,elst1,stts,ctts,333333)==media
+    assert avc_track_clock(mdhd1[0..23],elst1,stts,ctts,333333).scale==0
+    assert avc_track_clock(mdhd,elst,stts,ctts[0..15],0).scale==0
+    elst[7]=2
+    assert avc_track_clock(mdhd,elst,stts,ctts,0).scale==0
+    elst[7]=1
+    elst[12]=255
+    assert avc_track_clock(mdhd,elst,stts,ctts,0).scale==0
+    stts[7]=2
+    assert avc_track_clock(mdhd1,elst1,stts,ctts,0).scale==0
+}

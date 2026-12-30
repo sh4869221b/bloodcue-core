@@ -144,6 +144,10 @@ priv fn contract_comments(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsa
 priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
     if !q.demo || !q.explicit || basename(q.media)!="sync.mp4" {return 31u8}
     let render_step=env("BLOODCUE_RENDER_STEP")
+    if render_step=="timeline" {
+        if !timeline_probe12(q.media) {log("probe=timeline-failed");return 94u8}
+        return 0u8
+    }
     if render_step!="" {return renderer_probe(q,render_step)}
     if !probe_pcm_storage() {return 45u8}
     if env("BLOODCUE_STALL_CASE")=="history" {

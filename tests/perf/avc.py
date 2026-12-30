@@ -6,6 +6,7 @@ independent presentation order. No FFmpeg code or DLL goes into the apps.
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import struct
@@ -61,7 +62,7 @@ def compile_parser(tmp):
     app.mkdir()
     (tmp / "workspace.blood").write_text('Workspace { toolchain: "0.0.26", members: ["app"] }\n')
     (app / "package.blood").write_text('Package { name: "player", entry: "player.main", caps: [.Stdio] }\n')
-    for name in ("avc_color", "h264_headers", "h264_slices", "h264_dpb"):
+    for name in ("avc_color", "h264_headers", "h264_slices", "h264_time", "h264_dpb"):
         shutil.copyfile(ROOT / "windows" / "playback" / (name + ".blood"), app / (name + ".blood"))
     shutil.copyfile(Path(__file__).with_name("avc_assay.blood"), app / "main.blood")
     subprocess.run([os.environ["BLOOD"], "build", "player.main", "--release", "--emit", "ir", "-o", "ir"],
@@ -84,13 +85,75 @@ def verify(binary, path, profile, frames):
         row = result.stdout.decode().strip()
         print(path.name, packetization, row, flush=True)
         values = {k: int(v) for k, v in (pair.split("=") for pair in row.split())}
-        if (values["profile"] != profile or values["frames"] != frames or values["idr"] < 2
+        if (values["profile"] != profile or values["frames"] != frames or values["timed"] != 2 * frames
+                or values["idr"] < 2
                 or (frames == 180 and values["multi"] != frames)
                 or (profile != 66 and not (values["b"] and values["mmco"]))):
             raise ValueError("Unexpected AVC fixture coverage")
 
 
+def motion_time(motion):
+    # Read the same MP4 sample positions and sizes with and without the
+    # edit list, independently of the Blood clock and MF. Never remux it.
+    def read(ignore):
+        args = ["ffprobe", "-v", "error", "-ignore_editlist", str(ignore), "-select_streams", "v:0",
+                "-show_entries", "stream=time_base:packet=pos,pts,dts,size,flags", "-of", "json", motion]
+        result = json.loads(subprocess.check_output(args))
+        if result["streams"][0]["time_base"] != "1/15360":
+            raise ValueError("Unexpected motion fixture timescale")
+        return result["packets"]
+
+    movie, media = read(0), read(1)
+    if len(movie) != 960 or len(media) != len(movie):
+        raise ValueError("Unexpected motion fixture length")
+    boundary = []
+    for i, (left, right) in enumerate(zip(movie, media)):
+        if (any(left[k] != right[k] for k in ("pos", "size", "flags")) or
+                right["dts"] != i * 256 or any(right[k] - left[k] != 512 for k in ("pts", "dts"))):
+            raise ValueError(f"Unexpected edit mapping at packet {i}")
+        dts, pts = right["dts"], right["pts"]
+        ticks = dts * 10_000_000 // 15360 + (pts - dts) * 10_000_000 // 15360
+        frame = left["pts"] // 256
+        if 117 <= frame <= 122:
+            boundary.append((frame, i, ticks))
+    if max((tick, f, i) for f, i, tick in boundary if tick <= 20_000_000) != (19_999_999, 118, 119):
+        raise ValueError("The split conversion no longer reproduces the late B picture")
+    print("unedited split ticks (presentation index, decode index, raw ticks)", sorted(boundary), flush=True)
+
+
+def motion_pixels(motion):
+    # Regenerate the eight diagnostic CRCs using an independent sequential
+    # decode. These constants identify the frame, they never allow a pixel
+    # tolerance between the Windows GPU and MF references.
+    src = (ROOT / "tests/shared/native12_reference.blood").read_text(encoding="utf-8")
+    rows = {int(k): int(v) for k, v in re.findall(r"^        (\d+)=>(\d+)$", src, re.M)}
+    if sorted(rows) != [65, 118, 119, 120, 121, 122, 300, 373] or len(set(rows.values())) != 8:
+        raise ValueError("Missing or ambiguous NV12 frame signatures")
+    table = []
+    for i in range(256):
+        for _ in range(8):
+            i = (i >> 1) ^ (0x82F63B78 if i & 1 else 0)
+        table.append(i)
+    select = "select=" + "+".join(f"eq(n\\,{index})" for index in sorted(rows))
+    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-threads", "1", "-i", motion, "-map", "0:v:0", "-an",
+           "-vf", select, "-fps_mode", "passthrough", "-frames:v", "8", "-pix_fmt", "nv12",
+           "-threads", "1", "-f", "rawvideo", "pipe:1"]
+    buf = subprocess.check_output(cmd)
+    size = 1920 * 1080 * 3 // 2
+    if len(buf) != size * len(rows):
+        raise ValueError("Incorrect NV12 extent")
+    for index, frame in enumerate(sorted(rows)):
+        crc = 0xffffffff
+        for byte in memoryview(buf)[index * size:(index + 1) * size]:
+            crc = (crc >> 8) ^ table[(crc ^ byte) & 255]
+        if (crc ^ 0xffffffff) != rows[frame]:
+            raise ValueError(f"NV12 signature mismatch at frame {frame}")
+    print("NV12 reference frames", rows, flush=True)
+
+
 def main(motion, unsupported=None):
+    motion_time(motion)
+    motion_pixels(motion)
     with tempfile.TemporaryDirectory(prefix="blood-avc-") as folder:
         tmp = Path(folder)
         # Decode independently to validate the designated seek samples in

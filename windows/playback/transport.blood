@@ -13,13 +13,26 @@ priv fn attempt_seek(mut app:App,requested:u64) -> bool needs {Win,Com,std.Unsaf
     let end=app.p.t.length
     let plan = bloodcue.seek_plan(requested, end)
     let target = plan.position
+    let tracing=app.p.stats.trace && app.p.v.path is .Native12
+    let start=if tracing {std.perf.now_ns()} else {0u64}
+    let serial=app.p.v.avc.completed
+    let wait=app.p.v.avc.wait_ns
     defer {resume_reads(app.p.v.queue);resume_reads(app.p.a.queue)}
     if !hold_reads(app.p.v.queue) || !hold_reads(app.p.a.queue) || !video_seek(mut app.p.v,target) {
         tell(mut app.m,SEEK_REFUSED,true)
         app.s.dirty=true
         return false
     }
+    let parked=if tracing {std.perf.now_ns()} else {0u64}
     let ready=prime_seek(mut app.p,mut app.g,target)
+    if ready && tracing {
+        let finish=std.perf.now_ns()
+        let a=app.p.v.avc
+        let item=a.state.slots[a.state.shown]
+        let future=oldest_avc(a.state)
+        let next=if future<AVC_SLOTS {a.state.slots[future].pts} else {0u64}
+        log("event=avc_seek target=${target} request=${avc_reader_tick(a.clock,target)} raw_first=${a.state.first_raw} first=${a.state.first_pts} shift=${a.clock.shift} raw_pts=${item.raw_pts} pts=${item.pts} next_pts=$next poc=${item.top} serial=${item.serial} decoded=${a.completed-serial} position_us=${(parked-start)/1000} prime_us=${(finish-parked)/1000} decode_wait_us=${(a.wait_ns-wait)/1000}")
+    }
     if !ready && app.g.scene!=0 && recover_native12(mut app,"seek") {mark_dirty(mut app);return false}
     if !ready {
         if app.dialog_pause!=.Idle {app.dialog_pause=.Held}

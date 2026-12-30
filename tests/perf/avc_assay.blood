@@ -42,6 +42,17 @@ priv fn check_picture(st:AvcState,c:AvcConfig,unit:AvcUnit,desc:AvcPlan) -> bool
     found==desc.references && (!unit.header.idr || found==0)
 }
 
+// Replay the real decoding order through the production timing and
+// presentation code. Both a pre-edited source and a split DTS+CTTS
+// source must select the same frame at every 100 ns boundary.
+priv fn check_instant(mut st:AvcState,reorder:u64,frame:u64,slot:u64,end:bool) -> bool {
+    let tick=(frame*10000000+30)/60
+    if frame>0 && avc_due(st,reorder,end,tick-1)!=.Future {return false}
+    if avc_due(st,reorder,end,tick)!=.Show(slot) || st.slots[slot].pts!=tick {return false}
+    display_avc(mut st,slot)
+    true
+}
+
 pub fn main() -> u8 needs {std.sys.Stdio} {
     let data=std.sys.Stdio.read_all_bytes(96000000) ?? return 99u8
     let d=data.view_of()
@@ -51,6 +62,10 @@ pub fn main() -> u8 needs {std.sys.Stdio} {
     let c=avc_config(d[4..split]) ?? return 96u8
     let at=split
     let st=AvcState {}
+    let edited=AvcState {}
+    let media=AvcState {}
+    let movie_clock=avc_clock(15360,256,960,512,512,0)
+    let track_clock=avc_clock(15360,256,960,512,512,333333)
     let bi=0u64
     let frame=0u64
     let multiple=0u64
@@ -87,10 +102,16 @@ pub fn main() -> u8 needs {std.sys.Stdio} {
         if used!=unit.payload.len() || desc.references&avc_mask(desc.slot)!=0 ||
            st.slots[desc.slot].pending || desc.slot==st.shown {return 85u8}
         if unit.header.adaptive {marked+=1}
+        if pts+2<st.serial {return 84u8}
+        let split_ticks=st.serial*10000000/60+(pts+2-st.serial)*10000000/60
+        commit_timed_avc(mut media,mut track_clock,desc,unit.header,split_ticks)
+        commit_timed_avc(mut edited,mut movie_clock,desc,unit.header,pts*10000000/60)
         commit_avc(mut st,desc,unit.header,pts)
         if st.waiting>c.sequence.reorder {
             let index=oldest_avc(st)
             if index>=AVC_SLOTS || st.slots[index].pts!=frame {return 91u8}
+            if !check_instant(mut media,c.sequence.reorder,frame,index,false) ||
+                !check_instant(mut edited,c.sequence.reorder,frame,index,false) {return 83u8}
             display_avc(mut st,index)
             frame+=1
         }
@@ -99,10 +120,12 @@ pub fn main() -> u8 needs {std.sys.Stdio} {
     while st.waiting!=0 {
         let index=oldest_avc(st)
         if index>=AVC_SLOTS || st.slots[index].pts!=frame {return 90u8}
+        if !check_instant(mut media,c.sequence.reorder,frame,index,true) ||
+            !check_instant(mut edited,c.sequence.reorder,frame,index,true) {return 82u8}
         display_avc(mut st,index)
         frame+=1
     }
     if at!=d.len() || frame==0 {return 89u8}
-    std.sys.Stdio.write_out("profile=${c.sequence.profile} frames=$frame b=$bi multi=$multiple idr=$idrs mmco=$marked refs=${c.sequence.refs} reorder=${c.sequence.reorder}\n") ?? return 88u8
+    std.sys.Stdio.write_out("profile=${c.sequence.profile} frames=$frame timed=${frame*2} b=$bi multi=$multiple idr=$idrs mmco=$marked refs=${c.sequence.refs} reorder=${c.sequence.reorder}\n") ?? return 88u8
     0u8
 }

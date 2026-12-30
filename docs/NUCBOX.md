@@ -19,6 +19,29 @@ $trial = Join-Path $env:LOCALAPPDATA ('BloodCue-Trial-' + [guid]::NewGuid().ToSt
 
 **主な確認点** は映像・音・コメントの同期、フレームの進行、細部の見え方です。混合はメイン画面の最終描画と提示を D3D12 に変更します。ネイティブは対応する H.264 のデコードからウィンドウへの提示まで D3D12 を使います。[描画の分担と制約](BLOOD.md)も参照してください。
 
+### 映像の時刻と参照画素だけを確認する
+
+2 秒へのシークで想定と違う画像が選ばれた場合は、診断版の展開先で次を実行します。PR にある同一ビルドの値を使ってください。プレイヤーの描画デバイス、音声端点、ログインは使用しません。実機のハードウェア再生とは別に判定します。
+
+~~~powershell
+$label = 'Local'  # または Stream
+$probeSha = '診断 EXE の SHA-256'
+$motionSha = 'daily-motion.mp4 の SHA-256'
+$timeline = Join-Path $env:TEMP ("BloodCue-Timeline-" + [guid]::NewGuid().ToString('N'))
+./bloodcue-core/tests/native-video.ps1 -Product $label -ProbeSha256 $probeSha -MotionSha256 $motionSha -OutputDirectory $timeline -TimelineOnly
+~~~
+
+成功時は `verified=mf-timeline-and-reference-only` が出ます。失敗したらそこで止め、`$timeline/native-timeline.log` を保管します。圧縮入力 960 枚の表示順、11 地点のシーク、先頭から連続復号した NV12 参照画像 8 枚を確認します。番号は 0 始まり、時刻は 100 ns 単位です。
+
+| 指定時刻 | 表示番号 | 種別 | 順序カウント | 次の画像の時刻 |
+| --- | --- | --- | --- | --- |
+| 19,999,999 | 119 | P | 238 | 20,000,000 |
+| 20,000,000 と 20,000,001 | 120 | IDR | 0 | 20,166,667 |
+| 20,166,666 | 120 | IDR | 0 | 20,166,667 |
+| 20,166,667 | 121 | B | 2 | 20,333,333 |
+
+`probe=movie-clock-` に初回の時刻と編集値、`probe=sample_time` に読み取り結果、IMFSample の時刻、取得できる場合は DTS を記録します。`probe=reader_comparison` は 2 秒の位置で MF の生の時刻と補正後の時刻に基づく画像候補を比較します。補正前の `raw_selection_poc=236`、`raw_selection_pts=19999999` と補正後の `shown_idr=true shown_pts=20000000` の各項目が揃うと、旧現象をこの読み取り環境で再現したことになります。既に編集済みの環境では補正量は 0 です。`probe=ordinal-` は目標時刻でシークせず、先頭から画像を数えて取得した NV12 の CRC32C を独立した FFmpeg の計算結果と照合します。
+
 ### デバイス喪失後は起動画面だけを先に確認する
 
 前回の実機では、動画復号前の最初の描画で `DXGI_ERROR_DEVICE_HUNG` が発生しました。新しいビルドでは、先に Local の `*-native-video-probe-*` を別フォルダーに展開し、ルートで PowerShell 7.2 以降から次を **1 回だけ** 実行します。PR に記載された同じビルドのハッシュを使います。Stream では対応する成果物とハッシュに変更します。
@@ -110,6 +133,8 @@ Get-Content (Join-Path $logs summary.json) -Raw
 
 `summary.json` には試行ごとの値が入ります。標準出力の `median` は各方式・各速度の中央値です。`uploaded_fps` は最初のシーク前の `uploaded × 1000 / elapsed_ms` で、ネイティブでは新しい映像を表示用に選択した回数を使います。`presents_s`、`p95_ms`、`peak_lag_ms`、プロセス CPU も同じ区間です。`forward_ms` と `back_ms` はキー送信からシーク準備完了の通知まで、`forward_present_ms` と `back_present_ms` は最初の提示後の通知までの実時間です。これらにはプロセス間の通知時間が含まれます。`pre_seek` は最初のシーク前の最終表示サンプルです。最上位の復号・描画の待ち時間、フェンス、提示後の A/V 差にはシーク後も含みます。各方式で同じ GPU、出力先、リフレッシュレートを使ったか記録し、単発の差から速度改善を結論付けません。
 
+ネイティブの `event=avc_seek` と JSON の `native_seeks` には、要求時刻 `target`、リーダーに渡した時刻 `request`、最初の IDR の時刻 `first`、補正量 `shift`、表示区間 `pts`〜`next_pts`、順序カウント `poc`、復号枚数 `decoded` が入ります。`position_us` はワーカー退避と映像の位置変更、`prime_us` は音声を含めた再生準備に要した時間です。`decode_wait_us` はそのうち映像復号のフェンス待ちに使った時間です。最初の `display` の表示番号、時刻、順序カウントと照合し、別の画像が提示された場合は失敗します。
+
 `--native` を外すと従来の 2 方式を確認できます。`--software` はこの 2 方式の CPU 診断専用です。CI の `--check-native` はネイティブ要求のみを検査し、H.264 対応アダプターがない場合だけ明示的な D3D11 復帰を `confirmed-fallback` と記録します。
 
 ### 別の診断版で実機の復号画素を照合する
@@ -124,7 +149,7 @@ $out = Join-Path $env:TEMP ("BloodCue-Pixels-" + [guid]::NewGuid().ToString('N')
 ./bloodcue-core/tests/native-video.ps1 -Product $label -ProbeSha256 $probeSha -MotionSha256 $motionSha -OutputDirectory $out
 ~~~
 
-実際の D3D12 Video と XAudio2 を要求します。補助窓の移動・リサイズ、速度変更、全画面、複数のシークを確認します。一時停止中に 0 始まりの 120 枚目（IDR）、373 枚目（B）、65 枚目（B）、300 枚目（P）に順にシークし、`probe=landing-` に位置と種別を記録します。各地点の映像を GPU から読み戻し、独立した MF の NV12 出力と可視範囲の全バイトを照合します。各画像は 3,110,400 バイトで、成功時は `changed-0-peak-0` です。出力は `native-video.log` と、テスト用バックバッファーから作る `native-100.png`、`native-150.png` です。デスクトップは撮影しません。画素を読み戻す試行は速度比較から除きます。
+実際の D3D12 Video と XAudio2 を要求します。補助窓の移動・リサイズ、速度変更、全画面、複数のシークを確認します。一時停止中に 0 始まりの 120 枚目（IDR）、373 枚目（B）、65 枚目（B）、300 枚目（P）に順にシークし、`probe=landing-` に位置と種別を記録します。各地点で実際に表示した GPU の配列要素を確認し、可視範囲の全バイトを先頭から順に復号した独立の MF 参照画像と照合します。種別や時刻が違っても有効な画像は読み戻します。`probe=landing_detail` に生の時刻、補正量、選んだ画像と次の時刻、順序カウントを記録します。`probe=aperture-` の `observed` は照合値から識別した画像番号で、対象 8 枚に一致しないときは 0 です。`y` と `uv` は各面の相違バイト数です。各画像は 3,110,400 バイトで、成功時は `changed-0-peak-0` です。出力は `native-video.log` と、テスト用バックバッファーから作る `native-100.png`、`native-150.png` です。デスクトップは撮影しません。画素を読み戻す試行は速度比較から除きます。
 
 ### Stream で同じ GOP の HLS を確認する
 

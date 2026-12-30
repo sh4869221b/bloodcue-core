@@ -75,7 +75,7 @@ priv fn compatible_avc(reader:u64,c:AvcConfig) -> bool needs {Com,std.Unsafe} {
 priv fn decode_unit12(mut v:Video12,unit:AvcUnit,pts:u64) -> bool needs {Win,Com,std.Unsafe} {
     let plan=plan_avc(v.state,v.config,unit) ?? {log("error=H264-reference");return false}
     if !submit_decode12(mut v,plan,unit) {return false}
-    commit_avc(mut v.state,plan,unit.header,pts)
+    commit_timed_avc(mut v.state,mut v.clock,plan,unit.header,pts)
     true
 }
 priv fn stage_native12(dev:u64,mut dest:Graphics,mut v:Video,sample:u64,pts:u64) -> bool needs {Win,Com,std.Unsafe} {
@@ -106,13 +106,13 @@ priv fn stage_native12(dev:u64,mut dest:Graphics,mut v:Video,sample:u64,pts:u64)
         pixel_x:area.pixel_x,pixel_y:area.pixel_y}
     v.color=fill_color(video_color(v.reader,t),fill_color(VideoColor {matrix:seq.matrix,range:seq.range},v.fallback_color))
     v.path=.Native12
-    v.avc.first_pts=pts
     v.avc.color_space=match conversion(v.color) {.Limited601=>6u32,.Full601=>7u32,.Limited709=>8u32,.Full709=>9u32}
     if !init_video12(mut v.avc,dev,compressed_rate12(t)) || !decode_unit12(mut v.avc,unit,pts) {return false}
     display_avc(mut v.avc.state,oldest_avc(v.avc.state))
+    v.avc.first_pts=v.avc.state.slots[v.avc.state.shown].pts
     dest.surface.raster=Raster {w:v.view.w,h:v.view.h}
     let a=v.avc
-    log("h264=accepted profile=${seq.profile} level=${seq.level} coded_w=${seq.mb_w*16} coded_h=${seq.mb_h*16} refs=${seq.refs} reorder=${seq.reorder} tier=${a.tier} support_flags=${a.support} configuration_flags=${a.flags} align32=${(a.flags&1)!=0} reference_only=${a.reference!=0} same_adapter=true same_device=true output_id=${a.texture_id} first_pts=$pts output_format=NV12 output_w=${a.w} output_h=${a.h} array_size=${a.surfaces} visible_x=${x} visible_y=${y} visible_w=${v.view.w} visible_h=${v.view.h} color_space=${a.color_space} bitstream=cpu-upload decoded_cpu_transfer=false gpu_copy=false statistics=readback")
+    log("h264=accepted profile=${seq.profile} level=${seq.level} coded_w=${seq.mb_w*16} coded_h=${seq.mb_h*16} refs=${seq.refs} reorder=${seq.reorder} tier=${a.tier} support_flags=${a.support} configuration_flags=${a.flags} align32=${(a.flags&1)!=0} reference_only=${a.reference!=0} same_adapter=true same_device=true output_id=${a.texture_id} first_pts=${a.first_pts} raw_first_pts=$pts track_scale=${a.clock.scale} sample_delta=${a.clock.delta} edit_ticks=${a.clock.edit} shift_ticks=${a.clock.shift} key_step=${a.clock.key_step} output_format=NV12 output_w=${a.w} output_h=${a.h} array_size=${a.surfaces} visible_x=${x} visible_y=${y} visible_w=${v.view.w} visible_h=${v.view.h} color_space=${a.color_space} bitstream=cpu-upload decoded_cpu_transfer=false gpu_copy=false statistics=readback")
     true
 }
 
@@ -143,6 +143,12 @@ priv fn consume_avc12(mut v:Video,packet:DecodedPacket) -> bool needs {Win,Com,s
     true
 }
 
+priv fn native_seek_ready(v:Video,time:u64) -> bool {
+    if !v.ready || v.avc.state.shown>=v.avc.surfaces {return false}
+    if v.pts>time && v.pts!=v.avc.first_pts {return false}
+    v.eof || avc_due(v.avc.state,v.avc.config.sequence.reorder,v.avc.input_end,time)==.Future
+}
+
 // The worker receives a zero expiration deadline for compressed H.264:
 // missing a reference would invalidate every dependent frame. Only omit
 // already-decoded pictures when catching up to the audio clock.
@@ -153,18 +159,19 @@ priv fn frame12(mut v:Video,time:u64) -> bool needs {Win,Com,std.Unsafe} {
     let budget=if late {48000000u64} else {11000000u64}
     let selected=false
     for i in 0..192u64 {
-        if native_pending(v.avc) {
-            let index=oldest_avc(v.avc.state)
-            if index>=v.avc.surfaces {return false}
-            let pts=v.avc.state.slots[index].pts
-            if v.ready && pts>time {break}
-            if v.ready && pts<v.pts {log("error=H264-regressed-PTS");return false}
-            if selected {v.skipped+=1}
-            display_avc(mut v.avc.state,index)
-            v.pts=pts
-            v.ready=true
-            selected=true
-            continue
+        match avc_due(v.avc.state,v.avc.config.sequence.reorder,v.avc.input_end,time) {
+            .Invalid=>{log("error=H264-regressed-PTS");return false}
+            .Future=>break
+            .Show(index)=>{
+                if index>=v.avc.surfaces {return false}
+                if selected {v.skipped+=1}
+                display_avc(mut v.avc.state,index)
+                v.pts=v.avc.state.slots[index].pts
+                v.ready=true
+                selected=true
+                continue
+            }
+            .More=>{}
         }
         if v.avc.input_end {break}
         if i!=0 && std.perf.now_ns()-start>=budget {break}

@@ -246,8 +246,15 @@ class Renderer(unittest.TestCase):
                         f" native_draws={completed} glyph_runs={completed * 4} underruns=0")
             if native:
                 rows[i] += (f" output_id=55 same_output=true decode_slot=3 shown_serial={completed-2}"
-                            " shown_type=B display_y_subresource=1 display_uv_subresource=9")
+                            " shown_type=B display_y_subresource=1 display_uv_subresource=9"
+                            f" shown_poc=118 shown_pts={f['video_ms']}0000 raw_pts={f['video_ms']}0000 shift_ticks=0")
         if native:
+            for ms, serial in ((7000, 98), (2000, 118)):
+                pts = (ms - 10) * 10000
+                rows.insert(rows.index(f"event=seek media_ms={ms}") + 1,
+                            f"event=avc_seek target={ms * 10000} request={pts} raw_first=0 first=0 shift=0 "
+                            f"raw_pts={pts} pts={pts} next_pts={pts + 166667} poc=118 serial={serial} decoded=8 "
+                            "position_us=500 prime_us=14000 decode_wait_us=12000")
             stream = "tier=2 support_flags=1 configuration_flags=5 coded_w=1920 coded_h=1088"
             rows.extend(["candidate=D3D12 adapter=hardware vendor_id=32902 device_id=123 same_adapter=true",
                          f"support=VIDEO_DECODE_SUPPORT stage=stream codec=H264 format=NV12 hr=0 frame_num=60 frame_den=1 bitrate=3000000 {stream}",
@@ -288,6 +295,18 @@ class Renderer(unittest.TestCase):
                          ("seek_start=true", "seek_start=false")):
             with self.subTest(field=old), self.assertRaises(ValueError):
                 renderer.inspect_trace([line.replace(old, new) for line in data], renderer.NATIVE, require_audio=True)
+
+    def test_preroll_must_cover_target_and_match_the_surface_actually_presented(self):
+        trace = self.playback(renderer.NATIVE)
+        seeks = renderer.inspect_trace(trace, renderer.NATIVE)["native_seeks"]
+        self.assertEqual([item["serial"] for item in seeks], [98, 118])
+        for old, new in (("next_pts=70066667", "next_pts=70000000"), ("poc=118 serial=98", "poc=116 serial=98"),
+                         ("serial=98 decoded", "serial=97 decoded"), ("decoded=8 ", "decoded=0 "),
+                         ("prime_us=14000", "prime_us=11000"), ("event=avc_seek ", "event=missing ")):
+            changed = [line.replace(old, new) for line in trace]
+            self.assertNotEqual(trace, changed)
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                renderer.inspect_trace(changed, renderer.NATIVE)
 
     def test_native_no_hardware_is_only_an_explicit_recovery(self):
         data = [line.replace("requested=D3D11", "requested=D3D12Native").replace("reason=startup", "reason=init")
