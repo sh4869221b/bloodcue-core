@@ -37,6 +37,7 @@ priv struct Stats {
 }
 priv struct Playback {
     retired:Vec<Job>=[]
+    views:SeekViews=SeekViews {}
     t: bloodcue.Timeline = bloodcue.Timeline {}
     a: Audio = Audio {}
     v: Video = Video {}
@@ -139,14 +140,14 @@ priv fn change_rate(mut p: Playback, speed: bloodcue.SpeedPercent) -> bool needs
 
 /// Decode and align both streams without publishing a title, moving
 /// the live clock, or making a staged source voice audible.
-priv fn prepare_seek(mut p: Playback, mut g: Graphics, target: u64) -> bool needs { Win, Com, std.Unsafe } {
+priv fn prepare_seek(mut p: Playback, mut g: Graphics, target: u64, positioned:bool) -> bool needs { Win, Com, std.Unsafe } {
     if p.audio_ok { drop_voice(mut p.a) }
     if p.t.state == .Ended { p.t.state = .Playing }
     p.dirty = true
     p.stats.last = 0
     bloodcue.anchor(mut p.t,target,std.perf.now_ns())
     if p.audio_ok {
-        let accepted=seek_reader(p.a.reader,target)
+        let accepted=positioned || seek_reader(p.a.reader,target)
         if accepted {discard_reads(p.a.queue)}
         if !accepted || !new_voice(mut p.a,target,p.t.speed) || !prime_audio(mut p.a) {
             retire_reader(mut p.retired,mut p.a.queue,mut p.a.reader)
@@ -169,9 +170,9 @@ priv fn prepare_seek(mut p: Playback, mut g: Graphics, target: u64) -> bool need
     bloodcue.anchor(mut p.t,target,std.perf.now_ns())
     true
 }
-priv fn prime_seek(mut p: Playback, mut g: Graphics, target: u64) -> bool needs { Win, Com, std.Unsafe } {
+priv fn prime_seek(mut p: Playback, mut g: Graphics, target: u64, positioned:bool) -> bool needs { Win, Com, std.Unsafe } {
     p.seek_voice_pending=false
-    if !prepare_seek(mut p,mut g,target) {return false}
+    if !prepare_seek(mut p,mut g,target,positioned) {return false}
     if p.t.source == .Voice && p.t.state == .Playing {
         // Start the primed voice only after the first native image is presented.
         if g.scene!=0 {p.seek_voice_pending=true}

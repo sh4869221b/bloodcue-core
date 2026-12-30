@@ -366,8 +366,11 @@ test "PCM reserve covers a 500 ms cold render without exhausting the ring" {
 }
 
 priv fn same_audio_format(a: Audio) -> bool needs { Win, Com, std.Unsafe } {
+    matches_pcm(a,a.reader)
+}
+priv fn matches_pcm(a:Audio,reader:u64) -> bool needs {Win,Com,std.Unsafe} {
     let current: [u64;1] = [0]
-    if Com.out_index(slot(a.reader,6), a.reader, AUDIO, mut current) < 0 || current[0] == 0 { return false }
+    if Com.out_index(slot(reader,6), reader, AUDIO, mut current) < 0 || current[0] == 0 { return false }
     let t = current[0]
     defer { release(t) }
     let size: [u32;1] = [0]

@@ -221,6 +221,11 @@ priv fn video_seek(mut v: Video, target: u64) -> bool needs { Win, Com, std.Unsa
     // available at the old position. Only reset after the reader accepts it.
     let position=if v.path is .Native12 {avc_reader_tick(v.avc.clock,target)} else {target}
     if v.reader==0 || !seek_reader(v.reader,position) {return false}
+    clear_preroll(mut v)
+    true
+}
+
+priv fn clear_preroll(mut v:Video) needs {Win,Com,std.Unsafe} {
     discard_reads(v.queue)
     release(v.pending)
     v.pending = 0
@@ -228,7 +233,6 @@ priv fn video_seek(mut v: Video, target: u64) -> bool needs { Win, Com, std.Unsa
     v.waiting = false
     v.eof = false
     v.ready = false
-    true
 }
 
 // A slow presentation can span more than twelve 30 fps input frames

@@ -1,0 +1,78 @@
+namespace player
+
+/// A fresh view is useful across a gap in the reader's fragment index.
+/// Keep the two active readers for ordinary five-second steps, returns to
+/// the opening, and already covered destinations within this view.
+priv struct SeekViews {source:str="",anchor:u64=0,through:u64=0}
+
+priv fn needs_view(view:SeekViews,media:u64,target:u64) -> bool {
+    let near=15*bloodcue.SECOND
+    if view.source=="" || target<=near {return false}
+    if target<view.anchor {return true}
+    target>std.num.max(view.through,media)+near
+}
+
+/// A reader with a producer is released by that producer. The normal
+/// playback pump starts the new queues after synchronous preroll.
+priv fn replace_stream_reader(mut old:Vec<Job>,mut job:Job,mut reader:u64,next:u64)
+    needs {Win,Com,std.Unsafe}
+{
+    retire_reader(mut old,mut job,mut reader)
+    flush_stream(reader)
+    release(reader)
+    reader=next
+}
+
+priv fn position_readers(mut p:Playback,manager:u64,target:u64,indexed:bool) -> bool
+    needs {Win,Com,std.Unsafe}
+{
+    if !indexed {
+        if !hold_reads(p.v.queue) || !hold_reads(p.a.queue) || !video_seek(mut p.v,target) {return false}
+        if p.views.source!="" {
+            p.views.through=std.num.max(p.views.through,std.num.max(p.t.media,target))
+        }
+        return true
+    }
+    // No external string is interpolated. Only the private capability
+    // issued to the active session and a bounded 100 ns timestamp.
+    if ACCEPT_FILES || p.pin!=0 || !own_source(p.views.source) || target==0 ||
+        target>p.t.length || target>LIMIT {return false}
+    reap_readers(mut p.retired,.Ready)
+    if p.retired.len()>2 {return false}
+    let path="${p.views.source}?at=$target"
+    let device=if p.v.path is .Hardware {manager} else {0u64}
+    let compressed=p.v.path is .Native12
+    let video=open_reader(path,device,.Video,compressed) ?? return false
+    defer {flush_stream(video);release(video)}
+    let audio=if p.audio_ok {reader_for(path,0,.Audio) ?? return false} else {0u64}
+    defer {flush_stream(audio);release(audio)}
+    // Neither the active queue nor the current voice changes until both
+    // new readers accept the requested position and the PCM format agrees.
+    let time=if compressed {avc_reader_tick(p.v.avc.clock,target)} else {target}
+    if (audio!=0 && !matches_pcm(p.a,audio)) || !seek_reader(video,time) ||
+        (audio!=0 && !seek_reader(audio,target)) {return false}
+    replace_stream_reader(mut p.retired,mut p.v.queue,mut p.v.reader,video)
+    video=0
+    if audio!=0 {
+        replace_stream_reader(mut p.retired,mut p.a.queue,mut p.a.reader,audio)
+        audio=0
+    }
+    clear_preroll(mut p.v)
+    p.v.changed=!compressed
+    p.views.anchor=target
+    p.views.through=target
+    true
+}
+
+test "local seeks, short steps and returns to an indexed landing keep their readers" {
+    let s=bloodcue.SECOND
+    assert !needs_view(SeekViews {},10*s,180*s)
+    let v=SeekViews {source:"private",through:22*s}
+    assert !needs_view(v,10*s,22*s) && !needs_view(v,90*s,95*s)
+    assert !needs_view(v,90*s,30*s) && needs_view(v,10*s,180*s)
+    v.anchor=180*s
+    v.through=181*s
+    assert !needs_view(v,181*s,10*s) && !needs_view(v,10*s,180*s)
+    assert !needs_view(v,180*s,180*s) && needs_view(v,180*s,96*s)
+    assert needs_view(v,180*s,215*s) && !needs_view(v,195*s,190*s)
+}

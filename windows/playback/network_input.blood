@@ -1,11 +1,12 @@
 namespace player
 
 /// The adapter owns the running transport. The common decoder borrows
-/// the initial loopback URL only until both source readers have opened.
+/// the loopback URL for opening and optional seek views of this session.
 /// The canonical watch ID and title are the only publishable fields.
 priv struct NetworkInput {
     generation:u64,url:str,id:str,title:str,refresh:bool=false,login:Option<u64>=.None,notice:u64=0
     comments:Option<PlaybackComments>=.None
+    seek_views:bool=false
 }
 
 /// Re-check the capability issued by our own loopback worker. No user or

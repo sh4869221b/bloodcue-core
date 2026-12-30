@@ -239,6 +239,9 @@ priv fn stage_session(mut app: App, move candidate: OpenCandidate, method: Decod
     if app.connection is .Some(net) {
         if !next.audio_ok {log("stream=audio-not-ready");fail .NoFrame}
         if next.t.length==0 {log("stream=duration-not-ready");fail .NoFrame}
+        if net.seek_views && !ACCEPT_FILES && next.pin==0 && own_source(net.url) {
+            next.views.source=net.url.clone()
+        }
         if !holds_login(app.account,net.login) || net.generation!=app.m.generation || app.m.pending!=watch_address(net.id) {fail .Superseded}
         if net.refresh {
             // Take the latest pause, rate and position, including user
@@ -248,8 +251,9 @@ priv fn stage_session(mut app: App, move candidate: OpenCandidate, method: Decod
             next.t.state=app.p.t.state
             let target=app.p.t.media
             if target!=0 {
-                if !video_seek(mut next.v,target) {log("stream=position-refused");fail .NoFrame}
-                if !prepare_seek(mut next,mut temporary,target) {log("stream=picture-at-position-unavailable");fail .NoFrame}
+                let indexed=needs_view(next.views,0,target)
+                if !position_readers(mut next,app.g.manager,target,indexed) {log("stream=position-refused");fail .NoFrame}
+                if !prepare_seek(mut next,mut temporary,target,indexed) {log("stream=picture-at-position-unavailable");fail .NoFrame}
                 if next.t.source!=.Voice || !next.audio_ok {log("stream=audio-at-position-unavailable");fail .NoFrame}
             }
         }
