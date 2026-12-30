@@ -105,7 +105,7 @@ priv fn check_final_pixels(mut app:App,mode:Renderer,mut captures:Vec<Vec<u8>>) 
 
 priv fn select_renderer(mut app:App,desired:Renderer) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     let active=active_renderer(app.g)
-    let id=if desired==.D3D12 {RENDERER_ID+1} else {RENDERER_ID}
+    let id=match desired {.D3D11=>RENDERER_ID,.D3D12=>RENDERER_ID+1,.Native12=>RENDERER_ID+2}
     if !child_shortcut(mut app,188,SETTINGS) || !child_click(mut app,SETTINGS,TAB_ID) ||
         !child_click(mut app,SETTINGS,id) || !close_child(mut app,SETTINGS) {return false}
     let doc=open_doc(app.renderer_file.path,1024)
@@ -194,6 +194,11 @@ priv fn renderer_probe(q:Launch,step:str) -> u8 needs {Win,Callbacks,Com,FrameRe
     let app=App {}
     if (try setup(mut app,q)) is .Err(_) {return 92u8}
     defer {cleanup(mut app)}
+    if step=="scene" {
+        if !run_scene12(mut app,q) || !no_browser(app) {return 94u8}
+        log("contract=renderer-scene")
+        return 0u8
+    }
     if !wait_playing(mut app) || !no_browser(app) {return 93u8}
     let native=app.renderer==.D3D11 && active_renderer(app.g)==.D3D11 && !app.g.fallback
     let passed=match step {
@@ -201,10 +206,22 @@ priv fn renderer_probe(q:Launch,step:str) -> u8 needs {Win,Callbacks,Com,FrameRe
         "unsupported"=>app.renderer==.D3D12 && active_renderer(app.g)==.D3D11 &&
             app.g.fallback && swap_count(app.g)>0 && app.p.v.uploaded>=2
         "restart"=>render_restart(mut app,q)
+        "select-native"=>native && select_renderer(mut app,.Native12)
+        "unsupported-native"=>app.renderer==.Native12 && active_renderer(app.g)==.D3D11 &&
+            app.g.fallback && swap_count(app.g)>0 && app.p.v.uploaded>=2
         "restore"=>native && app.renderer_file.raw!=""
         _=>false
     }
     if !passed || !no_browser(app) {return 94u8}
     log("contract=renderer-$step")
     0u8
+}
+
+priv fn allow_scene12(device:u64) -> bool needs {Win,Com,std.Unsafe} {
+    let step=env("BLOODCUE_RENDER_STEP")
+    step=="scene" || (step!="unsupported-native" && native_avc12(device))
+}
+
+priv fn allow_adapter12(flags:u64) -> bool needs {Win} {
+    flags&2==0 || env("BLOODCUE_RENDER_STEP")=="scene"
 }

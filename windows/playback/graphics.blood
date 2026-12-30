@@ -26,6 +26,9 @@ priv struct VideoSurface {
 priv enum DrawTarget { SwapChain, Dialog, Readback }
 
 priv struct Graphics {
+    scene:u64=0
+    adapter12:u64=0
+    requested:Renderer=.D3D11
     dx12:Direct12=Direct12 {}
     warp:bool=false
     fallback:bool=false
@@ -84,6 +87,7 @@ priv fn release_target(mut g:Graphics) needs {Com,std.Unsafe} {
     if g.dx12.device!=0 {release_frames12(mut g.dx12)}
 }
 priv fn release_graphics(mut g: Graphics) needs { Win, Com, std.Unsafe } {
+    free_scene12(g.scene)
     release_processor(mut g)
     release(g.manager)
     release(g.vc)
@@ -95,6 +99,7 @@ priv fn release_graphics(mut g: Graphics) needs { Win, Com, std.Unsafe } {
     release(g.surface.texture)
     release(g.swap)
     if g.dx12.module!=0 {close_direct12(mut g.dx12)}
+    release(g.adapter12)
     release(g.ctx)
     release(g.dev)
     g = Graphics {}
@@ -102,6 +107,7 @@ priv fn release_graphics(mut g: Graphics) needs { Win, Com, std.Unsafe } {
 
 priv fn create_target(mut g:Graphics) -> bool needs {Win,Com,std.Unsafe} {
     let p:[u64;1]=[0]
+    if g.scene!=0 {return canvas_buffers12(mut g.dx12,g.swap)}
     if g.dx12.device!=0 {
         g.back=create_frames12(mut g.dx12,g.swap,g.px,g.py)
         if g.back==0 {return false}
@@ -154,12 +160,14 @@ priv fn open_devices(hwnd:u64,mut g:Graphics,renderer:Renderer) -> bool needs {W
 }
 
 priv fn graphics(hwnd:u64,mut g:Graphics,renderer:Renderer) -> bool needs {Win,Com,std.Unsafe} {
+    g.requested=renderer
     if init_graphics(hwnd,mut g,renderer) {
         log_renderer(g,"startup")
         return true
     }
-    if renderer!=.D3D12 {return false}
+    if renderer==.D3D11 {return false}
     release_graphics(mut g)
+    g.requested=renderer
     if !init_graphics(hwnd,mut g,.D3D11) {return false}
     g.fallback=true
     log_renderer(g,"init")
@@ -169,6 +177,7 @@ priv fn graphics(hwnd:u64,mut g:Graphics,renderer:Renderer) -> bool needs {Win,C
 // Replace only the presentation chain. Keep MF's manager, reader, staged
 // video texture, audio voice and timeline alive. Retry the frame once.
 priv fn recover_renderer(mut app:App,reason:str) -> bool needs {Win,Com,std.Unsafe} {
+    if app.g.scene!=0 {return recover_native12(mut app,reason)}
     if app.g.dx12.device==0 {return false}
     clear_images(mut app.images)
     clear_overlay(mut app.p.overlay)
@@ -189,6 +198,7 @@ priv fn recover_renderer(mut app:App,reason:str) -> bool needs {Win,Com,std.Unsa
 }
 
 priv fn init_graphics(hwnd:u64,mut g:Graphics,renderer:Renderer) -> bool needs {Win,Com,std.Unsafe} {
+    if renderer==.Native12 {return open_canvas12(hwnd,mut g,false)}
     if !open_devices(hwnd,mut g,renderer) {return false}
     let mt = query(g.dev,IID_ID3D10Multithread)
     if mt != 0 { let _ = Com.toggle(slot(mt,5),mt,1); release(mt) }
@@ -317,7 +327,7 @@ priv fn resize_graphics(mut g: Graphics, width: u32, height: u32) -> bool needs 
     if width==0 || height==0 || (width==g.px && height==g.py) { return true }
     g.px=width
     g.py=height
-    if g.target is .Dialog {
+    if g.target is .Dialog && g.scene==0 {
         return !failed(Com.rt_resize(slot(g.rt,58),g.rt,[width,height]),"resize-dialog")
     }
     release_target(mut g)
@@ -325,10 +335,11 @@ priv fn resize_graphics(mut g: Graphics, width: u32, height: u32) -> bool needs 
     create_target(mut g)
 }
 
-/// Secondary windows own a simple D2D HWND target. They allocate no
-/// player, video decoder, swap chain or audio voice.
-priv fn dialog_graphics(hwnd: u64, mut g: Graphics) -> bool needs { Win,Com,std.Unsafe } {
-    g.target = .Dialog
+/// Secondary windows own a D2D HWND target or an independent native
+/// swap chain. Neither path creates a player, decoder or audio voice.
+priv fn dialog_graphics(hwnd:u64,mut g:Graphics,native:bool) -> bool needs {Win,Com,std.Unsafe} {
+    g.target=.Dialog
+    if native {return open_canvas12(hwnd,mut g,true)}
     let p: [u64;1]=[0]
     if Win.d2d(0,IID_ID2D1Factory,0,mut p)<0 { return false }
     g.d2d=p[0]

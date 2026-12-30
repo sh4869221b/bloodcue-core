@@ -1,0 +1,143 @@
+namespace player
+
+// Immediate D3D12 painter. One command list per draw. All COM objects
+// outlive the completed graphics fence. Paint is borrowed by UI helpers;
+// its scene is a single, window-owned block, never a pointer into App.
+@derive(Copy)
+priv struct Scene12 {
+    list:u64=0
+    picture:u64=0
+    slice:u64=0
+    planes:u64=0
+    back:u64=0
+    scale:f32=1.0
+    width:f32=0.0
+    height:f32=0.0
+    clips:u64=0
+    depth:u64=0
+    clip:Rect=Rect {}
+    ink:[f32;4]=[1.0;4]
+    write:u64=0
+    renderer:u64=0
+    atlas:u64=0
+    cpu:u64=0
+    gpu:u64=0
+    capacity:u64=0
+    used:u64=0
+    layouts:u64=0
+    count:u64=0
+    masks:u64=0
+    runs:u64=0
+    large:bool=false
+    origin_x:f32=0.0
+    origin_y:f32=0.0
+    draws:u64=0
+    glyphs:u64=0
+    wait_ns:u64=0
+    peak_ns:u64=0
+    broken:bool=false
+}
+priv fn scene_read(addr:u64) -> Scene12 needs {std.Unsafe} {
+    std.ffi.Ptr.from_raw<Scene12>(addr).read()
+}
+priv fn scene_write(addr:u64,state:Scene12) needs {std.Unsafe} {
+    std.ffi.MutPtr.from_raw<Scene12>(addr).write(state)
+}
+priv fn scene_failure(addr:u64) needs {std.Unsafe} {
+    let s=scene_read(addr)
+    s.broken=true
+    scene_write(addr,s)
+}
+priv fn pixels12(r:Rect,scale:f32) -> Rect {
+    rect(r.x*scale,r.y*scale,r.w*scale,r.h*scale)
+}
+priv fn draw_primitive12(s:Scene12,extent:Rect,shape:Rect,color:[f32;4],mode:[f32;4],
+                         size:[f32;2],crop:Rect,bytes:u64) needs {Com,std.Unsafe} {
+    if s.broken || s.list==0 || extent.w<=0.0 || extent.h<=0.0 || s.clip.w<=0.0 || s.clip.h<=0.0 ||
+        extent.x>=right(s.clip) || extent.y>=bottom(s.clip) || right(extent)<=s.clip.x || bottom(extent)<=s.clip.y {return}
+    let constants:[f32;24]=[extent.x,extent.y,extent.w,extent.h,color[0],color[1],color[2],color[3],
+        shape.x,shape.y,shape.w,shape.h,mode[0],mode[1],mode[2],mode[3],
+        s.width,s.height,size[0],size[1],crop.x,crop.y,crop.w,crop.h]
+    let list=s.list
+    if bytes!=0 {Com.dx_table(slot(list,40),list,2,bytes)}
+    Com.draw_constants(slot(list,36),list,0,24,constants,0)
+    Com.dx_draw(slot(list,12),list,6,1,0,0)
+    if bytes!=0 {Com.dx_table(slot(list,40),list,2,s.gpu)}
+}
+priv fn scene_box(addr:u64,r:Rect,radius:f32,thick:f32,color:u32,alpha:f32) needs {Com,std.Unsafe} {
+    let s=scene_read(addr)
+    let shape=pixels12(r,s.scale)
+    let stroke=thick*s.scale
+    draw_primitive12(s,inset(shape,-1.0-0.5*stroke),shape,rgba(color,alpha),
+        [0.0,radius*s.scale,stroke,0.0],[0.0,0.0],Rect {},0)
+}
+priv fn scene_line(addr:u64,x:f32,y:f32,u:f32,v:f32,thick:f32,color:u32) needs {Com,std.Unsafe} {
+    let s=scene_read(addr)
+    let shape=pixels12(rect(x,y,u,v),s.scale)
+    let stroke=thick*s.scale
+    let box=pixels12(rect(minf(x,u),minf(y,v),maxf(x,u)-minf(x,u),maxf(y,v)-minf(y,v)),s.scale)
+    draw_primitive12(s,inset(box,-1.0-0.5*stroke),shape,rgba(color,1.0),[4.0,0.0,stroke,0.0],[0.0,0.0],Rect {},0)
+}
+priv fn intersect12(a:Rect,b:Rect) -> Rect {
+    let x=maxf(a.x,b.x)
+    let y=maxf(a.y,b.y)
+    rect(x,y,maxf(0.0,minf(right(a),right(b))-x),maxf(0.0,minf(bottom(a),bottom(b))-y))
+}
+priv fn scene_clip(addr:u64,r:Rect,push:bool) needs {Com,std.Unsafe} {
+    let s=scene_read(addr)
+    if s.broken {return}
+    let stack=std.ffi.MutPtr.from_raw<Rect>(s.clips)
+    if push {
+        if s.depth>=32 {scene_failure(addr);return}
+        stack.write_at(s.depth,s.clip)
+        s.depth+=1
+        s.clip=intersect12(s.clip,pixels12(r,s.scale))
+    } else {
+        if s.depth==0 {scene_failure(addr);return}
+        s.depth-=1
+        s.clip=stack.read_at(s.depth)
+    }
+    let a=s.clip
+    if a.w>0.0 && a.h>0.0 {
+        let box=[(a.x+0.5).to_u32(),(a.y+0.5).to_u32(),(right(a)+0.5).to_u32(),(bottom(a)+0.5).to_u32()]
+        Com.dx_scissor(slot(s.list,22),s.list,1,box)
+    }
+    scene_write(addr,s)
+}
+priv fn scene_picture(addr:u64,video:Video,area:Rect) needs {Com,std.Unsafe} {
+    let s=scene_read(addr)
+    let nv=video.avc
+    if nv.output==0 || nv.state.shown>=nv.surfaces {scene_failure(addr);return}
+    let shape=pixels12(area,s.scale)
+    let c=coefficients(video.color)
+    let denom=65280.0f32
+    let factors=[c.red_v.to_f32()/denom,c.green_u.to_f32()/denom,c.green_v.to_f32()/denom,c.blue_u.to_f32()/denom]
+    let view=video.view
+    let crop=rect(view.x.to_f32(),view.y.to_f32(),view.w.to_f32(),view.h.to_f32())
+    draw_primitive12(s,shape,shape,factors,[1.0,0.0,c.bias.to_f32(),c.scale.to_f32()/denom],
+        [nv.w.to_f32(),nv.h.to_f32()],crop,0)
+}
+priv fn scene_image(addr:u64,image:u64,r:Rect) needs {Com,std.Unsafe} {
+    let s=scene_read(addr)
+    let shape=pixels12(r,s.scale)
+    let gpu=Com.dx_word(slot(image,11),image)
+    if gpu==0 {scene_failure(addr);return}
+    draw_primitive12(s,shape,shape,[1.0;4],[3.0,0.0,0.0,0.0],[0.0,0.0],Rect {},gpu)
+}
+
+priv fn scene_thumbnail(dev:u64,w:u64,h:u64,bgra:[u8]) -> Thumb needs {Win,Com,std.Unsafe} {
+    if w==0 || h==0 || w>4096 || h>4096 || bgra.len()!=w*h*4 {return Thumb {}}
+    let resource=buffer12(dev,bgra.len()+8,2,GENERIC_READ12)
+    let ptr=mapped12(resource,0)
+    if ptr==0 {release(resource);return Thumb {}}
+    std.ffi.MutPtr.from_raw<u64>(ptr).write(pair(w.to_u32(),h.to_u32()))
+    Win.copy_in(ptr+8,bgra,bgra.len())
+    unmap12(resource,bgra.len()+8)
+    Thumb {bitmap:resource,width:w,height:h}
+}
+
+test "nested native scissors intersect in client pixels and reject disjoint areas" {
+    let a=intersect12(rect(2.0,3.0,9.0,7.0),pixels12(rect(2.0,0.0,10.0,4.0),1.5))
+    assert a.x==3.0 && a.y==3.0 && a.w==8.0 && a.h==3.0
+    assert intersect12(a,rect(20.0,0.0,20.0,30.0)).w==0.0
+}

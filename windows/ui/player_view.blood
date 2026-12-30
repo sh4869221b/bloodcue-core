@@ -17,7 +17,7 @@ priv fn draw_scene(mut app:App,now:u64) -> bool needs {Win,Com,std.Unsafe} {
         }
     }
     let f=window_layout(app.s,app.m)
-    let ready=app.m.media!=""
+    let ready=app.m.media!="" && !app.p.v.recovering
     if f.library.w>0.0 {
         let size=page_count(f.library,app.m.lib.prefs)
         resize_page(mut app.m.lib,size)
@@ -27,17 +27,22 @@ priv fn draw_scene(mut app:App,now:u64) -> bool needs {Win,Com,std.Unsafe} {
     if app.s.hot>=THUMB_ID && app.s.hot<LIST_ID &&
         (app.s.rows_drawn!=app.m.lib.revision || f.library.w<=0.0 ||
         !app.m.lib.prefs.thumbs || modal(app.m) || app.m.popup.kind!=.Closed) {app.s.hot=0}
-    if ready && !(app.g.surface.bitmap is .Shared(_)) && (app.g.surface.bitmap is .Empty || app.last_picture!=app.p.v.uploaded) {
+    if ready && app.g.scene==0 && !(app.g.surface.bitmap is .Shared(_)) && (app.g.surface.bitmap is .Empty || app.last_picture!=app.p.v.uploaded) {
         if !standalone_bitmap(mut app.g,app.p.v.cpu.bgra) {return false}
     }
     app.last_picture=app.p.v.uploaded
     if ready {refresh_heat(mut app,f.footer.w-36.0)}
+    if app.g.scene!=0 {
+        if ready {bind_nv12(app.g,app.p.v.avc.output,app.p.v.avc.state.shown,app.p.v.avc.surfaces)}
+        else {bind_nv12(app.g,0,0,0)}
+    }
     begin_screen(mut app.s,app.g)
     box(app.s.paint,f.viewport,app.s.palette.video)
     hit(mut app.s,VIDEO_FACE,f.viewport,"",false)
     if ready {
         let area=fit_video(f.viewport,app.p.v.view)
-        image(app.s.paint,picture_handle(app.g),area)
+        if app.g.scene!=0 {scene_picture(app.g.scene,app.p.v,area)}
+        else {image(app.s.paint,picture_handle(app.g),area)}
         let plane=comment_window(f,area)
         paint_comments(mut app.p.overlay,app.s.paint,app.m,plane,area.h,app.p.t.media,
             app.p.t.state != .Playing || app.p.dirty,std.perf.now_ns(),app.s.scale)

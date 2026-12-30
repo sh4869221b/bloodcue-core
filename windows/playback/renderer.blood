@@ -3,14 +3,14 @@ namespace player
 // Both legacy preference files reject unknown fields. An opt-in experimental
 // presenter must not make either file unreadable when returning to a release.
 @derive(Copy,Eq)
-priv enum Renderer { D3D11, D3D12 }
+priv enum Renderer { D3D11, D3D12, Native12 }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 priv struct RendererFile {version:u64, renderer:str}
 
 priv fn renderer_name(value:Renderer) -> str {
-    match value {.D3D11=>"D3D11",.D3D12=>"D3D12"}
+    match value {.D3D11=>"D3D11",.D3D12=>"D3D12",.Native12=>"D3D12Native"}
 }
 priv fn renderer_json(value:Renderer) -> str {
     std.json.encode(RendererFile {version:1,renderer:renderer_name(value)})
@@ -18,6 +18,7 @@ priv fn renderer_json(value:Renderer) -> str {
 priv fn load_renderer(mut doc:Document) -> Renderer {
     if doc.raw=="" || !doc.writable {return .D3D11}
     if (try std.json.decode<RendererFile>(doc.raw)) is .Ok(value) && value.version==1 {
+        if value.renderer=="D3D12Native" {return .Native12}
         if value.renderer=="D3D12" {return .D3D12}
         if value.renderer=="D3D11" {return .D3D11}
     }
@@ -25,12 +26,13 @@ priv fn load_renderer(mut doc:Document) -> Renderer {
     .D3D11
 }
 priv fn active_renderer(g:Graphics) -> Renderer {
-    if g.dx12.device!=0 {.D3D12} else {.D3D11}
+    if g.scene!=0 {.Native12} else if g.dx12.device!=0 {.D3D12} else {.D3D11}
 }
 priv fn renderer_status(g:Graphics) -> str {
     let driver=if g.warp {" (WARP)"} else {""}
-    let mode=if g.fallback {"  ·  D3D12 から自動切替"} else {""}
-    "使用中   ${renderer_name(active_renderer(g))}$driver$mode"
+    let mode=if g.fallback {"  ·  ${renderer_name(g.requested)} から自動切替"} else {""}
+    let label=match active_renderer(g) {.Native12=>"D3D12 ネイティブ",.D3D12=>"D3D12 混合",.D3D11=>"D3D11"}
+    "使用中   $label$driver$mode"
 }
 priv const IID_IDXGIAdapter1:Guid=Guid {a:0x4626383929038f61,b:0x051a01796808fd91}
 
@@ -40,6 +42,9 @@ priv fn adapter_info(device:u64) -> str needs {Com,std.Unsafe} {
     let adapter=matching_adapter(device)
     if adapter==0 {return "adapter=unknown"}
     defer {release(adapter)}
+    describe_adapter(adapter)
+}
+priv fn describe_adapter(adapter:u64) -> str needs {Com,std.Unsafe} {
     let v1=query(adapter,IID_IDXGIAdapter1)
     if v1==0 {return "adapter=unknown"}
     defer {release(v1)}
@@ -51,14 +56,17 @@ priv fn adapter_info(device:u64) -> str needs {Com,std.Unsafe} {
 }
 priv fn log_renderer(g:Graphics,reason:str) needs {Win,Com,std.Unsafe} {
     let active=renderer_name(active_renderer(g))
-    let requested=if g.fallback {"D3D12"} else {active.clone()}
-    log("renderer=$active requested=$requested fallback=${g.fallback} reason=$reason warp=${g.warp} ${adapter_info(g.dev)}")
+    let requested=renderer_name(g.requested)
+    let adapter=if g.scene!=0 {describe_adapter(g.adapter12)} else {adapter_info(g.dev)}
+    let composition=if g.scene!=0 {"D3D12"} else {"D2D"}
+    let present=if g.dx12.device!=0 {"D3D12"} else {"D3D11"}
+    log("renderer=$active requested=$requested fallback=${g.fallback} reason=$reason warp=${g.warp} $adapter compose=$composition present=$present d3d11_device=${g.dev!=0} d2d_target=${g.rt!=0}")
 }
 
 test "renderer opt-in is separate, strict and defaults to D3D11" {
     let doc=Document {writable:true}
     assert load_renderer(mut doc)==.D3D11 && doc.writable
-    for value in [Renderer.D3D12, Renderer.D3D11] {
+    for value in [Renderer.D3D12, Renderer.D3D11, Renderer.Native12] {
         doc.raw=renderer_json(value)
         assert load_renderer(mut doc)==value && doc.writable
     }
@@ -88,5 +96,21 @@ priv fn trace_display(g:Graphics,p:Playback,seek_start:bool) needs {Win,Com,std.
         let frames=std.num.min(played*p.a.speed/100,p.a.rendered)
         after=(p.a.base+ticks_at(frames,p.a.rate))/10000
     }
-    log("display=${renderer_name(active_renderer(g))} dxgi_ok=$ok dxgi_presents=${count[0]} dx12_completed=$completed uploaded=${p.v.uploaded} video_ms=${p.v.pts/10000} media_ms=${p.t.media/10000} voice=$voice audio_after_ms=$after comment_ms=${p.overlay.clock} comment_cues=${p.overlay.track.cues.len()} seek_start=$seek_start")
+    let s=if g.scene!=0 {scene_read(g.scene)} else {Scene12 {}}
+    let draw=if g.scene!=0 {s.wait_ns} else {p.stats.submit_ns+p.stats.cost.submit12}
+    let peak=if g.scene!=0 {s.peak_ns} else {std.num.max(p.stats.submit_peak_ns,p.stats.cost.submit12)}
+    let present=p.stats.present_ns+p.stats.cost.present
+    let longest=std.num.max(p.stats.present_peak_ns,p.stats.cost.present)
+    let v=p.v.avc
+    log("display=${renderer_name(active_renderer(g))} dxgi_ok=$ok dxgi_presents=${count[0]} dx12_completed=$completed uploaded=${p.v.uploaded} video_ms=${p.v.pts/10000} media_ms=${p.t.media/10000} voice=$voice audio_after_ms=$after comment_ms=${p.overlay.clock} comment_cues=${p.overlay.track.cues.len()} seek_start=$seek_start decode_completed=${v.completed} decode_status=${v.status} decode_wait_us=${v.wait_ns/1000} decode_peak_us=${v.peak_ns/1000} read_peak_us=${p.v.reads.elapsed/1000} draw_wait_us=${draw/1000} draw_peak_us=${peak/1000} present_us=${present/1000} present_peak_us=${longest/1000} native_draws=${s.draws} glyph_runs=${s.glyphs} underruns=${p.a.underruns}")
+}
+
+priv fn log_video_backend(g:Graphics,method:DecodePath) needs {Win} {
+    let decode=match method {.Native12=>"D3D12Video",.Hardware=>"MF-D3D11",.Software=>"MF-NV12"}
+    let video=if method is .Software {"CPU"} else {"GPU"}
+    let convert=match method {.Native12=>"D3D12",.Hardware=>"D3D11VP",.Software=>"CPU"}
+    let compose=if g.scene!=0 {"D3D12"} else {"D2D"}
+    let present=if g.dx12.device!=0 {"D3D12"} else {"D3D11"}
+    log("video=$video")
+    log("pipeline=${renderer_name(active_renderer(g))} decode=$decode convert=$convert compose=$compose present=$present fallback=${g.fallback}")
 }

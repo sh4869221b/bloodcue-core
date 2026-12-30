@@ -1,0 +1,223 @@
+namespace player
+
+// Three independent reasons to keep an NV12 slice alive: still referenced
+// by H.264, waiting for its presentation time, or the currently drawn frame.
+// The reference list is in decoding order. Display order comes from MF PTS.
+@derive(Copy)
+priv struct AvcSlot {
+    frame:u64=0
+    top:i32=0
+    bottom:i32=0
+    pts:u64=0
+    serial:u64=0
+    pending:bool=false
+    reference:bool=false
+}
+priv struct AvcState {
+    slots:[AvcSlot;16]=[AvcSlot {};16]
+    shown:u64=AVC_SLOTS
+    waiting:u64=0
+    serial:u64=0
+    frame:u64=0
+    offset:u64=0
+    msb:i64=0
+    lsb:u64=0
+}
+priv struct AvcPlan {
+    slot:u64=AVC_SLOTS
+    top:i32=0
+    bottom:i32=0
+    offset:u64=0
+    msb:i64=0
+    references:u32=0
+    remove:u32=0
+    pp:Vec<u8>=[]
+}
+priv fn avc_surface_count(s:AvcSequence) -> u64 {
+    // Never allocate a surface per input sample. Keep one extra for
+    // the displayed picture, and one for the next decode destination.
+    std.num.min(AVC_SLOTS,s.refs+s.reorder+2)
+}
+priv fn avc_order(state:AvcState,s:AvcSequence,h:AvcSlice,mut plan:AvcPlan) fails {SpsIssue} {
+    let top=0i64
+    if s.poc_kind==0 {
+        let modulus=1u64<<s.poc_bits
+        if !h.idr {
+            plan.msb=state.msb
+            if state.lsb>=h.lsb+modulus/2 {plan.msb+=modulus.to_i64()}
+            else if h.lsb>state.lsb+modulus/2 {plan.msb-=modulus.to_i64()}
+        }
+        top=plan.msb+h.lsb.to_i64()
+    } else if !h.idr {
+        plan.offset=state.offset
+        if state.frame>h.frame {plan.offset+=1u64<<s.frame_bits}
+        if plan.offset>1000000000 {fail .OutOfRange}
+        top=2*(plan.offset+h.frame).to_i64()
+        if !h.reference {top-=1}
+    }
+    if top< -2100000000 || top>2100000000 {fail .OutOfRange}
+    plan.top=top.to_i32()
+    plan.bottom=plan.top+h.delta
+}
+priv fn avc_mask(i:u64) -> u32 {1u32<<i.to_u32()}
+priv fn avc_short_refs(state:AvcState,s:AvcSequence,h:AvcSlice,mut plan:AvcPlan) fails {SpsIssue} {
+    let n=0u64
+    let oldest=AVC_SLOTS
+    let limit=avc_surface_count(s)
+    for i in 0..limit {
+        let item=state.slots[i]
+        if !h.idr && item.reference {
+            n+=1
+            plan.references|=avc_mask(i)
+            if oldest==AVC_SLOTS || item.serial<state.slots[oldest].serial {oldest=i}
+        } else if !item.pending && i!=state.shown && plan.slot==AVC_SLOTS {plan.slot=i}
+    }
+    if plan.slot>=limit || (!h.idr && state.serial==0) || (h.kind!=2 && n==0) {fail .InvalidNal}
+    if !h.reference || h.idr {return}
+    if !h.adaptive {
+        if n==s.refs && oldest<limit {plan.remove=avc_mask(oldest)}
+        return
+    }
+    let frame_max=1u64<<s.frame_bits
+    for j in 0..h.count {
+        let target=(h.frame+frame_max-h.drops[j])%frame_max
+        let found=false
+        for i in 0..limit {
+            let mask=avc_mask(i)
+            if plan.references&mask==0 || plan.remove&mask!=0 || state.slots[i].frame!=target {continue}
+            plan.remove|=mask
+            found=true
+            n-=1
+            break
+        }
+        if !found {fail .InvalidNal}
+    }
+    if n>=s.refs {fail .InvalidNal}
+}
+priv fn avc_byte(n:i32) -> u8 {(n.cast_unsigned()&255).to_u8()}
+
+// DXVA_PicParams_H264, dxva.h pack(1), exactly 1040 bytes. Retain
+// the surface index in PicEntry; the compact RefFrameList position
+// instead indexes the two POCs, FrameNumList and UsedForReferenceFlags.
+priv fn avc_parameters(state:AvcState,c:AvcConfig,unit:AvcUnit,plan:AvcPlan) -> Vec<u8> {
+    let s=c.sequence
+    let p=c.picture
+    let h=unit.header
+    let pp=Vec.zeroed_u8(1040)
+    pp.put_u16_le(0,(s.mb_w-1).to_u16())
+    pp.put_u16_le(2,(s.mb_h-1).to_u16())
+    pp[4]=plan.slot.to_u8()
+    pp[5]=s.refs.to_u8()
+    let flags=(1u64<<4)|(1u64<<11)|(1u64<<12)|(p.constrained<<7)|(p.weighted<<8)|(p.bipred<<9)|(p.transform<<13)
+    if h.reference {flags|=1u64<<6}
+    if s.level>=31 {flags|=1u64<<14}
+    if unit.intra {flags|=1u64<<15}
+    pp.put_u16_le(6,flags.to_u16())
+    pp.put_u16_le(10,3)
+    pp.put_u32_le(12,(state.serial%4294967295+1).to_u32())
+    pp.put_u32_le(32,plan.top.cast_unsigned())
+    pp.put_u32_le(36,plan.bottom.cast_unsigned())
+    let mask=0u32
+    let n=0u64
+    for i in 0..AVC_SLOTS {
+        pp[16+i]=255
+        if plan.references&avc_mask(i)==0 {continue}
+        let ref=state.slots[i]
+        pp[16+n]=i.to_u8()
+        pp.put_u32_le(40+n*8,ref.top.cast_unsigned())
+        pp.put_u32_le(44+n*8,ref.bottom.cast_unsigned())
+        pp.put_u16_le(176+n*2,ref.frame.to_u16())
+        mask|=3u32<<(2*n).to_u32()
+        n+=1
+    }
+    pp[168]=avc_byte(p.qs)
+    pp[169]=avc_byte(p.cb)
+    pp[170]=avc_byte(p.cr)
+    pp[171]=1
+    pp[172]=avc_byte(p.qp)
+    pp[173]=(p.list0-1).to_u8()
+    pp[174]=(p.list1-1).to_u8()
+    pp.put_u32_le(208,mask)
+    pp.put_u16_le(214,h.frame.to_u16())
+    pp[216]=(s.frame_bits-4).to_u8()
+    pp[217]=s.poc_kind.to_u8()
+    if s.poc_kind==0 {pp[218]=(s.poc_bits-4).to_u8()}
+    pp[220]=s.direct.to_u8()
+    pp[221]=p.cabac.to_u8()
+    pp[222]=p.field_order.to_u8()
+    pp[225]=p.deblock.to_u8()
+    move pp
+}
+
+priv fn plan_avc(state:AvcState,c:AvcConfig,unit:AvcUnit) -> AvcPlan fails {SpsIssue} {
+    let plan=AvcPlan {}
+    let h=unit.header
+    let s=c.sequence
+    if unit.slices==0 || s.profile==0 || !c.picture.valid || s.refs==0 ||
+       (!h.idr && h.reference && h.frame!=(state.frame+1)%(1u64<<s.frame_bits)) {fail .InvalidNal}
+    avc_order(state,s,h,mut plan)?
+    avc_short_refs(state,s,h,mut plan)?
+    plan.pp=avc_parameters(state,c,unit,plan)
+    move plan
+}
+
+// No frame is committed until both the queue fence and decode statistics
+// have confirmed that hardware accepted this exact picture.
+priv fn commit_avc(mut state:AvcState,plan:AvcPlan,h:AvcSlice,pts:u64) {
+    for i in 0..AVC_SLOTS {
+        if h.idr || plan.remove&avc_mask(i)!=0 {state.slots[i].reference=false}
+    }
+    state.serial+=1
+    if h.reference {
+        state.msb=plan.msb
+        state.lsb=h.lsb
+        state.offset=plan.offset
+        state.frame=h.frame
+    }
+    state.slots[plan.slot]=AvcSlot {frame:h.frame,top:plan.top,bottom:plan.bottom,pts,
+        serial:state.serial,reference:h.reference,pending:true}
+    state.waiting+=1
+}
+priv fn oldest_avc(state:AvcState) -> u64 {
+    let at=AVC_SLOTS
+    for i in 0..AVC_SLOTS {
+        if state.slots[i].pending && (at==AVC_SLOTS || state.slots[i].pts<state.slots[at].pts) {at=i}
+    }
+    at
+}
+priv fn display_avc(mut state:AvcState,index:u64) {
+    state.slots[index].pending=false
+    state.waiting-=1
+    state.shown=index
+}
+
+test "H264 short references wrap and a B picture is displayed before its future reference" {
+    let c=AvcConfig {sequence:AvcSequence {profile:100,level:42,frame_bits:4,poc_bits:4,mb_w:120,mb_h:68,refs:2,reorder:2},
+        picture:AvcPicture {valid:true,list0:3,list1:1,cabac:1,qp: -3,cb: -2}}
+    let state=AvcState {}
+    let unit=AvcUnit {slices:1,header:AvcSlice {reference:true,idr:true,kind:2}}
+    let idr=plan_avc(state,c,unit)?
+    assert idr.pp.len()==1040 && idr.pp[0]==119 && idr.pp[2]==67 && idr.pp[172]==253 && idr.pp[16]==255
+    commit_avc(mut state,idr,unit.header,0)
+    display_avc(mut state,0)
+    unit.header=AvcSlice {reference:true,frame:1,lsb:6}
+    unit.intra=false
+    let future=plan_avc(state,c,unit)?
+    assert future.pp[16]==0 && future.pp[208]==3 && future.top==6
+    commit_avc(mut state,future,unit.header,300)
+    unit.header=AvcSlice {frame:2,lsb:2,kind:1}
+    let b=plan_avc(state,c,unit)?
+    assert b.slot!=0 && b.slot!=1 && b.references==3 && b.top==2
+    commit_avc(mut state,b,unit.header,100)
+    assert oldest_avc(state)==b.slot
+    display_avc(mut state,b.slot)
+    unit.header=AvcSlice {reference:true,frame:2,lsb:12}
+    let p=plan_avc(state,c,unit)?
+    assert p.remove==1 && p.slot!=b.slot
+    commit_avc(mut state,p,unit.header,600)
+    unit.header=AvcSlice {reference:true,frame:3,lsb:2}
+    let wrap=plan_avc(state,c,unit)?
+    assert wrap.top==18 && wrap.pp[208]==15
+    unit.header.frame=5
+    assert (try plan_avc(state,c,unit)) is .Err(.InvalidNal)
+}

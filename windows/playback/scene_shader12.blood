@@ -1,0 +1,117 @@
+namespace player
+
+// Native scene. All layers go to the swap buffer in UI paint order.
+// Alpha masks are produced by DirectWrite, never a CPU UI bitmap.
+// The 24 constants describe coverage, geometry and NV12 colorimetry.
+priv const SCENE_PASS12:str=r#"
+#define SceneRoot "RootConstants(num32BitConstants=24,b0), DescriptorTable(SRV(t0,numDescriptors=2),visibility=SHADER_VISIBILITY_PIXEL), SRV(t2,visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0,filter=FILTER_MIN_MAG_MIP_LINEAR,addressU=TEXTURE_ADDRESS_CLAMP,addressV=TEXTURE_ADDRESS_CLAMP,addressW=TEXTURE_ADDRESS_CLAMP,visibility=SHADER_VISIBILITY_PIXEL)"
+cbuffer Primitive : register(b0) {
+    float4 extent;
+    float4 tint;
+    float4 shape;
+    float4 method;
+    float4 screen;
+    float4 crop;
+};
+Texture2DArray<float> luma : register(t0);
+Texture2DArray<float2> chroma : register(t1);
+ByteAddressBuffer ink : register(t2);
+SamplerState linearClamp : register(s0);
+
+float4 scene_vertex(uint id : SV_VertexID) : SV_Position {
+    float2 corner = float2(id==1 || id==4 || id==5, id==2 || id==3 || id==5);
+    float2 pos = extent.xy + corner * extent.zw;
+    return float4(pos * float2(2,-2) / screen.xy + float2(-1,1), 0, 1);
+}
+float coverage(int2 at) {
+    [branch] if (any(at<0) || any(at>=int2(shape.zw))) return 0;
+    uint n = (uint)method.w + at.y*(uint)shape.z + at.x;
+    return ((ink.Load(n & ~3u) >> (8u*(n & 3u))) & 255u) / 255.0;
+}
+float4 photo(int2 p) {
+    int2 dim = int2(ink.Load2(0));
+    p = clamp(p, int2(0,0), dim-1);
+    uint c = ink.Load(8u + 4u * (p.y*dim.x+p.x));
+    return float4((c>>16)&255u, (c>>8)&255u, c&255u, (c>>24)&255u)/255.0;
+}
+float4 scene_pixel(float4 position : SV_Position) : SV_Target {
+    float2 q = position.xy;
+    [branch] if (method.x==1) {
+        // Sample within the visible aperture, never expose macroblock
+        // padding at the right or bottom. MPEG-2 left chroma siting.
+        float2 p = crop.xy + saturate((q-shape.xy)/shape.zw)*crop.zw;
+        float2 hi = crop.xy + crop.zw;
+        float2 yPos = clamp(p,crop.xy+0.5,hi-0.5);
+        float2 uvPos = clamp(p+float2(0.5,0),crop.xy+1,hi-1);
+        float y = luma.SampleLevel(linearClamp,float3(yPos/screen.zw,method.y),0)*255;
+        float2 uv = chroma.SampleLevel(linearClamp,float3(uvPos/screen.zw,method.y),0)*255-128;
+        y = (y-method.z)*method.w;
+        return float4(saturate(y + float3(tint.x*uv.y,-dot(tint.yz,uv),tint.w*uv.x)),1);
+    }
+    [branch] if (method.x==2) {
+        float2 offset=q-shape.xy-0.5;
+        int2 t=int2(floor(offset));
+        float2 f=frac(offset);
+        float a=lerp(lerp(coverage(t),coverage(t+int2(1,0)),f.x),
+                     lerp(coverage(t+int2(0,1)),coverage(t+int2(1,1)),f.x),f.y);
+        return float4(tint.rgb,tint.a*a);
+    }
+    [branch] if (method.x==3) {
+        float2 offset=saturate((q-shape.xy)/shape.zw)*float2(ink.Load2(0))-0.5;
+        int2 t=int2(floor(offset));
+        float2 f=frac(offset);
+        float4 c=lerp(lerp(photo(t),photo(t+int2(1,0)),f.x),
+                      lerp(photo(t+int2(0,1)),photo(t+int2(1,1)),f.x),f.y);
+        return float4(c.rgb/max(c.a,1.0/255),c.a);
+    }
+    float d;
+    [branch] if (method.x==4) {
+        float2 v=shape.zw-shape.xy;
+        float2 w=q-shape.xy;
+        d=length(w-v*saturate(dot(w,v)/max(0.0001,dot(v,v))))-method.z*0.5;
+    } else {
+        float2 halfSize=0.5*shape.zw;
+        float radius=min(method.y,min(halfSize.x,halfSize.y));
+        float2 edge=abs(q-shape.xy-halfSize)-halfSize+radius;
+        d=length(max(edge,0))+min(max(edge.x,edge.y),0)-radius;
+        if (method.z>0) d=abs(d)-method.z*0.5;
+    }
+    return float4(tint.rgb,tint.a*saturate(0.5-d));
+}
+"#
+
+priv fn scene_shader12(compile:u64,entry:str,profile:str) -> u64 needs {Win,Com} {
+    let p:[u64;1]=[0]
+    if failed(Com.dx_compile(compile,SCENE_PASS12,SCENE_PASS12.len(),0,0,0,"$entry\0","$profile\0",0,0,mut p,0),entry) {return 0}
+    p[0]
+}
+priv fn scene_pipeline12(mut d:Direct12) -> bool needs {Win,Com,std.Unsafe} {
+    let module=Win.load_dll(wide("d3dcompiler_47.dll"),0,0x800)
+    if module==0 {return false}
+    defer {let _=Win.dll_free(module)}
+    let compile=Win.proc_address(module,"D3DCompile\0")
+    if compile==0 {return false}
+    let signature=scene_shader12(compile,"SceneRoot","rootsig_1_0")
+    if signature==0 {return false}
+    defer {release(signature)}
+    let dev=d.device
+    let p:[u64;1]=[0]
+    if failed(Com.dx_root(slot(dev,16),dev,0,Com.dx_word(slot(signature,3),signature),
+        Com.dx_word(slot(signature,4),signature),IID_ID3D12RootSignature,mut p),"D3D12-scene-root") {return false}
+    d.root=p[0]
+    let vs=scene_shader12(compile,"scene_vertex","vs_5_0")
+    if vs==0 {return false}
+    defer {release(vs)}
+    let ps=scene_shader12(compile,"scene_pixel","ps_5_0")
+    if ps==0 {return false}
+    defer {release(ps)}
+    let desc=final_pipeline(d.root,Com.dx_word(slot(vs,3),vs),Com.dx_word(slot(vs,4),vs),
+        Com.dx_word(slot(ps,3),ps),Com.dx_word(slot(ps,4),ps))
+    // Straight source alpha over an opaque render target.
+    desc[16]=1
+    desc[17]=pair(5,6)
+    desc[19]=pair(6,1)
+    if failed(Com.dx_pipeline(slot(dev,10),dev,desc,IID_ID3D12PipelineState,mut p),"D3D12-scene-pso") {return false}
+    d.pipeline=p[0]
+    true
+}

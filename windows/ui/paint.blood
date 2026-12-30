@@ -17,7 +17,7 @@ priv fn rgba(rgb:u32,a:f32) -> [f32;4] {
 }
 
 @derive(Copy)
-priv struct Paint { rt:u64=0, ink:u64=0, font:u64=0, dw:u64=0 }
+priv struct Paint { scene:u64=0, rt:u64=0, ink:u64=0, font:u64=0, dw:u64=0 }
 @derive(Copy)
 priv struct Glyph { layout:u64=0,w:f32=0.0,h:f32=0.0 }
 // area excludes pixels outside the scrolling viewport. Keep the entire
@@ -59,7 +59,7 @@ priv struct Screen {
     tab:u64=0
 }
 
-priv fn paint_target(g:Graphics) -> Paint { Paint {rt:g.rt,ink:g.ink,font:g.font,dw:g.dw} }
+priv fn paint_target(g:Graphics) -> Paint { Paint {scene:g.scene,rt:g.rt,ink:g.ink,font:g.font,dw:g.dw} }
 priv fn clear_labels(mut s:Screen) needs { Com,std.Unsafe } {
     for g in s.labels.values_view() {release(g.layout)}
     s.label_key=std.text.Builder.new()
@@ -67,10 +67,17 @@ priv fn clear_labels(mut s:Screen) needs { Com,std.Unsafe } {
     s.fitted=Map.new()
 }
 priv fn set_ink(p:Paint,color:u32,a:f32) needs { Com,std.Unsafe } {
+    if p.scene!=0 {
+        let s=scene_read(p.scene)
+        s.ink=rgba(color,a)
+        scene_write(p.scene,s)
+        return
+    }
     Com.color(slot(p.ink,8),p.ink,rgba(color,a))
 }
 priv fn shade(p:Paint,r:Rect,radius:f32,color:u32,a:f32) needs { Com,std.Unsafe } {
     if r.w<=0.0 || r.h<=0.0 { return }
+    if p.scene!=0 {scene_box(p.scene,r,radius,0.0,color,a);return}
     set_ink(p,color,a)
     let area:[f32;6]=[r.x,r.y,right(r),bottom(r),radius,radius]
     let index=if radius>0.0 {19u64} else {17u64}
@@ -80,14 +87,17 @@ priv fn box(p:Paint,r:Rect,color:u32) needs { Com,std.Unsafe } { shade(p,r,0.0,c
 priv fn pill(p:Paint,r:Rect,radius:f32,color:u32) needs { Com,std.Unsafe } { shade(p,r,radius,color,1.0) }
 priv fn outline(p:Paint,r:Rect,radius:f32,thick:f32,color:u32) needs { Com,std.Unsafe } {
     if r.w<=0.0 || r.h<=0.0 { return }
+    if p.scene!=0 {scene_box(p.scene,r,radius,thick,color,1.0);return}
     set_ink(p,color,1.0)
     Com.edge(slot(p.rt,18),p.rt,[r.x,r.y,right(r),bottom(r),radius,radius],p.ink,thick,0)
 }
 priv fn circle(p:Paint,x:f32,y:f32,r:f32,color:u32) needs { Com,std.Unsafe } {
+    if p.scene!=0 {scene_box(p.scene,rect(x-r,y-r,r*2.0,r*2.0),r,0.0,color,1.0);return}
     set_ink(p,color,1.0)
     Com.fill(slot(p.rt,21),p.rt,[x,y,r,r],p.ink)
 }
 priv fn ring(p:Paint,x:f32,y:f32,r:f32,thick:f32,color:u32) needs { Com,std.Unsafe } {
+    if p.scene!=0 {scene_box(p.scene,rect(x-r,y-r,r*2.0,r*2.0),r,thick,color,1.0);return}
     set_ink(p,color,1.0)
     Com.edge(slot(p.rt,20),p.rt,[x,y,r,r],p.ink,thick,0)
 }
@@ -97,7 +107,12 @@ priv fn paint_layout(fp:u64,rt:u64,x:f32,y:f32,layout:u64,ink:u64,flags:u32) nee
     if TARGET_ARM64 {Com.arm_text(fp,rt,x,y,layout,ink,flags)}
     else {Com.draw(fp,rt,point(x,y),layout,ink,flags)}
 }
+priv fn draw_layout(p:Paint,x:f32,y:f32,layout:u64,flags:u32) needs {Com,std.Unsafe} {
+    if p.scene!=0 {draw_layout12(p.scene,x,y,layout,flags==0);return}
+    paint_layout(slot(p.rt,28),p.rt,x,y,layout,p.ink,flags)
+}
 priv fn line(p:Paint,x:f32,y:f32,u:f32,v:f32,thick:f32,color:u32) needs { Com,std.Unsafe } {
+    if p.scene!=0 {scene_line(p.scene,x,y,u,v,thick,color);return}
     set_ink(p,color,1.0)
     // D2D1_POINT_2F is an HFA of two floats on ARM64. All coordinates
     // plus stroke width fit in the FP argument registers of DrawLine.
@@ -105,11 +120,16 @@ priv fn line(p:Paint,x:f32,y:f32,u:f32,v:f32,thick:f32,color:u32) needs { Com,st
     else {Com.segment(slot(p.rt,15),p.rt,point(x,y),point(u,v),p.ink,thick,0)}
 }
 priv fn clip(p:Paint,r:Rect) needs { Com,std.Unsafe } {
+    if p.scene!=0 {scene_clip(p.scene,r,true);return}
     Com.push_clip(slot(p.rt,45),p.rt,[r.x,r.y,right(r),bottom(r)],1)
 }
-priv fn unclip(p:Paint) needs { Com,std.Unsafe } { Com.begin(slot(p.rt,46),p.rt) }
+priv fn unclip(p:Paint) needs { Com,std.Unsafe } {
+    if p.scene!=0 {scene_clip(p.scene,Rect {},false);return}
+    Com.begin(slot(p.rt,46),p.rt)
+}
 priv fn image(p:Paint,bitmap:u64,r:Rect) needs { Com,std.Unsafe } {
     if bitmap!=0 && r.w>0.0 && r.h>0.0 {
+        if p.scene!=0 {scene_image(p.scene,bitmap,r);return}
         Com.bitmap(slot(p.rt,26),p.rt,bitmap,[r.x,r.y,right(r),bottom(r)],1.0,1,0)
     }
 }
@@ -155,7 +175,7 @@ priv fn draw_glyph(s:Screen,r:Rect,g:Glyph,color:u32,align:u64) needs { Com,std.
     set_ink(s.paint,color,1.0)
     let cut=g.w>r.w || g.h>r.h+3.0
     if cut { clip(s.paint,r) }
-    paint_layout(slot(s.paint.rt,28),s.paint.rt,x,y,g.layout,s.paint.ink,0)
+    draw_layout(s.paint,x,y,g.layout,0)
     if cut { unclip(s.paint) }
 }
 priv fn label(mut s:Screen,r:Rect,text:str,size:f32,color:u32) needs { Com,std.Unsafe } {
@@ -199,6 +219,7 @@ priv fn begin_screen(mut s:Screen,g:Graphics) needs { Com,std.Unsafe } {
     if s.labels.len()>1024 { clear_labels(mut s) }
     s.hits.clear()
     s.edit_used=false
+    if g.scene!=0 {begin_canvas12(g,s.scale,s.palette.bg);return}
     Com.scale_dpi(slot(g.rt,51),g.rt,96.0*s.scale,96.0*s.scale)
     Com.begin(slot(g.rt,48),g.rt)
     Com.clear(slot(g.rt,47),g.rt,rgba(s.palette.bg,1.0))
@@ -211,16 +232,19 @@ priv fn finish_frame(mut s:Screen,g:Graphics,start:u64,mut cost:FrameCost) -> bo
     if s.edit!=0 && !s.edit_used { let _=Win.show(s.edit,0) }
     s.dirty=false
     let drawn=if start!=0 {std.perf.now_ns()} else {0u64}
-    if failed(Com.end_draw(slot(g.rt,49),g.rt,0,0),"EndDraw") { return false }
+    if g.scene!=0 {
+        if !end_canvas12(g) {return false}
+    } else if failed(Com.end_draw(slot(g.rt,49),g.rt,0,0),"EndDraw") { return false }
     let ended=if start!=0 {std.perf.now_ns()} else {0u64}
     if start!=0 {
         cost.draw+=drawn-start
         cost.end_draw+=ended-drawn
     }
-    if !(g.target is .SwapChain) { return true }
-    if g.dx12.device!=0 && !submit_frame12(g.dx12,g.swap) {return false}
-    let hr=Com.present(slot(g.swap,8),g.swap,1,0)
-    if start!=0 {cost.present+=std.perf.now_ns()-ended}
+    if g.target is .Readback || (g.target is .Dialog && g.scene==0) {return true}
+    if g.scene==0 && g.dx12.device!=0 && !submit_frame12(g.dx12,g.swap) {return false}
+    let issued=if start!=0 && g.dx12.device!=0 && g.scene==0 {std.perf.now_ns()} else {ended}
+    let hr=Com.present(slot(g.swap,8),g.swap,if g.target is .Dialog {0u32} else {1u32},0)
+    if start!=0 {cost.submit12+=issued-ended;cost.present+=std.perf.now_ns()-issued}
     if hr==0x087a0001 { Win.sleep(25) }
     !failed(hr,"Present")
 }

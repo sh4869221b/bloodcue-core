@@ -25,6 +25,9 @@ $trial = Join-Path ([IO.Path]::GetTempPath()) ('BloodCue-' + [guid]::NewGuid().T
 [void][IO.Directory]::CreateDirectory($trial)
 $clip = if ($StallCase -and $LongClip) { $LongClip } else { Join-Path $root 'bloodcue-core/testdata/sync.mp4' }
 Copy-Item -LiteralPath $clip -Destination (Join-Path $trial 'sync.mp4')
+Copy-Item -LiteralPath (Join-Path $root 'bloodcue-core/testdata/hd60.mp4') -Destination $trial
+$motion = Join-Path $dist 'daily-motion.mp4'
+if (Test-Path -LiteralPath $motion) { Copy-Item -LiteralPath $motion -Destination $trial }
 Copy-Item -LiteralPath (Join-Path $trial 'sync.mp4') -Destination (Join-Path $trial 'replacement.mp4')
 
 function Invoke-ContractTrial {
@@ -45,10 +48,11 @@ function Invoke-ContractTrial {
     $start.RedirectStandardError = $true
     foreach ($argument in '--profile-dir',$profile,'--demo') { $start.ArgumentList.Add($argument) }
     $start.Environment['BLOOD_TRACE'] = '1'
-    if ($Step -in 'select','unsupported','restart','restore') {
+    if ($Step -in 'select','unsupported','restart','select-native','unsupported-native','scene','restore') {
         $start.Environment['BLOODCUE_CONTRACT'] = '1'
         $start.Environment['BLOODCUE_RENDER_STEP'] = $Step
-        if ($Step -eq 'restart' -and $SaveRendererFrames) { $start.Environment['BLOODCUE_SAVE_FRAMES'] = '1' }
+        if ($Step -eq 'scene' -and (Test-Path -LiteralPath $motion)) { $start.Environment['BLOODCUE_TEST_MOTION'] = '1' }
+        if ($Step -in 'restart','scene' -and $SaveRendererFrames) { $start.Environment['BLOODCUE_SAVE_FRAMES'] = '1' }
     } elseif ($Step -eq 'stall') {
         $start.Environment['BLOODCUE_CONTRACT'] = '1'
         $start.Environment['BLOODCUE_STALL_CASE'] = $CaseName
@@ -78,7 +82,7 @@ function Invoke-ContractTrial {
                 Write-Host "$Name $line"
             }
         }
-        if ($Step -in 'select','unsupported','restart','restore' -or ($Step -eq 'resize' -and $Direct12Resize)) {
+        if ($Step -in 'select','unsupported','restart','select-native','unsupported-native','scene','restore' -or ($Step -eq 'resize' -and $Direct12Resize)) {
             foreach ($line in $trace -split '\r?\n') {
                 if ($line -cmatch '^(renderer=|display=|error=)') { Write-Host "$Name $line" }
                 if ($line -cmatch '^event=tick ') {
@@ -116,9 +120,10 @@ function Invoke-ContractTrial {
             if ($lines -cnotcontains $marker) { throw "$Name $Step missing $marker" }
         }
         Assert-LoginStorage (Join-Path $profile $state) -SyntheticLogin:($Step -ceq 'interactive')
-        if ($Step -eq 'restart' -and $SaveRendererFrames) {
+        if ($Step -in 'restart','scene' -and $SaveRendererFrames) {
+            $prefix = if ($Step -eq 'scene') { 'native' } else { 'renderer' }
             & (Join-Path $PSScriptRoot 'save-synthetic-frames.ps1') -Source (Join-Path $profile $state) `
-                -Destination (Join-Path $dist 'frames') -Prefix renderer
+                -Destination (Join-Path $dist 'frames') -Prefix $prefix
         }
         if ($Step -in 'resize','stall' -and $RequireVoice -and $lines -cnotcontains 'contract=voice-active') {
             throw "$Name audio output unavailable"
@@ -174,11 +179,15 @@ function Test-Product([string]$label, [string]$sha) {
         if ($failures) { throw "$failures of $ResizeTrials resize trials failed" }
         return
     }
-    foreach ($step in 'select','unsupported','restart','restore') {
+    foreach ($step in 'select','unsupported','restart','select-native','unsupported-native','scene','restore') {
         $markers = @("contract=renderer-$step")
         if ($step -eq 'restart') {
             $markers += @('contract=renderer-seek-start','contract=renderer-both-buffers-exact','contract=renderer-d3d11-d3d12-exact',
                           'contract=renderer-fallback-and-resume')
+        }
+        if ($step -eq 'scene') {
+            $markers += @('contract=renderer-avc-mf','contract=renderer-scene-pixels','contract=renderer-scene-windows',
+                          'contract=renderer-scene-recovery','probe=nv12-source-software')
         }
         Invoke-ContractTrial $exe $label $step 'Render' $markers
     }

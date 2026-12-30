@@ -153,3 +153,7 @@ test "a truncated bit read never turns into an in-range Exp-Golomb value" {
     assert (try sequence_signal([103,66,0,0,3,7,0])) is .Err(.InvalidNal)
     assert (try sequence_signal([103,255,0,0,128,128])) is .Err(.UnsupportedProfile)
 }
+
+// Shared bounds checks for the native H.264 picture header parser.
+priv fn avc_bits(mut b:ColorBits,n:u64) -> u64 fails {SpsIssue} {b.read(n)?}
+priv fn avc_ue(mut b:ColorBits,limit:u64) -> u64 fails {SpsIssue} {b.ue(limit)?}

@@ -8,7 +8,7 @@ priv const SEEK_UNREADABLE:str="指定した位置を読み込めませんでし
 // Signal success only once the new picture is ready. A rejected
 // operation must not stop, unmute, re-time, or tear down current playback.
 priv fn attempt_seek(mut app:App,requested:u64) -> bool needs {Win,Com,std.Unsafe} {
-    if app.m.media=="" || app.p.t.length==0 {return false}
+    if app.p.v.recovering || app.m.media=="" || app.p.t.length==0 {return false}
     let ended=app.p.t.state == .Ended
     let end=app.p.t.length
     let plan = bloodcue.seek_plan(requested, end)
@@ -20,6 +20,7 @@ priv fn attempt_seek(mut app:App,requested:u64) -> bool needs {Win,Com,std.Unsaf
         return false
     }
     let ready=prime_seek(mut app.p,mut app.g,target)
+    if !ready && app.g.scene!=0 && recover_native12(mut app,"seek") {mark_dirty(mut app);return false}
     if !ready {
         if app.dialog_pause!=.Idle {app.dialog_pause=.Held}
         app.p.t.state = .Paused

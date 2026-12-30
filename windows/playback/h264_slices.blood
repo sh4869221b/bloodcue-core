@@ -1,0 +1,192 @@
+namespace player
+
+// DXVA short-slice mode. Hardware parses the rest of each slice. The
+// host must still know POC, decoded-reference marking, and IDR boundaries.
+@derive(Copy)
+priv struct AvcSlice {
+    first:u64=0
+    kind:u64=0
+    idr:bool=false
+    key:u64=0
+    reference:bool=false
+    frame:u64=0
+    lsb:u64=0
+    delta:i32=0
+    adaptive:bool=false
+    drops:[u64;8]=[0;8]
+    count:u64=0
+}
+
+priv fn avc_reordering(mut b:ColorBits) fails {SpsIssue} {
+    if avc_bits(mut b,1)?==0 {return}
+    for i in 0..33u64 {
+        let op=avc_ue(mut b,3)?
+        if op==3 {return}
+        if op>1 {fail .UnsupportedProfile}
+        let _=avc_ue(mut b,65535)?
+    }
+    fail .OutOfRange
+}
+priv fn avc_weights(mut b:ColorBits,count:u64) fails {SpsIssue} {
+    for i in 0..count {
+        if avc_bits(mut b,1)?!=0 {
+            let _=signed_avc(mut b,128)?
+            let _=signed_avc(mut b,128)?
+        }
+        if avc_bits(mut b,1)?!=0 {
+            for k in 0..4u64 {let _=signed_avc(mut b,128)?}
+        }
+    }
+}
+priv fn avc_slice(nal:[u8],s:AvcSequence,p:AvcPicture) -> AvcSlice fails {SpsIssue} {
+    if nal.len()<2 || s.profile==0 || !p.valid || p.sps!=s.id {fail .InvalidNal}
+    let kind=nal[0]&31
+    if kind!=1 && kind!=5 {fail .UnsupportedProfile}
+    let slice=AvcSlice {idr:kind==5,reference:nal[0]&96!=0}
+    let b=avc_header(nal)?
+    slice.first=avc_ue(mut b,s.mb_w*s.mb_h-1)?
+    slice.kind=avc_ue(mut b,9)?%5
+    if slice.kind>2 || avc_ue(mut b,255)?!=p.id {fail .UnsupportedProfile}
+    slice.frame=avc_bits(mut b,s.frame_bits)?
+    if slice.idr {
+        if slice.kind!=2 || !slice.reference || slice.frame!=0 {fail .InvalidNal}
+        slice.key=avc_ue(mut b,65535)?
+    }
+    if s.poc_kind==0 {
+        slice.lsb=avc_bits(mut b,s.poc_bits)?
+        if p.field_order!=0 {slice.delta=signed_avc(mut b,65535)?}
+    }
+    let bi=slice.kind==1
+    if bi {let _=avc_bits(mut b,1)?}
+    if slice.kind!=2 {
+        let first=p.list0
+        let second=p.list1
+        if avc_bits(mut b,1)?!=0 {
+            first=avc_ue(mut b,15)?+1
+            if bi {second=avc_ue(mut b,15)?+1}
+        }
+        avc_reordering(mut b)?
+        if bi {avc_reordering(mut b)?}
+        if (bi && p.bipred==1) || (!bi && p.weighted!=0) {
+            let _=avc_ue(mut b,7)?
+            let _=avc_ue(mut b,7)?
+            avc_weights(mut b,first)?
+            if bi {avc_weights(mut b,second)?}
+        }
+    }
+    if slice.reference {
+        if slice.idr {
+            let _=avc_bits(mut b,1)?
+            if avc_bits(mut b,1)?!=0 {fail .UnsupportedProfile}
+        } else if avc_bits(mut b,1)?!=0 {
+            slice.adaptive=true
+            loop {
+                let op=avc_ue(mut b,6)?
+                if op==0 {break}
+                // Short-term MMCO 1 is used by e.g. hierarchical B frames.
+                // Never approximate long-term or MMCO 5 reference state.
+                if op!=1 || slice.count>=8 {fail .UnsupportedProfile}
+                slice.drops[slice.count]=avc_ue(mut b,(1u64<<s.frame_bits)-1)?+1
+                slice.count+=1
+            }
+        }
+    }
+    if p.cabac!=0 && slice.kind!=2 {let _=avc_ue(mut b,2)?}
+    let quantizer=26+p.qp+signed_avc(mut b,51)?
+    if quantizer<0 || quantizer>51 {fail .InvalidNal}
+    if p.deblock!=0 && avc_ue(mut b,2)?!=1 {
+        let _=signed_avc(mut b,6)?
+        let _=signed_avc(mut b,6)?
+    }
+    slice
+}
+priv fn same_avc_frame(a:AvcSlice,b:AvcSlice) -> bool {
+    if a.idr!=b.idr || a.key!=b.key || a.reference!=b.reference || a.frame!=b.frame ||
+       a.lsb!=b.lsb || a.delta!=b.delta || a.adaptive!=b.adaptive || a.count!=b.count {return false}
+    for i in 0..a.count {if a.drops[i]!=b.drops[i] {return false}}
+    true
+}
+
+priv struct AvcUnit {
+    header:AvcSlice=AvcSlice {}
+    payload:Vec<u8>=[]
+    controls:Vec<u8>=[]
+    slices:u64=0
+    intra:bool=true
+}
+priv fn append_avc_slice(mut unit:AvcUnit,nal:[u8],header:AvcSlice) fails {SpsIssue} {
+    if unit.slices>=AVC_SLICES {fail .OutOfRange}
+    if unit.slices==0 {
+        if header.first!=0 {fail .InvalidNal}
+    } else if !same_avc_frame(unit.header,header) || unit.header.first>=header.first {fail .InvalidNal}
+    unit.header=header
+    if header.kind!=2 {unit.intra=false}
+    let start=unit.payload.len()
+    let n=nal.len()+3
+    if start+n+127>AVC_PACKET_LIMIT {fail .OutOfRange}
+    // DXVA_Slice_H264_Short is packed to 10 bytes, including zero
+    // wBadSliceChopping. All slices are contiguous, each with 00 00 01.
+    unit.controls.push_u32_le(start.to_u32())
+    unit.controls.push_u32_le(n.to_u32())
+    unit.controls.push_u16_le(0)
+    unit.payload.resize_u8(start+n,0)
+    unit.payload[start+2]=1
+    unit.payload.copy_from_slice(start+3,nal,0,nal.len())
+    unit.slices+=1
+}
+priv fn avc_access_unit(mut c:AvcConfig,data:[u8]) -> AvcUnit fails {SpsIssue} {
+    if data.len()==0 || data.len()>AVC_PACKET_LIMIT {fail .OutOfRange}
+    let prefix=c.length_size
+    // An MF source can publish avcC but normalize samples to Annex B.
+    // Test a complete length-prefixed packet before treating a length
+    // such as 00 00 01 xx as a start code.
+    let can_annex=avc_prefix(data[0..std.num.min(8u64,data.len())],0)<=1
+    if prefix==0 && !can_annex {prefix=4}
+    if prefix!=0 && can_annex {
+        let pos=0u64
+        let n=0u64
+        while pos<data.len() {
+            if n>=256 || (try avc_nal(data,mut pos,prefix)) is .Err(_) {prefix=0;break}
+            n+=1
+        }
+    }
+    let cursor=0u64
+    let unit=AvcUnit {}
+    let count=0u64
+    while cursor<data.len() {
+        if count>=256 {fail .OutOfRange}
+        count+=1
+        let (start,end)=avc_nal(data,mut cursor,prefix)?
+        let nal=data[start..end]
+        if nal[0]&128!=0 {fail .InvalidNal}
+        match nal[0]&31 {
+            7 | 8 => avc_parameter(mut c,nal)?,
+            1 | 5 => {
+                let header=avc_slice(nal,c.sequence,c.picture)?
+                append_avc_slice(mut unit,nal,header)?
+            },
+            6 | 9 | 10 | 11 | 12 => {},
+            _ => fail .UnsupportedProfile
+        }
+    }
+    if unit.slices==0 {fail .InvalidNal}
+    let padded=(unit.payload.len()+127)/128*128
+    let offset=(unit.slices-1)*10
+    let start=std.bytes.load_u32_le(unit.controls,offset).to_u64()
+    unit.controls.put_u32_le(offset+4,(padded-start).to_u32())
+    unit.payload.resize_u8(padded,0)
+    move unit
+}
+
+test "DXVA short slices are packed, start-code prefixed and aligned without gaps" {
+    let unit=AvcUnit {}
+    append_avc_slice(mut unit,[101,111,2],AvcSlice {idr:true})?
+    append_avc_slice(mut unit,[101,15,114,121],AvcSlice {idr:true,first:30})?
+    assert unit.controls.len()==20 && std.bytes.load_u32_le(unit.controls,10)==6
+    assert std.bytes.load_u32_le(unit.controls,14)==7
+    assert unit.payload[2]==1 && unit.payload[3]==101 && unit.payload[8]==1 && unit.payload[9]==101
+    assert (try append_avc_slice(mut unit,[65],AvcSlice {first:60})) is .Err(.InvalidNal)
+    let c=AvcConfig {}
+    assert (try avc_access_unit(mut c,[0,0,1,101,1])) is .Err(.InvalidNal)
+    assert (try avc_access_unit(mut c,[0,0,0,1,38,1,2])) is .Err(_)
+}

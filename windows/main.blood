@@ -21,6 +21,7 @@ priv struct App {
     connection:Option<NetworkInput>=.None
     opening:Opening=Opening {}
     retiring:Opening=Opening {}
+    repair:Opening=Opening {}
     flow:CommentFlow=CommentFlow {}
     saves:SnapshotWrites=SnapshotWrites {}
     web:Browser=Browser {}
@@ -45,6 +46,7 @@ priv struct App {
 priv fn cleanup(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
     finish_picker(mut app.picker,app.s.hwnd)
     cancel_open(mut app)
+    cancel_recovery12(mut app)
     shutdown_source(mut app)
     close_all_accounts(mut app)
     for d in mut app.windows {capture_dialog(mut app.positions,d,app.m);destroy_dialog(mut d)}
@@ -54,6 +56,7 @@ priv fn cleanup(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
     service_saves(mut app,true)
     discard_candidate(finish_open(mut app.opening))
     discard_candidate(finish_open(mut app.retiring))
+    discard_candidate(finish_open(mut app.repair))
     checkpoint_playback(mut app)
     save_state(mut app)
     release_session(mut app.p)
@@ -189,6 +192,7 @@ priv fn player_step(mut app: App, began: u64) -> Step
         }
     }
     service_open(mut app)
+    if app.m.done {return .Exit}
     service_source(mut app)
     service_comments(mut app)
     let account=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
@@ -201,6 +205,7 @@ priv fn player_step(mut app: App, began: u64) -> Step
     if app.p.stats.trace {app.p.stats.cost.dialogs+=std.perf.now_ns()-dialogs}
     service_dialog_pause(mut app)
     advance_player(mut app)
+    if app.m.done {return .Exit}
     update_refill(mut app,now)
     announce_status(mut app.live,app.m)
     if app.m.full && now>=app.next_clock {
@@ -223,11 +228,11 @@ priv fn player_step(mut app: App, began: u64) -> Step
     if Win.minimized(app.s.hwnd)!=0 {pause_thumbnails(mut app.images);start_playback(mut app);Win.sleep(10);return .Running}
     finish_placement(mut app.s,now)
     if (app.s.dirty || app.p.dirty) && !refresh_player_size(mut app) {fail .Render}
-    if poll_images(mut app.images,app.g.rt,app.m.profile) {app.s.dirty=true}
+    if poll_images(mut app.images,app.g,app.m.profile) {app.s.dirty=true}
     let hint_at=app.s.since+if app.s.hot>=THUMB_ID && app.s.hot<LIST_ID {PREVIEW_DELAY} else {450u64}
     if app.s.hot!=0 && hint_at<=now && app.last_frame<hint_at {app.s.dirty=true}
     let active=app.m.media!="" && app.p.t.state == .Playing
-    if active && !app.s.dirty && !app.p.dirty && app.p.v.pending==0 &&
+    if active && !app.s.dirty && !app.p.dirty && !picture_pending(app.p.v) &&
         !app.p.v.waiting && catching_up(app.p.v,app.p.t.media) && now<app.last_frame+100 {return .Running}
     if active && app.m.config.comments && app.m.rows.len()>0 && std.perf.now_ns()>=app.p.overlay.due {app.s.dirty=true}
     if active && (app.last_picture!=app.p.v.uploaded || now>=app.last_frame+40) {app.s.dirty=true}

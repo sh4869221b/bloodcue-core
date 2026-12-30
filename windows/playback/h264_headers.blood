@@ -1,0 +1,287 @@
+namespace player
+
+// H.264 7.3 / 8.2 / Annex E. This is a deliberately bounded host parser
+// for progressive, 8-bit 4:2:0 SDR hardware decode. It never decodes
+// macroblocks. Any unsupported syntax returns to the stock MF path.
+priv const AVC_PACKET_LIMIT:u64=4194304
+priv const AVC_SLICES:u64=128
+priv const AVC_SLOTS:u64=16
+
+@derive(Copy,Eq)
+priv struct AvcSequence {
+    id:u64=0
+    profile:u64=0
+    level:u64=0
+    mb_w:u64=0
+    mb_h:u64=0
+    left:u64=0
+    top:u64=0
+    width:u64=0
+    height:u64=0
+    frame_bits:u64=0
+    poc_kind:u64=0
+    poc_bits:u64=0
+    refs:u64=0
+    reorder:u64=0
+    direct:u64=0
+    matrix:u32=0
+    range:u32=0
+}
+@derive(Copy,Eq)
+priv struct AvcPicture {
+    valid:bool=false
+    id:u64=0
+    sps:u64=0
+    cabac:u64=0
+    field_order:u64=0
+    list0:u64=0
+    list1:u64=0
+    weighted:u64=0
+    bipred:u64=0
+    qp:i32=0
+    qs:i32=0
+    cb:i32=0
+    cr:i32=0
+    deblock:u64=0
+    constrained:u64=0
+    transform:u64=0
+}
+@derive(Copy)
+priv struct AvcConfig {
+    sequence:AvcSequence=AvcSequence {}
+    picture:AvcPicture=AvcPicture {}
+    length_size:u64=0
+}
+
+priv fn signed_avc(mut b:ColorBits,limit:u64) -> i32 fails {SpsIssue} {
+    let v=avc_ue(mut b,limit*2)?
+    if v%2==0 {-(v/2).to_i32()} else {((v+1)/2).to_i32()}
+}
+priv fn has_more_avc(b:ColorBits) -> bool {
+    let n=b.data.len()*8
+    if b.bit>=n {return false}
+    if n-b.bit>8 {return true}
+    let mask=(1u64<<(n-b.bit))-1
+    b.data[b.bit/8].to_u64()&mask!=(1u64<<(n-b.bit-1))
+}
+priv fn finish_avc(mut b:ColorBits) fails {SpsIssue} {
+    if avc_bits(mut b,1)?!=1 {fail .InvalidNal}
+    if b.data.len()*8-b.bit>7 || avc_bits(mut b,b.data.len()*8-b.bit)?!=0 {fail .InvalidNal}
+}
+priv fn avc_header(nal:[u8]) -> ColorBits fails {SpsIssue} {
+    if nal.len()<2 || nal[0]&128!=0 {fail .InvalidNal}
+    // A slice payload may be very large. Only unescape its bounded prefix.
+    let stop=std.num.min(nal.len(),4097u64)
+    let data:Vec<u8>=[]
+    let zeros=0u64
+    for i in 1..stop {
+        let x=nal[i]
+        if zeros>=2 && x==3 {
+            if i+1>=nal.len() || nal[i+1]>3 {fail .InvalidNal}
+            zeros=0
+            continue
+        }
+        data.push(x)
+        zeros=if x==0 {zeros+1} else {0u64}
+    }
+    ColorBits {data:move data}
+}
+priv fn skip_avc_hrd(mut b:ColorBits) fails {SpsIssue} {
+    let entries=avc_ue(mut b,31)?+1
+    let _=avc_bits(mut b,8)?
+    for i in 0..entries {
+        let _=avc_ue(mut b,33554430)?
+        let _=avc_ue(mut b,33554430)?
+        let _=avc_bits(mut b,1)?
+    }
+    let _=avc_bits(mut b,20)?
+}
+priv fn parse_avc_vui(mut b:ColorBits,mut s:AvcSequence) fails {SpsIssue} {
+    if avc_bits(mut b,1)?==1 && avc_bits(mut b,8)?==255 {let _=avc_bits(mut b,32)?}
+    if avc_bits(mut b,1)?==1 {let _=avc_bits(mut b,1)?}
+    if avc_bits(mut b,1)?==1 {
+        let _=avc_bits(mut b,3)?
+        s.range=if avc_bits(mut b,1)?==1 {1u32} else {2u32}
+        if avc_bits(mut b,1)?==1 {
+            let primaries=avc_bits(mut b,8)?
+            let transfer=avc_bits(mut b,8)?
+            let matrix=avc_bits(mut b,8)?
+            s.matrix=avc_matrix(matrix)
+            if primaries==9 || transfer==16 || transfer==18 || (matrix!=2 && s.matrix==0) {fail .UnsupportedProfile}
+        }
+    }
+    if avc_bits(mut b,1)?==1 {
+        if avc_ue(mut b,5)?!=0 || avc_ue(mut b,5)?!=0 {fail .UnsupportedProfile}
+    }
+    if avc_bits(mut b,1)?==1 {
+        let _=avc_bits(mut b,32)?
+        let _=avc_bits(mut b,32)?
+        let _=avc_bits(mut b,1)?
+    }
+    let nal=avc_bits(mut b,1)?
+    if nal!=0 {skip_avc_hrd(mut b)?}
+    let vcl=avc_bits(mut b,1)?
+    if vcl!=0 {skip_avc_hrd(mut b)?}
+    if nal!=0 || vcl!=0 {let _=avc_bits(mut b,1)?}
+    let _=avc_bits(mut b,1)?
+    if avc_bits(mut b,1)?!=0 {
+        let _=avc_bits(mut b,1)?
+        for i in 0..4u64 {let _=avc_ue(mut b,16)?}
+        s.reorder=avc_ue(mut b,6)?
+        let buffering=avc_ue(mut b,16)?
+        if s.reorder>buffering || s.refs>buffering {fail .InvalidNal}
+    }
+}
+priv fn avc_sequence(nal:[u8]) -> AvcSequence fails {SpsIssue} {
+    if nal.len()>4096 || nal.len()<5 || nal[0]&31!=7 || nal[0]&96==0 {fail .InvalidNal}
+    let b=avc_header(nal)?
+    let s=AvcSequence {}
+    s.profile=avc_bits(mut b,8)?
+    let flags=avc_bits(mut b,8)?
+    s.level=avc_bits(mut b,8)?
+    s.id=avc_ue(mut b,31)?
+    if flags&3!=0 || s.level>52 || s.level<10 {fail .UnsupportedProfile}
+    if s.profile==100 {
+        // The inverse quantization matrix for this subset is flat 16.
+        if avc_ue(mut b,3)?!=1 || avc_ue(mut b,6)?!=0 || avc_ue(mut b,6)?!=0 || avc_bits(mut b,2)?!=0 {fail .UnsupportedProfile}
+    } else if s.profile!=66 && s.profile!=77 {fail .UnsupportedProfile}
+    s.frame_bits=4+avc_ue(mut b,12)?
+    s.poc_kind=avc_ue(mut b,2)?
+    if s.poc_kind==0 {s.poc_bits=4+avc_ue(mut b,12)?}
+    else if s.poc_kind!=2 {fail .UnsupportedProfile}
+    s.refs=avc_ue(mut b,8)?
+    if s.refs==0 || avc_bits(mut b,1)?!=0 {fail .UnsupportedProfile}
+    s.reorder=if s.profile==66 || s.poc_kind==2 {0u64} else {std.num.min(6u64,s.refs)}
+    s.mb_w=avc_ue(mut b,127)?+1
+    s.mb_h=avc_ue(mut b,71)?+1
+    if avc_bits(mut b,1)?!=1 {fail .UnsupportedProfile}
+    s.direct=avc_bits(mut b,1)?
+    let w=s.mb_w*16
+    let h=s.mb_h*16
+    if avc_bits(mut b,1)?==1 {
+        s.left=avc_ue(mut b,1024)?*2
+        let right_crop=avc_ue(mut b,1024)?*2
+        s.top=avc_ue(mut b,576)?*2
+        let bottom_crop=avc_ue(mut b,576)?*2
+        if right_crop+s.left>=w || bottom_crop+s.top>=h {fail .OutOfRange}
+        w-=right_crop+s.left
+        h-=bottom_crop+s.top
+    }
+    s.width=w
+    s.height=h
+    if avc_bits(mut b,1)?!=0 {parse_avc_vui(mut b,mut s)?}
+    finish_avc(mut b)?
+    s
+}
+priv fn avc_picture(nal:[u8]) -> AvcPicture fails {SpsIssue} {
+    if nal.len()>4096 || nal.len()<2 || nal[0]&31!=8 || nal[0]&96==0 {fail .InvalidNal}
+    let b=avc_header(nal)?
+    let p=AvcPicture {}
+    p.id=avc_ue(mut b,255)?
+    p.sps=avc_ue(mut b,31)?
+    p.cabac=avc_bits(mut b,1)?
+    p.field_order=avc_bits(mut b,1)?
+    if avc_ue(mut b,7)?!=0 {fail .UnsupportedProfile}
+    p.list0=avc_ue(mut b,15)?+1
+    p.list1=avc_ue(mut b,15)?+1
+    p.weighted=avc_bits(mut b,1)?
+    p.bipred=avc_bits(mut b,2)?
+    if p.bipred==3 {fail .InvalidNal}
+    p.qp=signed_avc(mut b,26)?
+    p.qs=signed_avc(mut b,26)?
+    p.cb=signed_avc(mut b,12)?
+    if p.qp>25 || p.qs>25 {fail .InvalidNal}
+    p.cr=p.cb
+    p.deblock=avc_bits(mut b,1)?
+    p.constrained=avc_bits(mut b,1)?
+    if avc_bits(mut b,1)?!=0 {fail .UnsupportedProfile}
+    if has_more_avc(b) {
+        p.transform=avc_bits(mut b,1)?
+        if avc_bits(mut b,1)?!=0 {fail .UnsupportedProfile}
+        p.cr=signed_avc(mut b,12)?
+    }
+    finish_avc(mut b)?
+    p.valid=true
+    p
+}
+
+// Sequence headers from MF can be Annex B or an AVCDecoderConfigurationRecord.
+// In-band parameter sets may repeat, but never silently replace a live DPB.
+priv fn avc_parameter(mut c:AvcConfig,nal:[u8]) fails {SpsIssue} {
+    if nal.len()==0 {fail .InvalidNal}
+    if nal[0]&31==7 {
+        let seq=avc_sequence(nal)?
+        if c.sequence.profile!=0 && c.sequence!=seq {fail .UnsupportedProfile}
+        c.sequence=seq
+    } else if nal[0]&31==8 {
+        let pic=avc_picture(nal)?
+        if c.picture.valid && c.picture!=pic {fail .UnsupportedProfile}
+        c.picture=pic
+    } else {fail .InvalidNal}
+}
+priv fn avc_prefix(data:[u8],from:u64) -> u64 {
+    if from>=data.len() {return data.len()}
+    std.bytes.find(data,from,data.len(),[0,0,1])
+}
+priv fn avc_nal(data:[u8],mut cursor:u64,prefix:u64) -> (u64,u64) fails {SpsIssue} {
+    if cursor>=data.len() {fail .Truncated}
+    if prefix!=0 {
+        if prefix>4 || prefix==3 || cursor+prefix>data.len() {fail .Truncated}
+        let n=0u64
+        for i in 0..prefix {n=(n<<8)|data[cursor+i].to_u64()}
+        let start=cursor+prefix
+        if n==0 || n>data.len()-start {fail .Truncated}
+        cursor=start+n
+        return (start,cursor)
+    }
+    let at=avc_prefix(data,cursor)
+    if at>cursor+4 || at+3>=data.len() {fail .InvalidNal}
+    for i in cursor..at {if data[i]!=0 {fail .InvalidNal}}
+    let start=at+3
+    cursor=avc_prefix(data,start)
+    let end=cursor
+    while end>start && data[end-1]==0 {end-=1}
+    if end==start {fail .InvalidNal}
+    (start,end)
+}
+priv fn avc_config(data:[u8]) -> AvcConfig fails {SpsIssue} {
+    let c=AvcConfig {}
+    if data.len()==0 {return c}
+    if data.len()>65536 {fail .OutOfRange}
+    if data[0]==1 {
+        if data.len()<8 || data[5]&31!=1 || (data[4]&3)==2 {fail .UnsupportedProfile}
+        c.length_size=1+(data[4]&3).to_u64()
+        let pos=6u64
+        let (s,e)=avc_nal(data,mut pos,2)?
+        if data[s]&31!=7 {fail .InvalidNal}
+        avc_parameter(mut c,data[s..e])?
+        if pos>=data.len() || data[pos]!=1 {fail .InvalidNal}
+        pos+=1
+        let (a,z)=avc_nal(data,mut pos,2)?
+        if data[a]&31!=8 {fail .InvalidNal}
+        avc_parameter(mut c,data[a..z])?
+        if pos!=data.len() && (pos+4!=data.len() || data[pos+3]!=0) {fail .UnsupportedProfile}
+    } else {
+        let pos=0u64
+        while pos<data.len() {
+            let (s,e)=avc_nal(data,mut pos,0)?
+            if (data[s]&31)==7 || (data[s]&31)==8 {avc_parameter(mut c,data[s..e])?}
+        }
+    }
+    c
+}
+
+test "compressed H264 records retain coded and visible dimensions and reject unsupported variants" {
+    let hd:[u8;49]=[1,100,0,42,255,225,0,29,103,100,0,42,172,217,64,120,2,39,229,154,129,1,0,160,0,0,3,0,32,0,0,15,1,227,6,50,192,1,0,5,104,239,132,242,192,253,248,248,0]
+    let c=avc_config(hd)?
+    assert c.sequence.mb_w==120 && c.sequence.mb_h==68 && c.sequence.height==1080 && c.sequence.width==1920
+    assert c.sequence.profile==100 && c.sequence.reorder==2 && c.picture.valid && c.length_size==4
+    for i in 1..45u64 {assert (try avc_config(hd[0..i])) is .Err(_)}
+    hd[9]=110
+    assert (try avc_config(hd)) is .Err(.UnsupportedProfile)
+    hd[9]=100
+    hd[12]=255
+    assert (try avc_config(hd)) is .Err(_)
+    let pos=0u64
+    assert (try avc_nal([0,0,0,20,1],mut pos,4)) is .Err(.Truncated)
+}

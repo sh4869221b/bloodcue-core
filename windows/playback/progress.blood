@@ -27,7 +27,7 @@ priv fn loading_message(m:Model) -> str {
 priv fn empty_queue(p:Playback) -> bool {
     if p.t.state!=.Playing || p.t.media>=p.t.length {return false}
     let voice=p.t.source==.Voice && p.a.running && !source_done(p.a) && p.a.count==0
-    let image=p.v.ready && !p.v.eof && p.v.pending==0 && p.v.pts+bloodcue.SECOND<p.t.media
+    let image=p.v.ready && !p.v.eof && !picture_pending(p.v) && p.v.pts+bloodcue.SECOND<p.t.media
     voice || image
 }
 priv fn track_refill(mut state:Refill,waiting:bool,now:u64) -> bool {

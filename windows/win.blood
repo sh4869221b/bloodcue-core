@@ -31,6 +31,7 @@ priv const PCM: Guid = Guid { a: 0x0010000000000001, b: 0x719b3800aa000080 }
 priv const EMPTY: Guid = Guid { a: 0, b: 0 }
 
 priv extern service Win {
+    fn dxgi_factory(iid:Guid,@ptr mut factory:[u64]) -> i32 = "CreateDXGIFactory1"
     fn protect(@ptr input:[u64], description:u64, @ptr scope:[u64], reserved:u64, prompt:u64, flags:u32, @ptr mut out:[u64]) -> i32 = "CryptProtectData"
     fn unprotect(@ptr input:[u64], description:u64, @ptr scope:[u64], reserved:u64, prompt:u64, flags:u32, @ptr mut out:[u64]) -> i32 = "CryptUnprotectData"
     fn set_position(arg0: u64, arg1: i64, arg2: u64, arg3: u32) -> i32 = "SetFilePointerEx"
@@ -225,6 +226,31 @@ priv extern service Win {
     fn shut(arg0: u64) -> i32 = "CloseHandle"
 }
 priv extern service Com {
+    @c_symbol("bc_run12_query") fn run12_query() -> std.ffi.CFn<fn(u64,u64,u64) -> i32>
+    @c_symbol("bc_run12_ref") fn run12_ref() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("bc_run12_drop") fn run12_drop() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("bc_run12_snap") fn run12_snap() -> std.ffi.CFn<fn(u64,u64,u64) -> i32>
+    @c_symbol("bc_run12_transform") fn run12_transform() -> std.ffi.CFn<fn(u64,u64,u64) -> i32>
+    @c_symbol("bc_run12_scale") fn run12_scale() -> std.ffi.CFn<fn(u64,u64,u64) -> i32>
+    @c_symbol("bc_run12_glyph") fn run12_glyph() -> std.ffi.CFn<fn(u64,u64,f32,f32,u32,u64,u64,u64) -> i32>
+    @c_symbol("bc_run12_style") fn run12_style() -> std.ffi.CFn<fn(u64,u64,f32,f32,u64,u64) -> i32>
+    @c_symbol("bc_run12_object") fn run12_object() -> std.ffi.CFn<fn(u64,u64,f32,f32,u64,i32,i32,u64) -> i32>
+    @indirect fn draw_reset(fp:u64,list:u64,allocator:u64,shader:u64) -> i32
+    @indirect fn draw_constants(fp:u64,list:u64,root:u32,n:u32,@ptr data:[f32],offset:u32)
+    @indirect fn draw_clear(fp:u64,list:u64,rtv:u64,@ptr color:[f32],n:u32,rects:u64)
+    @indirect fn draw_view(fp:u64,dev:u64,resource:u64,@ptr srv:[u32],cpu:u64)
+    @indirect fn write_draw(fp:u64,layout:u64,ctx:u64,renderer:u64,x:f32,y:f32) -> i32
+    @indirect fn write_analysis(fp:u64,factory:u64,run:u64,@ptr matrix:[f32],mode:u32,measuring:u32,grid:u32,antialias:u32,x:f32,y:f32,@ptr mut analysis:[u64]) -> i32
+    @indirect fn write_bounds(fp:u64,analysis:u64,kind:u32,@ptr mut box:[i32]) -> i32
+    @indirect fn write_mask(fp:u64,analysis:u64,kind:u32,@ptr box:[i32],dest:u64,length:u32) -> i32
+    @indirect fn avc_blob(fp:u64,attrs:u64,key:Guid,@ptr mut data:[u8],space:u32,@ptr mut bytes:[u32]) -> i32
+    @indirect fn video_check(fp:u64,video:u64,feature:u32,@ptr mut data:[u32],size:u32) -> i32
+    @indirect fn video_decode(fp:u64,list:u64,decoder:u64,@ptr output:[u64],@ptr input:[u64])
+    @indirect fn end_query12(fp:u64,list:u64,heap:u64,kind:u32,index:u32)
+    @indirect fn resolve_query12(fp:u64,list:u64,heap:u64,kind:u32,index:u32,count:u32,buffer:u64,offset:u64)
+    @indirect fn map12(fp:u64,resource:u64,index:u32,@ptr range:[u64],@ptr mut address:[u64]) -> i32
+    @indirect fn unmap12(fp:u64,resource:u64,index:u32,@ptr range:[u64])
+    @indirect fn video_reset(fp:u64,list:u64,allocator:u64) -> i32
     // DXGI, D3D11.4, D3D12 and D3DCompiler. D3D12 exports are optional
     // and resolved only for the selected experimental main-window path.
     @indirect fn swap_hwnd(fp:u64,factory:u64,device_or_queue:u64,hwnd:u64,@ptr desc:[u32],fullscreen:u64,restrict_to:u64,@ptr mut swap:[u64]) -> i32

@@ -57,7 +57,7 @@ priv fn draw_notice(mut d:Dialog,b:Rect) needs {Com,std.Unsafe} {
     }
     clip(d.s.paint,body)
     set_ink(d.s.paint,t.text,1.0)
-    paint_layout(slot(d.s.paint.rt,28),d.s.paint.rt,22.0,top,text.layout,d.s.paint.ink,1)
+    draw_layout(d.s.paint,22.0,top,text.layout,1)
     unclip(d.s.paint)
 }
 test "license picker is restricted to the fixed archive notices" {

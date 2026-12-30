@@ -227,16 +227,15 @@ priv fn paint_label(p:Paint,layout:u64,at:Rect,rgb:u32,dense:bool) needs {Com,st
     let edge=if comment_color_is_dark(rgb) {0xffffffu32} else {0x01040au32}
     let x=at.x
     let y=at.y
-    let draw=slot(p.rt,28)
     set_ink(p,edge,0.95)
     if !dense {
-        paint_layout(draw,p.rt,x-stroke,y,layout,p.ink,1)
-        paint_layout(draw,p.rt,x+stroke,y,layout,p.ink,1)
-        paint_layout(draw,p.rt,x,y-stroke,layout,p.ink,1)
+        draw_layout(p,x-stroke,y,layout,1)
+        draw_layout(p,x+stroke,y,layout,1)
+        draw_layout(p,x,y-stroke,layout,1)
     }
-    paint_layout(draw,p.rt,x+stroke*0.5,y+stroke,layout,p.ink,1)
+    draw_layout(p,x+stroke*0.5,y+stroke,layout,1)
     set_ink(p,rgb,1.0)
-    paint_layout(draw,p.rt,x,y,layout,p.ink,1)
+    draw_layout(p,x,y,layout,1)
 }
 priv fn overlay_period(fps:u64) -> u64 {
     if fps==0 {0u64} else if fps==30 {33333333u64} else if fps==120 {8333333u64} else {16666667u64}
@@ -288,7 +287,7 @@ priv fn paint_comments(mut o:Overlay,p:Paint,model:Model,area:Rect,picture_heigh
     o.active.clear()
     o.omitted_now=0
     let first=bloodcue.scan_from(o.track.cues,ms)
-    prepare_tiles(mut o,p,model.rows,first,ms,scale)
+    if p.scene==0 {prepare_tiles(mut o,p,model.rows,first,ms,scale)}
     clip(p,area)
     for i in first..o.next {
         let c=o.track.cues[i]
@@ -305,7 +304,7 @@ priv fn paint_comments(mut o:Overlay,p:Paint,model:Model,area:Rect,picture_heigh
         let r=rect(x+area.x,b.y+area.y,b.w,b.h)
         let rgb=model.rows[c.row].rgb
         let tile=plan.caption
-        if !o.gallery.disabled && tile.page<PLATES {
+        if p.scene==0 && !o.gallery.disabled && tile.page<PLATES {
             draw_tile(p,o.gallery.pages[tile.page],tile,r,scale)
             o.gallery.reused+=1
         } else {paint_label(p,plan.glyph.layout,r,rgb,o.live.len()>bloodcue.HISTORY_BUDGET)}

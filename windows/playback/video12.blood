@@ -1,0 +1,256 @@
+namespace player
+
+// ID3D12VideoDevice and ID3D12VideoDecodeCommandList. No DXGI device
+// manager, D3D11 device, intermediate RGB image, or decoder MFT here.
+priv const IID_ID3D12VideoDevice:Guid=Guid {a:0x4acc0b461f052807,b:0xa41837794f36898a}
+priv const IID_ID3D12VideoDecoder:Guid=Guid {a:0x40747720c59b6bdc,b:0x70740356a11736a1}
+priv const IID_ID3D12VideoDecoderHeap:Guid=Guid {a:0x4047ebf60946b7c9,b:0x1fbb7de2838673bb}
+priv const IID_ID3D12VideoDecodeCommandList:Guid=Guid {a:0x4e64ad293b60536e,b:0x535e7e8353f869a2}
+priv const IID_ID3D12QueryHeap:Guid=Guid {a:0x469eed450d9658ae,b:0xb4ca83c50e971da6}
+priv const VIDEO_READ12:u32=0x10000
+priv const VIDEO_WRITE12:u32=0x20000
+priv const VIDEO_NV12:u32=103
+priv const GENERIC_READ12:u32=0xac3
+priv const VIDEO_BITSTREAM:u64=4194304
+
+priv struct Video12 {
+    config:AvcConfig=AvcConfig {}
+    state:AvcState=AvcState {}
+    input_end:bool=false
+    device:u64=0
+    decoder:u64=0
+    heap:u64=0
+    queue:u64=0
+    allocator:u64=0
+    list:u64=0
+    query:u64=0
+    stats:u64=0
+    done:u64=0
+    event:u64=0
+    raw:u64=0
+    bitstream:u64=0
+    output:u64=0
+    reference:u64=0
+    surfaces:u64=0
+    w:u32=0
+    h:u32=0
+    tier:u32=0
+    flags:u32=0
+    completed:u64=0
+    wait_ns:u64=0
+    peak_ns:u64=0
+    status:u64=0
+}
+
+priv fn release_video12(mut v:Video12) needs {Win,Com,std.Unsafe} {
+    release(v.list)
+    release(v.allocator)
+    release(v.reference)
+    release(v.output)
+    release(v.bitstream)
+    release(v.query)
+    release(v.stats)
+    release(v.done)
+    if v.event!=0 {let _=Win.shut(v.event)}
+    if v.raw!=0 {let _=Win.free(v.raw)}
+    release(v.queue)
+    release(v.heap)
+    release(v.decoder)
+    v=Video12 {}
+}
+
+priv fn buffer12(dev:u64,bytes:u64,heap:u32,state:u32) -> u64 needs {Com,std.Unsafe} {
+    let desc:[u64;7]=[1,0,bytes,pair(1,0x10001),pair(0,1),pair(0,1),0]
+    let p:[u64;1]=[0]
+    if Com.dx_texture(slot(dev,27),dev,[heap,0,0,1,1],0,desc,state,0,IID_ID3D12Resource,mut p)<0 {return 0}
+    p[0]
+}
+priv fn mapped12(resource:u64,read:u64) -> u64 needs {Com,std.Unsafe} {
+    let p:[u64;1]=[0]
+    if resource==0 || Com.map12(slot(resource,8),resource,0,[0,read],mut p)<0 {return 0}
+    p[0]
+}
+priv fn unmap12(resource:u64,written:u64) needs {Com,std.Unsafe} {
+    Com.unmap12(slot(resource,9),resource,0,[0,written])
+}
+
+// D3D12_FEATURE_DATA_VIDEO_DECODE_SUPPORT. Zero rates let the driver
+// choose worst-case decoder heap sizing. Do not rely on a codec GUID
+// alone: check the actual coded dimensions, format, tier and flags.
+priv fn video_support12(video:u64,w:u32,h:u32) -> [u32;16] needs {Com,std.Unsafe} {
+    let features:[u32;16]=[0,0x1b81be68,0x11d3a0c7,0xc00084b9,0xc5732e4f,0,0,
+        w,h,VIDEO_NV12,0,1,0,0,0,0]
+    if Com.video_check(slot(video,3),video,0,mut features,64)<0 {features[13]=0}
+    features
+}
+priv fn supported12(f:[u32;16]) -> bool {
+    (f[13]&1)!=0 && f[15]>=1 && f[15]<=3 && f[14]&0xfffffff0==0
+}
+priv fn native_avc12(dev:u64) -> bool needs {Com,std.Unsafe} {
+    let video=query(dev,IID_ID3D12VideoDevice)
+    if video==0 {return false}
+    defer {release(video)}
+    supported12(video_support12(video,1920,1088)) || supported12(video_support12(video,480,272))
+}
+priv fn nv12_array12(dev:u64,w:u32,h:u32,n:u64,flags:u64) -> u64 needs {Win,Com,std.Unsafe} {
+    if w==0 || h==0 || w>2048 || h>1152 || n==0 || n>AVC_SLOTS {return 0}
+    let desc:[u64;7]=[3,0,w.to_u64(),pair(h,0x10000|n.to_u32()),pair(VIDEO_NV12,1),0,flags]
+    let p:[u64;1]=[0]
+    if failed(Com.dx_texture(slot(dev,27),dev,[1,0,0,1,1],0,desc,0,0,
+        IID_ID3D12Resource,mut p),"D3D12-NV12") {return 0}
+    p[0]
+}
+
+priv fn init_video12(mut v:Video12,dev:u64) -> bool needs {Win,Com,std.Unsafe} {
+    let seq=v.config.sequence
+    let video=query(dev,IID_ID3D12VideoDevice)
+    if video==0 {return false}
+    defer {release(video)}
+    v.device=dev
+    v.surfaces=avc_surface_count(seq)
+    v.w=(seq.mb_w*16).to_u32()
+    v.h=(seq.mb_h*16).to_u32()
+    let f=video_support12(video,v.w,v.h)
+    if !supported12(f) {log("error=H264-D3D12-support");return false}
+    v.tier=f[15]
+    v.flags=f[14]
+    if (v.flags&1)!=0 {v.h=(v.h+31)/32*32}
+    let p:[u64;1]=[0]
+    if failed(Com.dx_create(slot(video,4),video,f[0..7],IID_ID3D12VideoDecoder,mut p),"D3D12-decoder") {return false}
+    v.decoder=p[0]
+    // D3D12_VIDEO_DECODER_HEAP_DESC shares the first 13 DWORDs.
+    f[13]=v.surfaces.to_u32()
+    if failed(Com.dx_create(slot(video,5),video,f[0..14],IID_ID3D12VideoDecoderHeap,mut p),"D3D12-decode-heap") {return false}
+    v.heap=p[0]
+    if failed(Com.dx_create(slot(dev,8),dev,[4,0,0,0],IID_ID3D12CommandQueue,mut p),"D3D12-video-queue") {return false}
+    v.queue=p[0]
+    if failed(Com.out_guid(slot(dev,9),dev,4,IID_ID3D12CommandAllocator,mut p),"D3D12-video-allocator") {return false}
+    v.allocator=p[0]
+    if failed(Com.dx_list(slot(dev,12),dev,0,4,v.allocator,0,IID_ID3D12VideoDecodeCommandList,mut p),"D3D12-video-list") {return false}
+    v.list=p[0]
+    if failed(Com.unlock(slot(v.list,9),v.list),"D3D12-initial-close") {return false}
+    if failed(Com.dx_create(slot(dev,39),dev,[4,1,0],IID_ID3D12QueryHeap,mut p),"D3D12-decode-query") {return false}
+    v.query=p[0]
+    if failed(Com.dx_fence(slot(dev,36),dev,0,0,IID_ID3D12Fence,mut p),"D3D12-decode-fence") {return false}
+    v.done=p[0]
+    v.event=Win.create_event(0,0,0,0)
+    v.raw=Win.alloc(64,3072)
+    v.stats=buffer12(dev,32,3,1024)
+    v.bitstream=buffer12(dev,VIDEO_BITSTREAM,2,GENERIC_READ12)
+    if v.event==0 || v.raw==0 || v.stats==0 || v.bitstream==0 {return false}
+    // A texture array satisfies Tier 1 as well as Tiers 2/3. Drivers
+    // requiring dedicated references get a separate, non-SRV array.
+    v.output=nv12_array12(dev,v.w,v.h,v.surfaces,0)
+    if v.output==0 {return false}
+    if (v.flags&4)!=0 {
+        v.reference=nv12_array12(dev,v.w,v.h,v.surfaces,0x48)
+        if v.reference==0 {return false}
+    }
+    let ref=if v.reference!=0 {v.reference} else {v.output}
+    // 1040 bytes of picture data, 224 bytes of inverse quantization,
+    // 128 packed 10-byte slices, then two aligned arrays of at most 16.
+    let flat:[u8;224]=[16;224]
+    Win.copy_in(v.raw+1040,flat,224)
+    for i in 0..v.surfaces {
+        std.ffi.MutPtr.from_raw<u64>(v.raw+2560).write_at(i,ref)
+        std.ffi.MutPtr.from_raw<u32>(v.raw+2688).write_at(i,i.to_u32())
+    }
+    true
+}
+
+priv fn nv_barrier12(list:u64,method:u64,resource:u64,i:u64,count:u64,old:u32,next:u32) needs {Com,std.Unsafe} {
+    // Each 2D array index has one Y plane and one interleaved UV plane.
+    let a=[0u64,resource,pair(i.to_u32(),old),next.to_u64(),0u64,resource,pair((i+count).to_u32(),old),next.to_u64()]
+    Com.dx_array(slot(list,method),list,2,a)
+}
+priv fn decode_barriers12(v:Video12,plan:AvcPlan,begin:bool) needs {Com,std.Unsafe} {
+    let before=if begin {0u32} else {VIDEO_WRITE12}
+    let after=if begin {VIDEO_WRITE12} else {0u32}
+    nv_barrier12(v.list,12,v.output,plan.slot,v.surfaces,before,after)
+    if v.reference!=0 {nv_barrier12(v.list,12,v.reference,plan.slot,v.surfaces,before,after)}
+    let src=if v.reference!=0 {v.reference} else {v.output}
+    for i in 0..v.surfaces {
+        if plan.references&avc_mask(i)!=0 {
+            nv_barrier12(v.list,12,src,i,v.surfaces,if begin {0u32} else {VIDEO_READ12},if begin {VIDEO_READ12} else {0u32})
+        }
+    }
+}
+priv fn bitstream12(v:Video12,unit:AvcUnit) -> [u64;29] {
+    // D3D12_VIDEO_DECODE_INPUT_STREAM_ARGUMENTS, 232 bytes on x64.
+    let input:[u64;29]=[0;29]
+    input[0]=3
+    input[1]=pair(0,1040)
+    input[2]=v.raw
+    input[3]=pair(1,224)
+    input[4]=v.raw+1040
+    input[5]=pair(2,unit.controls.len().to_u32())
+    input[6]=v.raw+1264
+    input[21]=v.surfaces
+    input[22]=v.raw+2560
+    input[23]=v.raw+2688
+    input[25]=v.bitstream
+    input[27]=unit.payload.len()
+    input[28]=v.heap
+    input
+}
+priv fn submit_decode12(mut v:Video12,plan:AvcPlan,unit:AvcUnit) -> bool needs {Win,Com,std.Unsafe} {
+    if plan.slot>=v.surfaces || plan.pp.len()!=1040 || unit.controls.len()>1280 ||
+       unit.payload.len()==0 || unit.payload.len()>VIDEO_BITSTREAM || unit.payload.len()%128!=0 {return false}
+    let ptr=mapped12(v.bitstream,0)
+    if ptr==0 {return false}
+    Win.copy_in(ptr,unit.payload,unit.payload.len())
+    unmap12(v.bitstream,unit.payload.len())
+    Win.copy_in(v.raw,plan.pp,1040)
+    Win.copy_in(v.raw+1264,unit.controls,unit.controls.len())
+    let arguments=bitstream12(v,unit)
+    let output:[u64;6]=[v.output,plan.slot,0,0,0,0]
+    if v.reference!=0 {
+        output[2]=1
+        output[3]=v.reference
+        output[4]=plan.slot
+    }
+    let list=v.list
+    if failed(Com.unlock(slot(v.allocator,8),v.allocator),"D3D12-reset-video-allocator") ||
+       failed(Com.video_reset(slot(list,10),list,v.allocator),"D3D12-reset-video-list") {return false}
+    decode_barriers12(v,plan,true)
+    Com.video_decode(slot(list,21),list,v.decoder,output,arguments)
+    Com.end_query12(slot(list,15),list,v.query,8,0)
+    Com.resolve_query12(slot(list,16),list,v.query,8,0,1,v.stats,0)
+    decode_barriers12(v,plan,false)
+    if failed(Com.unlock(slot(list,9),list),"D3D12-close-video") {return false}
+    let start=std.perf.now_ns()
+    Com.dx_array(slot(v.queue,10),v.queue,1,[list])
+    let serial=v.completed+1
+    // One outstanding packet. A completed decode is required before a
+    // shader reads its planes or any reference or host buffer is reused.
+    let fence=Direct12 {device:v.device,queue:v.queue,event:v.event,done:v.done}
+    if !wait_for_draw12(fence,serial) {
+        Com.begin(slot(v.device,58),v.device)
+        return false
+    }
+    let elapsed=std.perf.now_ns()-start
+    v.wait_ns+=elapsed
+    v.peak_ns=std.num.max(v.peak_ns,elapsed)
+    let stats=mapped12(v.stats,32)
+    if stats==0 {return false}
+    v.status=std.ffi.Ptr.from_raw<u64>(stats).read()
+    unmap12(v.stats,0)
+    if v.status!=0 {log("error=D3D12-decode-status status=${v.status}");return false}
+    v.completed=serial
+    true
+}
+
+test "video decode support requires the actual format flag and tier" {
+    let f:[u32;16]=[0;16]
+    assert !supported12(f)
+    f[15]=2
+    assert !supported12(f)
+    f[13]=1
+    f[14]=5
+    assert supported12(f)
+    f[15]=0
+    assert !supported12(f)
+    f[15]=1
+    f[14]=32
+    assert !supported12(f)
+}

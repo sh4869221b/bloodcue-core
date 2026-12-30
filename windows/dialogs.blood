@@ -237,7 +237,9 @@ priv fn present_dialog(mut app: App, request: WindowRequest, activation:Activati
         let _=Win.place(hw,0,x,y,width,height,0x14)
     }
     apply_theme(mut d.s,current_theme(appearance(app.m.config)))
-    if !dialog_graphics(hw,mut d.g) || !refresh_size(mut d.s,mut d.g) {
+    let native=app.g.scene!=0
+    let created=dialog_graphics(hw,mut d.g,native) && refresh_size(mut d.s,mut d.g)
+    if !created && !(native && recover_native12(mut app,"dialog-init") && fallback_dialog12(mut d)) {
         release_graphics(mut d.g)
         end_screen(mut d.s)
         tell(mut app.m,"別ウィンドウの描画を初期化できませんでした",true)
@@ -403,7 +405,11 @@ priv fn service_dialogs(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
             }
             if d.s.hot!=0 && now>=d.s.since+450 && d.current<d.s.since+450 {d.s.dirty=true}
             if d.s.dirty {
-                if !draw_dialog(mut d,app) {d.close=true;tell(mut app.m,"別ウィンドウの描画を続けられません",true)}
+                if !draw_dialog(mut d,app) &&
+                   !(d.g.scene!=0 && recover_native12(mut app,"dialog-draw") && fallback_dialog12(mut d) && draw_dialog(mut d,app)) {
+                    d.close=true
+                    tell(mut app.m,"別ウィンドウの描画を続けられません",true)
+                }
                 d.current=now
                 if d.activation is .AwaitingPaint {d.activation=.Settling(Win.ticks()+180)}
             }

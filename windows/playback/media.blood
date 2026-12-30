@@ -45,11 +45,22 @@ priv enum ReaderFailure { Attributes, Device, Source, Select, Format }
 priv fn reader_for(path: str, manager: u64, stream: MediaStream) -> u64
     needs { Win, Com, std.Unsafe } fails { ReaderFailure }
 {
+    open_reader(path,manager,stream,false)?
+}
+priv const MF_READWRITE_DISABLE_CONVERTERS:Guid=Guid {a:0x4847137498d5b065,b:0x5671ee0f52315d8d}
+priv const MF_MT_MPEG_SEQUENCE_HEADER:Guid=Guid {a:0x4c9e3ad03c036de7,b:0xb31cc26a6dee1692}
+priv const MF_H264:Guid=Guid {a:0x0010000034363248,b:0x719b3800aa000080}
+
+priv fn open_reader(path:str,manager:u64,stream:MediaStream,compressed:bool) -> u64
+    needs {Win,Com,std.Unsafe} fails {ReaderFailure}
+{
     let p: [u64;1] = [0]
     if Win.attrs(mut p, 4) < 0 || p[0] == 0 { fail .Attributes }
     let a = p[0]
     defer { release(a) }
-    if manager != 0 {
+    if compressed {
+        if manager!=0 || stream is .Audio || Com.set_num(slot(a,21),a,MF_READWRITE_DISABLE_CONVERTERS,1)<0 {fail .Attributes}
+    } else if manager != 0 {
         if Com.set_ref(slot(a,27), a, MF_SOURCE_READER_D3D_MANAGER, manager) < 0 ||
            Com.set_num(slot(a,21), a, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1) < 0 ||
            Com.set_num(slot(a,21), a, MF_SOURCE_READER_DISABLE_DXVA, 0) < 0 { fail .Device }
@@ -63,6 +74,17 @@ priv fn reader_for(path: str, manager: u64, stream: MediaStream) -> u64
         fail .Select
     }
     p[0] = 0
+    if compressed {
+        if Com.native_type(slot(r,5),r,VIDEO,0,mut p)<0 || p[0]==0 {fail .Format}
+        let native=p[0]
+        defer {release(native)}
+        if !compressed_h264(native) {
+            log("error=unsupported-native-codec")
+            fail .Format
+        }
+        if failed(Com.set_type(slot(r,7),r,VIDEO,0,native),"MF-compressed-H264") {fail .Format}
+        return r
+    }
     if Win.media_type(mut p) < 0 || p[0] == 0 { fail .Format }
     let t = p[0]
     defer { release(t) }
@@ -141,9 +163,12 @@ test "a stream tick is not an error and a final sample may also change format" {
 }
 
 @derive(Copy)
-priv enum DecodePath { Hardware, Software }
+priv enum DecodePath { Hardware, Software, Native12 }
 
 priv struct Video {
+    avc:Video12=Video12 {}
+    source:str=""
+    recovering:bool=false
     reads:ReadCost=ReadCost {}
     queue:Job=Job {}
     waiting:bool=false
@@ -197,6 +222,7 @@ priv fn video_seek(mut v: Video, target: u64) -> bool needs { Win, Com, std.Unsa
     discard_reads(v.queue)
     release(v.pending)
     v.pending = 0
+    if v.path is .Native12 {v.avc.state=AvcState {};v.avc.input_end=false}
     v.waiting = false
     v.eof = false
     v.ready = false
@@ -221,6 +247,7 @@ test "the fast path drains more than one normal video batch after a late draw" {
 }
 
 priv fn frame(mut v: Video, mut g: Graphics, time: u64) -> bool needs { Win, Com, std.Unsafe } {
+    if v.path is .Native12 {return frame12(mut v,time)}
     v.waiting=false
     let latest: u64 = 0
     defer { release(latest) }
@@ -260,7 +287,8 @@ priv fn frame(mut v: Video, mut g: Graphics, time: u64) -> bool needs { Win, Com
         v.cpu.trace=v.reads.clock.trace
         let ok = match v.path {
             .Software => software_frame(mut v.cpu, g, latest),
-            .Hardware => upload(g, latest)
+            .Hardware => upload(g, latest),
+            .Native12 => false
         }
         if !ok { return false }
         if started!=0 {

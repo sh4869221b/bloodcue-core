@@ -1,0 +1,137 @@
+namespace player
+
+priv fn compressed_h264(t:u64) -> bool needs {Com,std.Unsafe} {
+    let sub:[u32;4]=[0;4]
+    Com.get_guid(slot(t,10),t,MF_MT_SUBTYPE,mut sub)>=0 &&
+        pair(sub[0],sub[1])==MF_H264.a && pair(sub[2],sub[3])==MF_H264.b
+}
+priv fn sample_bytes12(sample:u64) -> Vec<u8> needs {Win,Com,std.Unsafe} {
+    let p:[u64;1]=[0]
+    if sample==0 || Com.out(slot(sample,41),sample,mut p)<0 || p[0]==0 {return []}
+    let buffer=p[0]
+    defer {release(buffer)}
+    let n:[u32;1]=[0]
+    if Com.lock(slot(buffer,3),buffer,mut p,0,mut n)<0 {return []}
+    defer {let _=Com.unlock(slot(buffer,4),buffer)}
+    let len=n[0].to_u64()
+    if p[0]==0 || len==0 || len>AVC_PACKET_LIMIT {return []}
+    let data=Vec.zeroed_u8(len)
+    Win.copy_out(mut data,p[0],len)
+    move data
+}
+priv fn avc_type(t:u64) -> AvcConfig needs {Com,std.Unsafe} fails {SpsIssue} {
+    if !compressed_h264(t) {fail .UnsupportedProfile}
+    let extra=Vec.zeroed_u8(65536)
+    let n:[u32;1]=[0]
+    // Some segmented inputs instead deliver both parameter sets with
+    // the IDR. The first slice cannot be used until both are present.
+    if Com.avc_blob(slot(t,15),t,MF_MT_MPEG_SEQUENCE_HEADER,mut extra,65536,mut n)<0 {return AvcConfig {}}
+    if n[0]>65536 {fail .OutOfRange}
+    avc_config(extra[0..n[0].to_u64()])?
+}
+priv fn compatible_avc(reader:u64,c:AvcConfig) -> bool needs {Com,std.Unsafe} {
+    let p:[u64;1]=[0]
+    if Com.out_index(slot(reader,6),reader,VIDEO,mut p)<0 || p[0]==0 {return false}
+    defer {release(p[0])}
+    let incoming=avc_type(p[0]) ?? return false
+    (incoming.sequence.profile==0 || incoming.sequence==c.sequence) &&
+        (!incoming.picture.valid || incoming.picture==c.picture)
+}
+
+priv fn decode_unit12(mut v:Video12,unit:AvcUnit,pts:u64) -> bool needs {Win,Com,std.Unsafe} {
+    let plan=plan_avc(v.state,v.config,unit) ?? {log("error=H264-reference");return false}
+    if !submit_decode12(mut v,plan,unit) {return false}
+    commit_avc(mut v.state,plan,unit.header,pts)
+    true
+}
+priv fn stage_native12(dev:u64,mut dest:Graphics,mut v:Video,sample:u64,pts:u64) -> bool needs {Win,Com,std.Unsafe} {
+    let p:[u64;1]=[0]
+    if dev==0 || Com.out_index(slot(v.reader,6),v.reader,VIDEO,mut p)<0 || p[0]==0 {return false}
+    let t=p[0]
+    defer {release(t)}
+    v.avc.config=avc_type(t) ?? {log("error=H264-sequence-header");return false}
+    let unit=avc_access_unit(mut v.avc.config,sample_bytes12(sample)) ?? {log("error=H264-parameters");return false}
+    if !unit.header.idr {log("error=H264-missing-IDR");return false}
+    let seq=v.avc.config.sequence
+    let size:[u64;1]=[0]
+    if Com.get_num(slot(t,8),t,MF_MT_FRAME_SIZE,mut size)<0 {return false}
+    let w=size[0]>>32
+    let h=size[0]&0xffffffff
+    if (w!=seq.width && w!=seq.mb_w*16) || (h!=seq.height && h!=seq.mb_h*16) {log("error=H264-size");return false}
+    let area=display_area(v.reader,t,w.to_u32(),h.to_u32())
+    // A coded 1920x1088 frame normally has a 1920x1080 aperture.
+    // Intersect MF's crop with the SPS rather than filter padded rows.
+    let x=std.num.max(area.x.to_u64(),seq.left)
+    let y=std.num.max(area.y.to_u64(),seq.top)
+    let right_edge=std.num.min((area.x+area.w).to_u64(),seq.width+seq.left)
+    let lower_edge=std.num.min((area.y+area.h).to_u64(),seq.height+seq.top)
+    if x+2>right_edge || y+2>lower_edge {return false}
+    v.view=VideoArea {x:x.to_u32(),y:y.to_u32(),w:(right_edge-x).to_u32(),h:(lower_edge-y).to_u32(),
+        pixel_x:area.pixel_x,pixel_y:area.pixel_y}
+    v.color=fill_color(video_color(v.reader,t),fill_color(VideoColor {matrix:seq.matrix,range:seq.range},v.fallback_color))
+    v.path=.Native12
+    if !init_video12(mut v.avc,dev) || !decode_unit12(mut v.avc,unit,pts) {return false}
+    display_avc(mut v.avc.state,oldest_avc(v.avc.state))
+    dest.surface.raster=Raster {w:v.view.w,h:v.view.h}
+    log("h264=accepted profile=${seq.profile} level=${seq.level} coded_w=${v.avc.w} coded_h=${v.avc.h} refs=${seq.refs} reorder=${seq.reorder} tier=${v.avc.tier} flags=${v.avc.flags}")
+    true
+}
+
+priv fn native_pending(v:Video12) -> bool {
+    v.state.waiting>v.config.sequence.reorder || (v.input_end && v.state.waiting>0)
+}
+priv fn picture_pending(v:Video) -> bool {
+    if v.path is .Native12 {native_pending(v.avc)} else {v.pending!=0}
+}
+priv fn consume_avc12(mut v:Video,packet:DecodedPacket) -> bool needs {Win,Com,std.Unsafe} {
+    defer {release(packet.ptr)}
+    if packet.skipped!=0 {log("error=compressed-packet-loss");return false}
+    if packet.info.changed {
+        if !compatible_avc(v.reader,v.avc.config) {log("error=H264-format-change");return false}
+        accept_format(v.queue,picture_reserve(v))
+    }
+    v.avc.input_end=packet.info.end
+    if packet.ptr==0 {return true}
+    let t=std.perf.now_ns()
+    let unit=avc_access_unit(mut v.avc.config,sample_bytes12(packet.ptr)) ?? {log("error=H264-slice");return false}
+    let parsed=std.perf.now_ns()
+    if !decode_unit12(mut v.avc,unit,packet.info.pts) {return false}
+    v.reads.process=std.num.max(v.reads.process,parsed-t)
+    v.reads.upload=std.num.max(v.reads.upload,std.perf.now_ns()-parsed)
+    v.decoded+=1
+    true
+}
+
+// The worker receives a zero expiration deadline for compressed H.264:
+// missing a reference would invalidate every dependent frame. Only omit
+// already-decoded pictures when catching up to the audio clock.
+priv fn frame12(mut v:Video,time:u64) -> bool needs {Win,Com,std.Unsafe} {
+    v.waiting=false
+    let start=std.perf.now_ns()
+    let late=catching_up(v,time)
+    let budget=if late {48000000u64} else {11000000u64}
+    let selected=false
+    for i in 0..192u64 {
+        if native_pending(v.avc) {
+            let index=oldest_avc(v.avc.state)
+            if index>=v.avc.surfaces {return false}
+            let pts=v.avc.state.slots[index].pts
+            if v.ready && pts>time {break}
+            if v.ready && pts<v.pts {log("error=H264-regressed-PTS");return false}
+            if selected {v.skipped+=1}
+            display_avc(mut v.avc.state,index)
+            v.pts=pts
+            v.ready=true
+            selected=true
+            continue
+        }
+        if v.avc.input_end {break}
+        if i!=0 && std.perf.now_ns()-start>=budget {break}
+        let packet=next_packet(v.queue,v.reader,.Video,0,mut v.reads) ?? return false
+        let .Some(value)=packet else {v.waiting=true;break}
+        if !consume_avc12(mut v,value) {return false}
+    }
+    if selected {v.uploaded+=1}
+    v.eof=v.avc.input_end && v.avc.state.waiting==0
+    v.ready || !v.eof
+}

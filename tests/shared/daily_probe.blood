@@ -106,7 +106,7 @@ priv fn daily_screen(mut app:App,preview:str) -> bool needs {Win,Callbacks,Com,F
     let pixels=decode_image(bytes)
     clear_images(mut app.images)
     for id in app.images.wanted {
-        let image=as_bitmap(app.g.rt,pixels)
+        let image=as_bitmap(app.g,pixels)
         if image.bitmap==0 {return false}
         app.images.cache.insert(id.clone(),image)
     }

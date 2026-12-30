@@ -41,6 +41,7 @@ priv struct SampleQueue {
 // The software decoder can retain up to 400 ms at 60 fps. Avoid a large
 // queue at high resolutions and return scarce DXVA surfaces promptly.
 priv fn picture_reserve(v:Video) -> u64 {
+    if v.path is .Native12 {return 8}
     if v.path is .Hardware || v.cpu.source.len()==0 {return 1}
     std.num.max(1u64,std.num.min(24u64,67108864u64/v.cpu.source.len()))
 }
