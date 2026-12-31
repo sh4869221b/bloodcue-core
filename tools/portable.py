@@ -16,7 +16,7 @@ OUTPUT = Lock()
 
 
 def log(*fields):
-    # Keep the concurrent search and comparison diagnostics on separate lines.
+    # Keep parallel VM and Native diagnostics on separate lines.
     with OUTPUT:
         print(*fields, flush=True)
 
@@ -130,17 +130,19 @@ def run_batches(batches, cache=None):
 
 def main():
     fixed, seeded, tape = discover(set(sys.argv[1:]) or {"bloodcue", "browse"})
-    search = [(tape, "vm", "--fuzz", f"{FUZZ_SECONDS}s")]
-    batches = []
-    # Blood 0.0.28 rejects --release with --engine vm. Check equivalent
-    # inputs against the optimized native engine, without verdict reuse.
-    for engine in ("vm", "release"):
-        batches.extend([(fixed, engine), (seeded, engine, "--seeds", "0:32")])
-    # The time-bounded VM search has no inputs from the fixed comparisons.
-    # Keep its workspace cache private and join both before accepting results.
+    # --fuzz uses wall time per target. Finish it on an otherwise idle runner
+    # before starting either comparison, using the discovery VM's warm cache.
+    failures = run_batches([(tape, "vm", "--fuzz", f"{FUZZ_SECONDS}s")])
+
+    def compare(engine, cache=None):
+        # Blood 0.0.28 rejects --release with --engine vm. Compare exactly
+        # the same fixed examples and seeds, with verdict reuse disabled.
+        return run_batches([(fixed, engine), (seeded, engine, "--seeds", "0:32")], cache)
+
+    # Only the fixed-size batches can overlap. Give Native a separate store.
     with tempfile.TemporaryDirectory() as cache, ThreadPoolExecutor(max_workers=1) as pool:
-        exploring = pool.submit(run_batches, search, cache)
-        failures = run_batches(batches) + exploring.result()
+        native = pool.submit(compare, "release", cache)
+        failures += compare("vm") + native.result()
     if failures:
         raise SystemExit(f"{failures} failed batch(es)")
 

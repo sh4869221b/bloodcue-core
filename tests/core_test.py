@@ -72,24 +72,28 @@ class CiScheduling(unittest.TestCase):
                                                        ("accepted", left or right)) if not status]
                 self.assertCountEqual(result.stdout.splitlines(), expected)
 
-    def test_a_failed_search_or_comparison_still_runs_the_full_matrix(self):
+    def test_search_finishes_before_fixed_batches_and_both_failures_propagate(self):
         fixed, seeded, tape = {"a": 1}, {"b": 32}, {"b": 8}
         calls = []
 
         def capture(group, engine, *args, cache=None):
             calls.append((group, engine, args, cache is not None))
-            if "--fuzz" in args or (group == fixed and engine == "release"):
-                raise SystemExit("fixture failure")
+            if "--fuzz" in args:
+                pool.assert_not_called()
+                raise SystemExit("search failed")
+            if group == fixed and engine == "release":
+                raise SystemExit("comparison failed")
 
         with (patch.object(portable, "discover", return_value=(fixed, seeded, tape)),
+              patch.object(portable, "ThreadPoolExecutor", wraps=portable.ThreadPoolExecutor) as pool,
               patch.object(portable, "run", side_effect=capture),
               patch.object(portable, "log"),
               self.assertRaisesRegex(SystemExit, "2 failed batch")):
             portable.main()
-        self.assertCountEqual(calls, [(tape, "vm", ("--fuzz", "3s"), True),
+        self.assertCountEqual(calls, [(tape, "vm", ("--fuzz", "3s"), False),
                                       (fixed, "vm", (), False), (seeded, "vm", ("--seeds", "0:32"), False),
-                                      (fixed, "release", (), False),
-                                      (seeded, "release", ("--seeds", "0:32"), False)])
+                                      (fixed, "release", (), True),
+                                      (seeded, "release", ("--seeds", "0:32"), True)])
 
 
 class PortableVerdicts(unittest.TestCase):
