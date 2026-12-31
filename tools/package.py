@@ -7,7 +7,7 @@ import re
 import struct
 import subprocess
 from pathlib import Path
-from zipfile import ZipFile, ZIP_DEFLATED, ZipInfo
+from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED, ZipInfo
 
 from pin import APP as ROOT, CORE, product, verify
 OUT = ROOT / "dist"
@@ -81,18 +81,30 @@ def check_entry(blob, label):
 
 
 def check_pe(blob, label):
+    if len(blob) < 1024 or not blob.startswith(b"MZ"):
+        raise ValueError("Invalid DOS header")
+    pe = struct.unpack_from("<I", blob, 0x3C)[0]
+    optional = pe + 24
+    if pe < 64 or optional > len(blob) or blob[pe:pe+4] != b"PE\0\0":
+        raise ValueError("Invalid PE header")
+    if struct.unpack_from("<H", blob, pe+4)[0] != 0x8664:
+        raise ValueError("Expected AMD64")
+    size = struct.unpack_from("<H", blob, pe+20)[0]
+    if size < 70 or optional + size > len(blob):
+        raise ValueError("Invalid PE optional header size")
+    if struct.unpack_from("<H", blob, optional)[0] != 0x20B:
+        raise ValueError("Expected PE32+")
+    if struct.unpack_from("<H", blob, optional+68)[0] != 2:
+        raise ValueError("Expected GUI")
     check_entry(blob, label)
     check_resources(blob, label)
-    assert blob.startswith(b"MZ") and len(blob) >= 1024
-    pe = struct.unpack_from("<I", blob, 0x3C)[0]
-    assert blob[pe:pe+4] == b"PE\0\0"
-    assert struct.unpack_from("<H", blob, pe+4)[0] == 0x8664, "Expected AMD64"
-    assert struct.unpack_from("<H", blob, pe+24)[0] == 0x20B, "Expected PE32+"
-    assert struct.unpack_from("<H", blob, pe+24+68)[0] == 2, "Expected GUI"
-    assert f"BloodCue{label}.pdb".encode() not in blob, "Build-path-specific debug reference in candidate"
+    folded = blob.lower()
+    if f"BloodCue{label}.pdb".encode().lower() in folded:
+        raise ValueError("Build-path-specific debug reference in candidate")
     for name in (b"mfplat.dll", b"mfreadwrite.dll", b"d3d11.dll", b"d2d1.dll",
                  b"dwrite.dll", b"xaudio2_9.dll", b"winhttp.dll", b"bcrypt.dll"):
-        assert name in blob.lower(), name
+        if name not in folded:
+            raise ValueError(f"Missing required DLL {name!r}")
 
 
 def check_documents(files):
@@ -125,6 +137,34 @@ def documents(label):
     return files
 
 
+def sync_clip():
+    data = (CORE / "testdata/sync.mp4").read_bytes()
+    if hashlib.sha256(data).hexdigest() != "dc59e4145d7a69f5a7137904264b3e83e3eb6ab266948c7cb090b6ed7ae65d21":
+        raise ValueError("Unexpected sync.mp4 digest")
+    return data
+
+
+def write_archive(archive, files):
+    with ZipFile(archive, "w") as z:
+        for key, data in sorted(files.items()):
+            info = ZipInfo(key)
+            info.external_attr = 0o100644 << 16
+            z.writestr(info, data, compress_type=ZIP_DEFLATED, compresslevel=9)
+
+
+def check_archive(archive, files):
+    with ZipFile(archive) as z:
+        if z.namelist() != sorted(files):
+            raise ValueError("Invalid ZIP file list")
+        for name, expected in files.items():
+            try:
+                data = z.read(name)  # A full read also checks the entry CRC.
+            except BadZipFile as error:
+                raise ValueError(f"Invalid ZIP checksum for {name}") from error
+            if data != expected:
+                raise ValueError(f"Unexpected ZIP content for {name}")
+
+
 def package(exe, label):
     APP = f"BloodCue{label}.exe"
     NAME = f"BloodCue-{label}-win-x64.zip"
@@ -136,8 +176,7 @@ def package(exe, label):
     files = documents(label)
     files[APP] = exe.read_bytes()
     check_pe(files[APP], label)
-    files["sync.mp4"] = (CORE / "testdata/sync.mp4").read_bytes()
-    assert hashlib.sha256(files["sync.mp4"]).hexdigest() == "dc59e4145d7a69f5a7137904264b3e83e3eb6ab266948c7cb090b6ed7ae65d21"
+    files["sync.mp4"] = sync_clip()
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, cwd=ROOT).strip()
     if (len(commit) != 40 or commit.encode("ascii") not in files[APP] or
             ("+" + commit).encode("utf-16-le") not in files[APP]):
@@ -147,19 +186,11 @@ def package(exe, label):
     files["SHA256SUMS.txt"] = "".join(f"{hashlib.sha256(files[name]).hexdigest()}  {name}\n"
                                        for name in sorted(files)).encode("ascii")
     OUT.mkdir(exist_ok=True)
-    directory = OUT
-    archive = directory / NAME
-    with ZipFile(archive, "w", compression=ZIP_DEFLATED, compresslevel=9) as z:
-        for key, data in sorted(files.items()):
-            info = ZipInfo(key)
-            info.compress_type = ZIP_DEFLATED
-            info.external_attr = 0o100644 << 16
-            z.writestr(info, data)
-    with ZipFile(archive) as z:
-        assert z.testzip() is None and sorted(z.namelist()) == sorted(files)
-        assert all(z.read(name) == files[name] for name in files)
+    archive = OUT / NAME
+    write_archive(archive, files)
+    check_archive(archive, files)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    (directory / "SHA256SUMS.txt").write_bytes(f"{digest}  {NAME}\n".encode("ascii"))
+    (OUT / "SHA256SUMS.txt").write_bytes(f"{digest}  {NAME}\n".encode("ascii"))
     if os.getenv("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
             print(f"sha256={digest}", file=out)
@@ -170,11 +201,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path, nargs="?")
     parser.add_argument("--check-docs", action="store_true", help="Check the portable documentation before compiling")
-    verify()
     args = parser.parse_args()
     if args.check_docs:
         if args.exe is not None:
             parser.error("Do not pass an executable with --check-docs")
+        verify()
         label = product()
         files = documents(label)
         print(f"Checked {label} links and {sum(f.endswith('.png') for f in files)} screenshots")

@@ -1,6 +1,7 @@
 """Inspect the actual application and diagnostic binaries from the current build."""
 from hashlib import sha256
 from pathlib import Path
+import re
 import subprocess
 import unittest
 from zipfile import ZipFile
@@ -42,6 +43,25 @@ class FamilyArchive(unittest.TestCase):
                 other = "Stream" if label == "Local" else "Local"
                 with self.assertRaisesRegex(ValueError, "adapter"):
                     check_entry(files[app], other)
+
+    def test_bad_pe_fields_and_build_references_reject_an_otherwise_valid_player(self):
+        label = product()
+        with ZipFile(DIST / f"BloodCue-{label}-win-x64.zip") as archive:
+            player = archive.read(f"BloodCue{label}.exe")
+        pe = int.from_bytes(player[0x3C:0x40], "little")
+        for reason, offset, value in [
+                ("DOS header", 0, b"XX"),
+                ("PE header", 0x3C, (len(player)-4).to_bytes(4, "little")),
+                ("PE header", pe, b"PX"),
+                ("AMD64", pe+4, b"\x64\xaa"),
+                ("optional header", pe+20, b"\x45\0"),
+                ("PE32", pe+24, b"\x0b\x01"),
+                ("GUI", pe+24+68, b"\x03\0"),
+                ("debug reference", len(player), f"BloodCue{label}.pdb".encode())]:
+            with self.subTest(reason=reason, offset=offset), self.assertRaisesRegex(ValueError, reason):
+                check_pe(player[:offset] + value + player[offset+len(value):], label)
+        with self.assertRaisesRegex(ValueError, "Missing required DLL"):
+            check_pe(re.sub(rb"mfplat\.dll", b"absent.dll", player, flags=re.I), label)
 
     def test_probe_cannot_pass_even_when_renamed(self):
         label = product()

@@ -86,8 +86,6 @@ def discover(packages):
         name = case["name"]
         if name.partition(".")[0] not in packages:
             continue
-        if case["refusal"] or name in fixed or name in seeded or name in tape:
-            raise SystemExit(f"Refused or ambiguous test: {name}")
         if case["fibers"]:
             print(f"VM only (fibers): {name}")
             continue

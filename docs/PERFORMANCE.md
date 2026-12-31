@@ -339,7 +339,7 @@ Stream の [初回](https://github.com/sh4869221b/bloodcue-stream/actions/runs/5
 
 以下は個別に遅延の原因を調べるための手動コマンドです。通常の CI で全条件の再生は行いません。
 
-`tests/family-probe.ps1` に `-StallCase history -DelayMs 300` を追加すると、履歴の書き込みだけを遅らせます。`resume`（Stream）、`gain`、`account` はそれぞれ配信設定、前回音量、認証と共通設定の保存を対象にします。`main-drag` は主窓の移動とサイズ変更です。遅延なしの対照は `-DelayMs 0` です。
+`tests/family-probe.ps1` に `-StallCase history -DelayMs 300` を追加すると、履歴の書き込みだけを遅らせます。`resume`（Stream）、`gain`、`account` はそれぞれ配信設定、前回音量、認証と共通設定の保存を対象にします。`main-drag` は主窓の移動とサイズ変更です。遅延なしの対照は `-DelayMs 0` です。保存試験の遅延は 300 ms のみ指定でき、対象の待機を実測した `cost=stall` が必要です。保存順序を調べる `profile-order` のみ 300 ms が必須で、省略時にも 300 ms を使います。700〜3000 ms は読み取り試験専用です。
 
 短い試験では初回の保存期限を早めます。実際の周期を確認するときは、同梱の `testdata/sync.mp4` を FFmpeg の `-stream_loop 9` と `-c copy` で10回分に延長し、`-LongClip` で渡します。`-Rate 1` と `-Rate 2` で各65秒間、`disabled`（すべて無効）、個々の設定、`combined`（すべて有効）を比較できます。トレースの `cost=document` と `cost=write` の `kind` は1が履歴、2が配信、3が音量などの設定、4が共通設定、5が窓位置です。`ui` は処理したスレッドが GUI スレッドかどうかを示します。終了時の最終保存は計測区間の外です。
 
