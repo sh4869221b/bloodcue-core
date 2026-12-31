@@ -171,7 +171,8 @@ priv enum WriteMode { Create, Replace }
 priv enum WriteFailure { Rejected, Temporary, Write, Flush, Cancelled, Rename }
 
 
-priv struct CommitGuard {stop:u64=0,gate:u64=0,permission:Option<Document>=.None}
+@derive(Copy)
+priv struct CommitGuard {stop:u64=0,gate:u64=0}
 /// Cancellation can wait only for the final atomic rename. Serialization,
 /// disk writes, flushing and comparison never hold this gate.
 priv fn commit_file(h: u64, info: [u8], guard: CommitGuard) needs { Win } fails { WriteFailure } {
@@ -217,8 +218,6 @@ priv fn write_guarded(path: str, data: [u8], mode: WriteMode, guard: CommitGuard
     let start=std.perf.now_ns()
     if !flush_document(h,path,mode) { fail .Flush }
     let flushed=std.perf.now_ns()
-    // A separate instance may have disabled recording while we flushed.
-    if guard.permission is .Some(expected) && !current_document(expected) {fail .Cancelled}
     commit_file(h, rename_info(path, mode), guard)?
     let now=std.perf.now_ns()
     if env("BLOOD_TRACE")=="1" {

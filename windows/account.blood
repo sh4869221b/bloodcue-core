@@ -98,12 +98,15 @@ priv fn stop_check(mut a:Account) needs {Win} {
     retire(mut a.stale,mut a.checking)
     a.candidate=.None
 }
-priv fn revoke(mut a:Account) {
+priv fn revoke_current(mut a:Account) {
     a.current=.None
     a.expires=0
     a.check_wall_at=0
-    a.phase=.Idle
     a.revision+=1
+}
+priv fn revoke(mut a:Account) {
+    revoke_current(mut a)
+    a.phase=.Idle
 }
 priv fn close_account(mut app:App,status:str,problem:bool) needs {Win,Com,std.Unsafe} {
     let wrong=app.web.wrong_folder
@@ -129,9 +132,6 @@ priv fn cancel_login(mut app:App) needs {Win,Com,std.Unsafe} {
     stop_check(mut app.account)
     app.account.phase=if app.account.current is .Some(_) {.Active} else {.Idle}
     account_status(mut app,"ログインを中止しました",false)
-}
-priv fn login_close_request(mut app:App,mut d:Dialog) needs {Win,Com,std.Unsafe} {
-    if d.s.hwnd==app.web.hwnd {cancel_login(mut app)}
 }
 priv fn close_all_accounts(mut app:App) needs {Win,Com,std.Unsafe} {
     drain_account_save(mut app)
@@ -193,6 +193,20 @@ priv fn expired_login(mut app:App) needs {Win,Com,std.Unsafe} {
     close_account(mut app,WEB_EXPIRED,false)
     queue_account_save(mut app,.Expire)
     tell(mut app.m,WEB_EXPIRED,false)
+}
+// The previous proof can expire while the user signs in again. Retire
+// its private views without closing the window or cancelling the new proof.
+priv fn expire_current(mut app:App) needs {Win,Com,std.Unsafe} {
+    if !loading_account(app.account) {expired_login(mut app);return}
+    cancel_past(mut app,true)
+    forget_source_session(mut app)
+    revoke_current(mut app.account)
+    set_session_preference(mut app.m.config,.Forget)
+    // Confirmation already replaces the stored proof and preference.
+    if app.account.save.requested!=.Some(.Confirm) {queue_account_save(mut app,.Expire)}
+    tell(mut app.m,WEB_EXPIRED,false)
+    app.s.dirty=true
+    refresh_dialogs(mut app)
 }
 /// A temporary failure is not fresh evidence that an already
 /// verified login was revoked. Never activate an unverified candidate.
@@ -313,9 +327,9 @@ priv fn service_account(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
     }
     // Local clock only. Checking the stored absolute expiry never issues
     // a network request or opens a window, even after a long suspension.
-    if signed_in(app.account) && app.account.expires!=0 && Win.ticks()>=app.account.check_wall_at {
+    if app.account.current is .Some(_) && app.account.expires!=0 && Win.ticks()>=app.account.check_wall_at {
         app.account.check_wall_at=Win.ticks()+5000
-        if wall_ms()/1000>=app.account.expires {expired_login(mut app)}
+        if wall_ms()/1000>=app.account.expires {expire_current(mut app)}
     }
     service_account_save(mut app)
     forget_account_comments(mut app)
@@ -377,4 +391,17 @@ test "a private reply cannot cross expiry, a logout or a new login, even with th
     assert !holds_login(a,ticket) && holds_login(a,issued_login(a))
     assert login_outcome(.Refused)==.Invalid && login_outcome(.Busy)==.RateLimited
     assert login_outcome(.Network)==.Invalid && login_outcome(.Login)==.Expired
+}
+
+test "expiry invalidates the previous revision without disturbing a new sign-in" {
+    for phase in [AccountPhase.Interactive,AccountPhase.Checking] {
+        let a=Account {phase:.Active,current:.Some(ProtectedLogin {cipher:"old",binding:"test"}),expires:100}
+        let issued=issued_login(a)
+        a.phase=phase
+        if phase==.Checking {a.candidate=.Some(ProtectedLogin {cipher:"new",binding:"test"})}
+        assert holds_login(a,issued) && issued_login(a) is .None
+        revoke_current(mut a)
+        assert a.phase==phase && a.current is .None && !holds_login(a,issued) && a.expires==0
+        if phase==.Checking {assert a.candidate is .Some(next) && next.cipher=="new"}
+    }
 }
