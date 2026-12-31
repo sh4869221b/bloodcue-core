@@ -9,6 +9,7 @@ priv struct Entry {
     // Local rows keep a separate sort key only if ASCII case changed.
     folded: str = ""
     subtitle: str = ""
+    tags: Vec<str> = []
     title: RowTitle = .Unread
     video: str = ""
     dir: bool = false
