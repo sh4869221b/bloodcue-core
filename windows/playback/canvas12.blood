@@ -123,7 +123,6 @@ priv fn bind_nv12(g:Graphics,resource:u64,index:u64,count:u64) needs {Com,std.Un
 }
 
 priv fn begin_canvas12(g:Graphics,scale:f32,bg:u32) needs {Com,std.Unsafe} {
-    if g.target is .Dialog {bind_nv12(g,0,0,0)}
     let s=scene_read(g.scene)
     if s.broken {return}
     if s.list!=0 || s.photo_count!=0 {scene_failure(g.scene);return}

@@ -63,6 +63,7 @@ priv fn draw_scene(mut app:App,now:u64) -> bool needs {Win,Com,std.Unsafe} {
     if app.m.popup.kind is .Tags {..} {align_tag_popup(mut app)}
     if modal(app.m) {draw_confirmation(mut app.s,app.m);tooltip(mut app.s,now)}
     else if app.m.popup.kind != .Closed {
+        popup_scroll(mut app.m.popup,app.s.height)
         draw_popup(mut app.s,app.m.popup)
         if app.s.hot==FILE_HINT || tag_text(app.s.hot) {tooltip(mut app.s,now)}
     }
@@ -75,7 +76,7 @@ priv fn draw_scene(mut app:App,now:u64) -> bool needs {Win,Com,std.Unsafe} {
             trace_display(app.g,app.p,seek_start)
         }
         rendered(mut app.p)
-    }
+    } else if app.p.stats.trace {app.p.stats.cost=FrameCost {}}
     app.last_frame=now
     true
 }

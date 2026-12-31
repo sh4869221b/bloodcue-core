@@ -57,12 +57,13 @@ priv fn history_version(db:WatchDb) -> bool needs {Win,Com} {
     Com.sql_run(db.step,stmt)==SQL_ROW && history_field(db,stmt,0)=="1"
 }
 
-priv fn open_history(path:str,create:bool) -> Option<WatchDb> needs {Win,Com} {
-    if !normal_dir(parent_dir(path),false) {return .None}
-    // Keep the profile file pinned against replacement for SQLite's lifetime.
-    let file=Win.create_file(wide(path),0xc0000000,3,0,if create {4u32} else {3u32},0x00200000,0)
-    if file==BAD_HANDLE {return .None}
-    let fresh=create && Win.last_error()!=183
+priv fn history_file_id(file:u64) -> Option<Identity> needs {Win} {
+    let info:[u32;13]=[0;13]
+    if Win.file_info(file,mut info)==0 || (info[0]&(DIRECTORY|REPARSE))!=0 || info[10]!=1 {return .None}
+    .Some(identity(info))
+}
+// Takes ownership of the file pin, including on an open or schema error.
+priv fn connect_history(path:str,file:u64,fresh:bool) -> Option<WatchDb> needs {Win,Com} {
     let module=Win.load_dll(wide("winsqlite3.dll"),0,0x800)
     if module==0 {let _=Win.shut(file);return .None}
     let db=WatchDb {module,file,db:0,
@@ -85,8 +86,6 @@ priv fn open_history(path:str,create:bool) -> Option<WatchDb> needs {Win,Com} {
     let open=Win.proc_address(module,"sqlite3_open_v2\0")
     if open==0 || db.close==0 || db.prepare==0 || db.bind==0 || db.step==0 ||
         db.finalize==0 || db.text==0 || db.bytes==0 || db.changes==0 {return .None}
-    let info:[u32;13]=[0;13]
-    if Win.file_info(file,mut info)==0 || (info[0]&(DIRECTORY|REPARSE))!=0 || info[10]!=1 {return .None}
     let out:[u64;1]=[0]
     let rc=Com.sql_open(open,"$path\0",mut out,2,0)
     db.db=out[0]
@@ -99,6 +98,40 @@ priv fn open_history(path:str,create:bool) -> Option<WatchDb> needs {Win,Com} {
     } else if !history_version(db) {return .None}
     ok=true
     .Some(db.clone())
+}
+// Publish only an empty, committed schema. An interruption leaves at most
+// a private-data-free sibling, never a version-zero database at the real path.
+priv fn initialize_history(path:str) needs {Win,Com} {
+    let tmp="$path.${Win.proc_id()}.${Win.ticks()}.tmp"
+    let file=Win.create_file(wide(tmp),0xc0000000,3,0,1,0x00200000,0)
+    if file==BAD_HANDLE {return}
+    let .Some(id)=history_file_id(file) else {let _=Win.shut(file);return}
+    let built=connect_history(tmp,file,true)
+    if built is .Some(db) {close_history(db)}
+    // SQLite cannot share DELETE access. Reacquire it exclusively and
+    // check identity before renaming or disposing of our own sibling.
+    let h=Win.create_file(wide(tmp),0x10080,0,0,3,0x00200000,0)
+    if h==BAD_HANDLE {return}
+    defer {let _=Win.shut(h)}
+    let .Some(current)=history_file_id(h) else {return}
+    if !same_id(id,current) {return}
+    if built is .None || (try commit_file(h,rename_info(path,.Create),CommitGuard {})) is .Err(_) {
+        let _=Win.file_disposition(h,4,[1],1)
+    }
+}
+priv fn open_history(path:str,create:bool) -> Option<WatchDb> needs {Win,Com} {
+    if !local_absolute(path) || !normal_dir(parent_dir(path),false) {return .None}
+    let name=wide(path)
+    let file=Win.create_file(name,0xc0000000,3,0,3,0x00200000,0)
+    if file==BAD_HANDLE && create && Win.last_error()==2 {
+        initialize_history(path)
+        // A competing instance may have published first. Validate either
+        // winner as an existing database, never initialize it in place.
+        file=Win.create_file(name,0xc0000000,3,0,3,0x00200000,0)
+    }
+    if file==BAD_HANDLE {return .None}
+    if history_file_id(file) is .None {let _=Win.shut(file);return .None}
+    connect_history(path,file,false)
 }
 priv fn read_history(path:str) -> Option<Vec<Saved>> needs {Win,Com} {
     if Win.attrs_file(wide(path))==BAD_ATTR && Win.last_error()==2 {return .Some([])}
@@ -131,7 +164,8 @@ priv fn store_record(db:WatchDb,row:Saved,expected:str) -> bool needs {Com} {
     history_exec(db,"UPDATE history SET watched=?2, item=?3 WHERE id=?1 AND item=?4",params) &&
         Com.sql_run(db.changes,db.db)==1
 }
-priv fn write_history(path:str,edits:[HistoryEdit],updates:[WatchUpdate],guard:CommitGuard) -> bool needs {Win,Com} {
+priv struct HistoryGuard {stop:u64=0,permission:Option<Document>=.None}
+priv fn write_history(path:str,edits:[HistoryEdit],updates:[WatchUpdate],guard:HistoryGuard) -> bool needs {Win,Com} {
     let .Some(db)=open_history(path,true) else {return false}
     defer {close_history(db)}
     // Closing the connection rolls back on any error or cancellation.

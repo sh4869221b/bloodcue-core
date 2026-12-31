@@ -52,7 +52,7 @@ priv fn draw_pin_filter(mut d:Dialog,y:f32) needs {Win,Com,std.Unsafe} {
     if d.saved.popup.kind!=.Closed {
         d.saved.popup.x=b.kind.x
         d.saved.popup.y=bottom(b.kind)+3.0
-        popup_scroll(mut d.saved.popup,popup_capacity(d.s))
+        popup_scroll(mut d.saved.popup,d.s.height)
     }
 }
 
@@ -102,7 +102,7 @@ priv fn pin_filter_key(mut app:App,mut d:Dialog,stroke:KeyStroke) -> bool {
         close_pin_filter(mut d)
         return key!=9
     } else if key==38 || key==40 || key==35 || key==36 {
-        popup_move(mut d.saved.popup,key,popup_capacity(d.s))
+        popup_move(mut d.saved.popup,key,d.s.height)
     } else if (key==13 || key==32) && !stroke.repeat {
         choose_pin_kind(mut app,mut d,d.saved.popup.index)
     }
@@ -113,7 +113,7 @@ priv fn pin_filter_mouse(mut app:App,mut d:Dialog,msg:u32,hot:u64,w:u64) -> bool
     if d.saved.popup.kind==.Closed {return false}
     let over=hot>=MENU_ID && hot-MENU_ID<d.saved.popup.items.len()
     if msg==0x200 && over {d.saved.popup.index=hot-MENU_ID}
-    else if msg==0x20a {popup_move(mut d.saved.popup,if signed_word(w>>16)>0 {38u64} else {40u64},popup_capacity(d.s))}
+    else if msg==0x20a {popup_move(mut d.saved.popup,if signed_word(w>>16)>0 {38u64} else {40u64},d.s.height)}
     else if msg==0x201 || msg==0x203 {
         d.s.down=hot
         let _=Win.capture(d.s.hwnd)

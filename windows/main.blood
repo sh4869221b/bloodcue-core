@@ -34,6 +34,8 @@ priv struct App {
     tree_after:u64=0
     windows:Vec<Dialog>=[]
     dialog_pause:DialogPause=.Idle
+    media_generation:u64=0
+    refresh_generation:u64=0
     readers_restored:bool=false
     next_clock:u64=0
     last_frame:u64=0
@@ -78,7 +80,6 @@ priv fn setup(mut app: App, q: Launch)
     // over a file that failed to load.
     errdefer {
         release_graphics(mut app.g)
-        close_region(mut app.live)
         end_screen(mut app.s)
         release_pins(app.pins)
         app.pins.clear()

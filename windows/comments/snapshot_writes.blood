@@ -62,11 +62,10 @@ priv fn accept_snapshot(mut app:App,move payload:str) needs {Win,Callbacks,std.U
 priv fn enqueue_snapshot(mut app:App,move payload:str) needs {Win,Callbacks,std.Unsafe} {
     service_saves(mut app,false)
     let video=app.m.video_id.clone()
-    if app.m.config.offline || !bloodcue.valid_id(video) || app.saves.waiting.len()>=2 {
+    if app.m.config.offline || !bloodcue.valid_id(video) || !save_capacity(app.saves,payload.len()) {
         app.flow.saved=CACHE_FAILED
         return
     }
-    if !save_capacity(app.saves,payload.len()) {app.flow.saved=CACHE_FAILED;return}
     app.saves.last+=1
     let ticket=app.saves.last
     app.flow.snapshot=ticket

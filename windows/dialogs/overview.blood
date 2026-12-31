@@ -123,6 +123,10 @@ priv fn overview_action(mut app:App,mut d:Dialog,id:u64) needs {Win,Callbacks,st
     } else if !app.m.demo && app.m.config.offline {say(mut d,browse.problem(.Offline),true)}
     else {open_overview_link(mut app,r)}
 }
+priv fn overview_hint(row:InfoLine,c:browse.Card,page:browse.Page,demo:bool) -> str {
+    if ACCEPT_FILES && !demo && linked_route(c,page,row.id) is .Some(_) {return "${row.text}   ·   公式URLをコピー"}
+    row.text.clone()
+}
 priv fn draw_overview(mut d:Dialog,app:App,body:Rect) needs {Win,Com,std.Unsafe} {
     let t=d.s.palette
     let w=body.w-44.0
@@ -137,7 +141,7 @@ priv fn draw_overview(mut d:Dialog,app:App,body:Rect) needs {Win,Com,std.Unsafe}
         else if app.m.media!="" {media_title(app.m)} else {"再生中の動画はありません"}
     let title_box=rect(20.0,y,w,29.0)
     fit_label(mut d.s,title_box,title,16.0,t.text,true)
-    hit(mut d.s,990,title_box,title,false)
+    hit(mut d.s,OVERVIEW_TITLE_HINT,title_box,title,false)
     let id=if app.m.demo {"同期デモ"} else {d.overview.id.clone()}
     let info="$id   ${bloodcue.time_text(app.p.t.length/10000)}"
     fit_label(mut d.s,rect(20.0,y+33.0,w,22.0),info,13.0,t.muted,false)
@@ -153,7 +157,7 @@ priv fn draw_overview(mut d:Dialog,app:App,body:Rect) needs {Win,Com,std.Unsafe}
         let a=rect(20.0,y,w,28.0)
         if row.id==0 {fit_label(mut d.s,inset(a,3.0),row.text,13.0,t.text,false)}
         else {
-            let hint=if ACCEPT_FILES {"${row.text}   ·   公式URLをコピー"} else {row.text.clone()}
+            let hint=overview_hint(row,page.items[0],page,app.m.demo)
             let col=control(mut d.s,row.id,a,hint,false)
             fit_label(mut d.s,rect(a.x+6.0,a.y,a.w-11.0,a.h),row.text,13.0,if t.contrast {col} else {t.accent},false)
         }

@@ -49,15 +49,26 @@ def adapt(work, shared, cases, product):
     if "fn visible_ids(lib:" in queue:
         shared = shared.replace("visible_ids(mut ids,lib,true)", "ids=visible_ids(lib,true)")
     history = (work / "app/comments/past_history.blood").read_text()
+    if not re.search(r"\bstruct PastResponse\s*\{[^}]*\btotal\s*:", history):
+        shared = shared.replace("wire.ends_with(current)", "wire.ends_with(legacy)")
     if "fn past_increment(old:" in history:
         shared = shared.replace("past_increment(move old,move page,", "past_increment(old,page,")
     if "fn fits_history(video:str,rows:" in history:
-        shared = shared.replace('fits_history("sm9",mut answer.rows)', 'fits_history("sm9",answer.rows)')
-    if product == "stream" and "pub fn video_fragment(" not in (work / "delivery/movie.blood").read_text():
-        cases = cases.replace("let .Some(out)=delivery.video_fragment(move frame,1,1,i+1) else",
-                              "let out:Vec<u8>=[]\n        if !delivery.append_fragment(mut out,frame,1,1,i+1)")
-    if product == "stream" and "fn segment_buffer(" not in (work / "app/relay/identity.blood").read_text():
-        cases = cases.replace("segment_buffer(source.len()+8,2899968)", "Vec.filled<u8>(source.len()+8,0)")
+        shared = shared.replace('fits_history("sm9",mut ', 'fits_history("sm9",')
+    if "fn watch_cell_width(" not in (work / "app/ui/library_view.blood").read_text():
+        shared = shared.replace("let title_width=140u64", "let title_width=148u64")
+    if "fn reindex_history(" not in (work / "app/browse/shelf.blood").read_text():
+        shared = shared.replace("shelf.records.push(", "shelf.data.recent.push(")
+        shared = shared.replace("    reindex_history(mut shelf)\n", "")
+    if product == "stream":
+        old_fetch = "fn fetch(resource:delivery.Resource,range:str)"
+        if old_fetch in (work / "app/relay/transport.blood").read_text():
+            cases = cases.replace("fn fetch(resource:delivery.Resource,range:str,view:u64)", old_fetch)
+        if "pub fn video_fragment(" not in (work / "delivery/movie.blood").read_text():
+            cases = cases.replace("let .Some(out)=delivery.video_fragment(move frame,1,1,i+1) else",
+                                  "let out:Vec<u8>=[]\n        if !delivery.append_fragment(mut out,frame,1,1,i+1)")
+        if "fn segment_buffer(" not in (work / "app/relay/identity.blood").read_text():
+            cases = cases.replace("segment_buffer(source.len()+8,2899968)", "Vec.filled<u8>(source.len()+8,0)")
     (work / "app/micro.blood").write_text(shared)
     (work / "app/cases.blood").write_text(cases)
 

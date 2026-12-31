@@ -11,7 +11,109 @@ priv fn history_example(n:u64) -> Saved {
 priv fn add_history_sample(mut shelf:WatchLibrary,first:u64,end:u64) -> bool needs {Win,Com} {
     let batch:Vec<WatchUpdate>=[]
     for i in first..end {batch.push(WatchUpdate {row:history_example(i),start:true})}
-    if !write_history(shelf.history_path,[],batch,CommitGuard {}) {return false}
+    if !write_history(shelf.history_path,[],batch,HistoryGuard {}) {return false}
     apply_watch_updates(mut shelf,batch)
     shelf.records.len()==end-1 && previous_record(shelf,history_example(1).locator) is .Some(old) && old.completed
+}
+
+// Stop between the worker's COMMIT and the UI's receipt. Re-enabling the
+// same item must issue a conditional UPDATE, not a second initial INSERT.
+priv fn committed_before_stop(dir:str) -> bool needs {Win,Com,std.Unsafe} {
+    let app=App {}
+    app.m.profile=join_path(dir,"history-order")
+    if !normal_dir(app.m.profile,true) {return false}
+    app.preferences=open_doc(join_path(app.m.profile,"player-preferences.json"),8192)
+    load_shelf(mut app)
+    app.m.media=r"C:\movies\clip1.mp4"
+    app.m.active_id=Identity {volume:7,index:1,created:42}
+    app.m.watch_id="sm8001"
+    let d=Dialog {}
+    privacy_action(mut app,mut d,SAVED_RECORD)
+    let pref=capture_profile(mut app)
+    accept_profile(mut app,write_profile(move pref))
+    let q=capture_profile(mut app)
+    let raw=write_profile(move q)
+    privacy_action(mut app,mut d,SAVED_RECORD)
+    accept_profile(mut app,move raw)
+    drain_profile(mut app)
+    if app.m.preferences.history || app.shelf.active is .Some(_) || app.shelf.records.len()!=1 {return false}
+    let first=std.json.encode(app.shelf.records[0])
+    privacy_action(mut app,mut d,SAVED_RECORD)
+    let enabled=capture_profile(mut app)
+    accept_profile(mut app,write_profile(move enabled))
+    let again=capture_profile(mut app)
+    let matched=again.updates.len()==1 && again.updates[0].expected==first
+    accept_profile(mut app,write_profile(move again))
+    let saved=read_history(app.shelf.history_path) ?? return false
+    if !matched || !record_allowed(app) || app.shelf.active is .None || saved.len()!=1 ||
+        std.json.encode(saved)!=std.json.encode(app.shelf.records) {return false}
+
+    // Re-enable before the completed checkpoint's receipt this time.
+    app.p.t.length=12*bloodcue.SECOND
+    app.p.t.media=app.p.t.length
+    app.p.t.state=.Ended
+    checkpoint_playback(mut app)
+    let end=capture_profile(mut app)
+    let committed=write_profile(move end)
+    privacy_action(mut app,mut d,SAVED_RECORD)
+    privacy_action(mut app,mut d,SAVED_RECORD)
+    accept_profile(mut app,move committed)
+    drain_profile(mut app)
+    let rows=read_history(app.shelf.history_path) ?? return false
+    record_allowed(app) && rows.len()==1 && rows[0].completed && rows[0].position==0 &&
+        rows[0].duration==app.p.t.length && app.shelf.active is .Some(active) &&
+        std.json.encode(active)==std.json.encode(rows[0])
+}
+
+priv fn history_files(dir:str) -> bool needs {Win,Com,std.Unsafe} {
+    for state in ["interrupted","empty","legacy","future","damaged"] {
+        let app=App {}
+        app.m.profile=join_path(dir,"history-$state")
+        if !normal_dir(app.m.profile,true) {return false}
+        let path=join_path(app.m.profile,HISTORY_DB)
+        let file=if state=="interrupted" {"$path.0.0.tmp"} else {path.clone()}
+        if state=="future" {
+            let db=open_history(path,true) ?? return false
+            let ok=history_exec(db,"PRAGMA user_version=2",[])
+            close_history(db)
+            if !ok {return false}
+        } else if state=="damaged" {
+            if !atomic_write(path,"broken",.Create) {return false}
+        } else {
+            let h=Win.create_file(wide(file),0xc0000000,3,0,1,0x00200000,0)
+            if h==BAD_HANDLE || Win.shut(h)==0 {return false}
+        }
+        let id=get_id(file,false)
+        let before:Vec<u8>=[]
+        if state=="damaged" || state=="future" {before=read_bytes(file,LIBRARY_LIMIT,.Profile) ?? return false}
+        let pin=make_pin(history_example(1).locator,"pin")
+        let data=LibraryData {pins:[pin.clone()]}
+        if state=="interrupted" || state=="legacy" {data.recent.push(history_example(2))}
+        if !atomic_write(join_path(app.m.profile,"saved-items.json"),std.json.encode(data),.Create) {return false}
+        load_shelf(mut app)
+        if state=="interrupted" {
+            if !app.shelf.history_writable || app.shelf.records.len()!=1 ||
+                app.shelf.store.raw!=std.json.encode(app.shelf.data) || app.shelf.data.recent.len()!=0 ||
+                std.json.encode(read_history(path) ?? return false)!=std.json.encode(data.recent) {return false}
+        } else {
+            // Also exercise losing the publication race to an existing file.
+            initialize_history(path)
+            if app.shelf.history_writable || purge_recent(mut app.shelf,0,wall_ms()) ||
+                write_history(path,[.Restore(history_example(2))],[],HistoryGuard {}) {return false}
+        }
+        if !same_id(id,get_id(file,false)) {return false}
+        if before.len()!=0 && (read_bytes(file,LIBRARY_LIMIT,.Profile) ?? return false)!=before {return false}
+        if state=="legacy" {
+            if app.shelf.store.writable || remove_item(mut app.shelf,0,false) ||
+                !current_document(app.shelf.store) {return false}
+        } else {
+            if !remove_item(mut app.shelf,0,false) {return false}
+            drain_profile(mut app)
+            if !current_document(app.shelf.store) || app.shelf.data.pins.len()!=0 ||
+                pin_item(mut app,pin)!="" {return false}
+            drain_profile(mut app)
+            if !current_document(app.shelf.store) || app.shelf.store.raw!=std.json.encode(app.shelf.data) {return false}
+        }
+    }
+    committed_before_stop(dir)
 }

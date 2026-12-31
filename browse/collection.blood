@@ -49,11 +49,12 @@ pub fn extend(mut st:CollectionScan,r:Route,move result:Page) fails {Failure} {
     st.count+=result.items.len()
     if st.total is .Some(n) && (st.count>n || (result.more && st.count>=n)) {fail .Incomplete}
     for item in move result.items {
-        if item.masked || !item.playable || !watch_id(item.route.key) {
+        let valid_id=watch_id(item.route.key)
+        if r.section==.Videos && valid_id && !st.seen.insert(item.route.key.clone()) {fail .Incomplete}
+        if item.masked || !item.playable || !valid_id {
             st.page.unavailable+=1
             continue
         }
-        if r.section==.Videos && !st.seen.insert(item.route.key.clone()) {fail .Incomplete}
         if std.text.lower(item.title).contains(st.term) {st.page.items.push(move item)}
     }
     st.next+=1
@@ -107,6 +108,19 @@ test "incomplete or mixed collection pages and out-of-order visits fail closed" 
     let jump=locate(trail,.Forward).get()?
     jump.visit.query="犬"
     assert !arrive(mut trail,jump)
+}
+
+test "hidden uploads count towards duplicate detection in either page order" {
+    let r=Route {section:.Videos,key:"12"}
+    for hidden_first in [true,false] {
+        let st=scan(r,"猫")?
+        let row=Card {route:Route {section:.Watch,key:"sm1"},title:"猫",masked:hidden_first}
+        extend(mut st,r,Page {pagination:true,more:true,items:[row.clone()]})?
+        let next=next_batch(st).get()?
+        row.masked=!hidden_first
+        assert (try extend(mut st,next,Page {pagination:true,items:[move row]})) is .Err(.Incomplete)
+        assert (try finish_scan(move st)) is .Err(.Incomplete)
+    }
 }
 
 test "title filtering consumes tagged cards but retains list repeats and first page metadata" {

@@ -6,7 +6,6 @@ priv fn advance_test(mut app:App,minimum:u64) -> bool needs {Win,Callbacks,Com,s
         if (player_step(mut app, now) ?? return false) is .Exit { return false }
         if Win.ticks()-now>=minimum {return true}
     }
-    false
 }
 priv fn test_showpoint(mut app:App,name:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     log("probe=$name")
@@ -15,14 +14,11 @@ priv fn test_showpoint(mut app:App,name:str) -> bool needs {Win,Callbacks,Com,st
     advance_test(mut app,std.num.min(hold,10000u64))
 }
 priv fn settled(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
-    settled_with_retiring(mut app,true)
-}
-priv fn settled_with_retiring(mut app:App,wait_old:bool) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     let now=Win.ticks()
     while Win.ticks()-now<20000 {
         if (player_step(mut app, now) ?? return false) is .Exit { return false }
         if !app.m.lib.loading && app.m.pending=="" && app.opening.task.thread==0 && !app.start_pending &&
-           (!wait_old || app.retiring.task.thread==0) && !lookup_busy(app.flow) {return true}
+           app.retiring.task.thread==0 && !lookup_busy(app.flow) {return true}
     }
     false
 }
@@ -155,15 +151,6 @@ priv fn dispatch_close(mut app:App,kind:u64) -> bool needs {Win,Callbacks,Com,st
     h!=0 && Win.post(h,16,0,0)!=0 && dispatch_input(mut app) &&
         Win.is_window(h)==0 && child_hwnd(app,kind)==0 && app.m.popup.kind==.Closed
 }
-priv fn child_type(mut app:App,kind:u64,text:str,submit:bool) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
-    if !child_click(mut app,kind,EDIT_FIELD) {return false}
-    let i=child_index(app,kind)
-    let edit=app.windows[i].s.edit
-    if edit==0 || Win.visible(edit)==0 || Win.title(edit,wide(text))==0 {log("probe=edit-missing");return false}
-    if !advance_test(mut app,60) || edit_value(app.windows[i].s)!=text {return false}
-    if submit {return test_key(mut app,edit,13)}
-    true
-}
 priv fn child_shortcut(mut app:App,key:u64,kind:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     key_main(mut app, KeyStroke { key: key, ctrl: true })
     if !advance_test(mut app,175) {return false}
@@ -172,16 +159,6 @@ priv fn child_shortcut(mut app:App,key:u64,kind:u64) -> bool needs {Win,Callback
 }
 priv fn local_point(s:Screen,x:f32,y:f32) -> u64 {
     ((x*s.scale)+0.5).to_u64() | (((y*s.scale)+0.5).to_u64()<<16)
-}
-priv fn drag_to(mut app:App,id:u64,dx:f32,dy:f32) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
-    if !in_window(app.s,id) {log("probe=missing-drag-$id");return false}
-    let r=area_for(app.s,id)
-    let a=local_point(app.s,cx(r),cy(r))
-    let b=local_point(app.s,cx(r)+dx,cy(r)+dy)
-    let h=app.s.hwnd
-    if Win.post(h,0x200,0,a)==0 || Win.post(h,0x201,1,a)==0 || Win.post(h,0x200,1,b)==0 ||
-       Win.post(h,0x202,0,b)==0 {return false}
-    advance_test(mut app,85) && app.m.drag is .Idle
 }
 priv fn click_option(mut app:App,kind:u64,id:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     let .Some(page) = menu_page(kind) else { return false }
@@ -200,17 +177,6 @@ priv fn wait_picture(mut app:App,id:str) -> bool needs {Win,Callbacks,Com,std.Un
     while Win.ticks()-start<5000 {
         if !advance_test(mut app,35) {return false}
         if app.images.cache.get_view(id) is .Some(pic) && pic.bitmap!=0 {return pic.width==2 && pic.height==1}
-    }
-    false
-}
-
-// All network bytes used here are synthetic. Only the HTTP result is
-// replaced. The player receives the normal validated, scoped rows.
-priv fn probe_select_source(mut app:App,command:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
-    if !click_option(mut app,MENU,COMMENT_MENU) || app.m.popup.kind != .Page(.Comments) {return false}
-    for i in 0..app.m.popup.items.len() {
-        let item=app.m.popup.items[i]
-        if item.id==command && !item.disabled {return test_click(mut app,MENU_ID+i)}
     }
     false
 }

@@ -14,7 +14,7 @@ priv fn menu_page(id: u64) -> Option<MenuPage> {
     }
 }
 
-priv fn menu_choices(m: Model, page: MenuPage) -> Vec<Choice> {
+priv fn menu_choices(m: Model, page: MenuPage,width:f32) -> Vec<Choice> {
     let menu: Vec<Choice> = []
     let c = m.config
     let ready = m.media != ""
@@ -24,7 +24,7 @@ priv fn menu_choices(m: Model, page: MenuPage) -> Vec<Choice> {
             if !ready { item(mut menu,DEMO,"同期デモ","",false,true) }
             if ready {item(mut menu,TITLE_HINT,"動画情報・概要欄","Ctrl+I",false,true)}
             if ready { item(mut menu,STOP,"再生終了","Shift+S",false,true) }
-            item(mut menu,PANEL,"ライブラリ","Ctrl+B",m.lib.prefs.show,!m.full)
+            item(mut menu,PANEL,"ライブラリ","Ctrl+B",panel_open(m,width),!m.full)
             item(mut menu,SAVED_WINDOW,"登録済み・視聴履歴","Ctrl+H",false,true)
             if ready && !m.demo {
                 item(mut menu,SAVE_CURRENT,"再生中の動画を登録","Ctrl+D",false,true)
@@ -81,19 +81,23 @@ priv fn menu_choices(m: Model, page: MenuPage) -> Vec<Choice> {
     }
     move menu
 }
-priv fn popup_capacity(s:Screen) -> u64 {
-    maxf(1.0,(s.height-30.0)/33.0).to_u64()
+priv fn popup_header(p:Popup) -> f32 {
+    if p.detail=="" {0.0f32} else {36.0f32}
 }
-priv fn popup_scroll(mut p:Popup,capacity:u64) {
+priv fn popup_capacity(p:Popup,height:f32) -> u64 {
+    maxf(1.0,(height-30.0-popup_header(p))/33.0).to_u64()
+}
+priv fn popup_scroll(mut p:Popup,height:f32) {
+    let capacity=popup_capacity(p,height)
     if p.index<p.top {p.top=p.index}
     if p.index>=p.top+capacity {p.top=p.index+1-capacity}
     p.top=std.num.min(p.top,last_top(p.items.len(),capacity))
 }
-priv fn popup_move(mut p:Popup,key:u64,cap:u64) {
+priv fn popup_move(mut p:Popup,key:u64,height:f32) {
     let n=p.items.len()
     if n==0 { return }
     if p.kind is .Tags {..} {
-        let last=last_top(n,cap)
+        let last=last_top(n,popup_capacity(p,height))
         p.top=if key==36 {0u64} else if key==35 {last} else {move_by(p.top,1,last,key==40)}
         p.index=p.top
         return
@@ -105,25 +109,37 @@ priv fn popup_move(mut p:Popup,key:u64,cap:u64) {
         p.index=(p.index+step)%n
         if !p.items[p.index].disabled {break}
     }
-    popup_scroll(mut p,cap)
+    popup_scroll(mut p,height)
 }
 priv fn open_popup(mut m:Model,s:Screen,kind:MenuPage,x:f32,y:f32) {
-    let choices=menu_choices(m,kind)
-    if kind is .Main {for c in mut choices {if c.id==PANEL {c.checked=panel_open(m,s.width)}}}
+    let choices=menu_choices(m,kind,s.width)
     let p = Popup { kind: .Page(kind), x, y, items: move choices }
     if kind is .Rate | .Sort {
         for j in 0..p.items.len() { if p.items[j].checked { p.index=j; break } }
     }
-    popup_scroll(mut p,popup_capacity(s))
+    popup_scroll(mut p,s.height)
     m.popup=move p
+}
+test "a detail row reserves its height for keyboard, wheel and resizing" {
+    let m=Model {}
+    for i in 0..10u64 {item(mut m.popup.items,i,"item","",false,true)}
+    assert popup_capacity(m.popup,360.0)==10
+    m.popup.detail="long name"
+    assert popup_capacity(m.popup,360.0)==8
+    popup_move(mut m.popup,35,360.0)
+    assert m.popup.index==9 && m.popup.top==2
+    popup_wheel(mut m,360.0,true)
+    assert m.popup.top==0 && m.popup.index==7
+    popup_scroll(mut m.popup,200.0)
+    assert m.popup.top==4 && popup_capacity(m.popup,200.0)==4
 }
 priv fn draw_popup(mut s:Screen,menu:Popup) needs { Com,std.Unsafe } {
     let p=s.paint
     let t=s.palette
-    let max_rows=popup_capacity(s)
+    let max_rows=popup_capacity(menu,s.height)
     let count=std.num.min(menu.items.len(),max_rows)
     let w=minf(s.width-16.0,if menu.kind is .Page(.Rate) {168.0f32} else {288.0f32})
-    let header=if menu.detail=="" {0.0f32} else {36.0f32}
+    let header=popup_header(menu)
     let h=12.0+count.to_f32()*33.0+header
     let x=boundf(menu.x,8.0,s.width-w-8.0)
     let y=boundf(menu.y,8.0,s.height-h-8.0)

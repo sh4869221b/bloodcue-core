@@ -57,11 +57,11 @@ priv fn write_profile(move q:ProfileWrite) -> str needs {Win,Com} {
         if !save_doc(mut q.doc,q.value) {return ""}
         return move q.doc.raw
     }
-    let guard=CommitGuard {}
+    let guard=HistoryGuard {}
     if q.updates.len()!=0 {
         if q.stop==0 || cancelled(q.stop) || !read_preferences(mut q.permission).history ||
             !current_document(q.permission) {return ""}
-        guard=CommitGuard {stop:q.stop,permission:.Some(move q.permission)}
+        guard=HistoryGuard {stop:q.stop,permission:.Some(move q.permission)}
     }
     if write_history(q.doc.path,q.edits,q.updates,guard) {"ok"} else {""}
 }
@@ -84,17 +84,18 @@ priv fn accept_profile(mut app:App,move raw:str) needs {Win,Com} {
         stop_tracking_history(mut app.shelf)
         tell(mut app.m,"プレーヤー設定を保存できません。今回は履歴の記録を停止しました",true)
     } else {
-        let updates=std.mem.replace(mut app.shelf.submitted,[])
         let stopped=cancelled(app.shelf.stop)
         if app.shelf.stop!=0 {
             let _=Win.shut(app.shelf.stop)
             app.shelf.stop=0
         }
-        if stopped {return}
+        if app.profile_save.part==.Recording {
+            finish_watch_updates(mut app.shelf,raw!="",stopped)
+            if stopped && raw=="" {return}
+        }
         if raw!="" {
             if app.profile_save.part==.Shelf {app.shelf.store.raw=move raw}
             if app.profile_save.part==.Recording {
-                apply_watch_updates(mut app.shelf,updates)
                 app.s.dirty=true
                 refresh_dialogs(mut app)
             }
@@ -113,7 +114,7 @@ priv fn accept_profile(mut app:App,move raw:str) needs {Win,Com} {
                 if read_history(app.shelf.history_path) is .Some(records) {
                     app.shelf.records=move records
                     reindex_history(mut app.shelf)
-                } else {app.shelf.store.writable=false}
+                } else {app.shelf.history_writable=false}
             }
         }
         app.shelf.undo=.None

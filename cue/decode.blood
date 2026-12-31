@@ -285,11 +285,10 @@ test "legacy snapshot bytes and a real zero score remain distinct" {
 }
 
 test "shared NG levels are inclusive and ignore missing and non-integer scores" {
-    let row=Comment {ms:0,body:"x"}
     for p in [-10001i64,-10000,-9999,-4801,-4800,-4799,-1001,-1000,-999,0,999] {
         let raw="{\"body\":\"x\",\"vposMs\":0,\"score\":$p}"
         for source in [RowSource.Sidecar,RowSource.Public] {
-            row=parse_raw(std.json.Cursor.new(raw),source)?.row
+            let row=parse_raw(std.json.Cursor.new(raw),source)?.row
             assert row.score==.Some(p)
             assert !shared_ng_hidden(row,0)
             assert shared_ng_hidden(row,1)==(p <= -10000)

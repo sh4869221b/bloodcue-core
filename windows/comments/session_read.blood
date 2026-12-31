@@ -74,7 +74,7 @@ priv fn forget_account_comments(mut app:App) needs {Win} {
         app.flow.warning=""
         app.flow.saved=""
         app.flow.past_summary=""
-        clear_rows(mut app.m)
+        clear_rows(mut app)
         apply_filters(mut app)
         // Do not interrupt an explicit file/history read. A cache read
         // also works offline and never inherits the old session scope.

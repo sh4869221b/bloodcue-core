@@ -71,7 +71,6 @@ priv fn play_audio(mut a: Audio, on: bool) -> bool needs { Win, Com, std.Unsafe 
 }
 
 priv fn new_voice(mut a: Audio, time: u64, speed: bloodcue.SpeedPercent) -> bool needs { Win, Com, std.Unsafe } {
-    drop_voice(mut a)
     reset_source(mut a)
     open_voice(mut a,time,speed)
 }
@@ -365,9 +364,6 @@ test "PCM reserve covers a 500 ms cold render without exhausting the ring" {
     }
 }
 
-priv fn same_audio_format(a: Audio) -> bool needs { Win, Com, std.Unsafe } {
-    matches_pcm(a,a.reader)
-}
 priv fn matches_pcm(a:Audio,reader:u64) -> bool needs {Win,Com,std.Unsafe} {
     let current: [u64;1] = [0]
     if Com.out_index(slot(reader,6), reader, AUDIO, mut current) < 0 || current[0] == 0 { return false }
@@ -398,7 +394,7 @@ priv fn fill_audio(mut a: Audio) -> bool needs { Win, Com, std.Unsafe } {
         defer { release_sample(move sample) }
         let decoded=if a.reads.clock.trace {std.perf.now_ns()} else {0u64}
         if sample.info.changed {
-            if !same_audio_format(a) { return false }
+            if !matches_pcm(a,a.reader) { return false }
             accept_format(a.queue,AUDIO_CAPACITY)
         }
         a.eof = sample.info.end

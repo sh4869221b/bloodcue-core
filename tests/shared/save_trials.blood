@@ -1,7 +1,18 @@
 namespace player
 
+priv fn matches_write_trial(kind:str) -> bool {
+    kind=="history" || kind=="gain" || kind=="account" || kind=="profile-order" ||
+        (kind=="resume" && !ACCEPT_FILES)
+}
+
 // The packaged player links storage_flush.blood instead. Use a new
 // profile per run so the initial seeds (.Create) are never delayed.
+priv fn stall_write(kind:u64) needs {Win} {
+    if env("BLOODCUE_STALL_MS")!="300" {return}
+    let start=std.perf.now_ns()
+    Win.sleep(300)
+    log("cost=stall kind=$kind elapsed_us=${(std.perf.now_ns()-start)/1000}")
+}
 priv fn flush_document(h:u64,path:str,mode:WriteMode) -> bool needs {Win} {
     let kind=match env("BLOODCUE_STALL_CASE") {
         "history" => 1u64
@@ -12,16 +23,15 @@ priv fn flush_document(h:u64,path:str,mode:WriteMode) -> bool needs {Win} {
         _ => 0u64
     }
     if kind!=0 && mode is .Replace && document_kind(path)==kind {
-        let delay=std.text.parse_u64(env("BLOODCUE_STALL_MS")) ?? 0u64
-        if delay==300 {Win.sleep(300)}
+        stall_write(kind)
     }
     Win.flush(h)!=0
 }
 
 priv fn before_history_commit(updates:[WatchUpdate]) needs {Win} {
     let kind=env("BLOODCUE_STALL_CASE")
-    if (kind=="history" || kind=="profile-order") && env("BLOODCUE_STALL_MS")=="300" {
-        for u in updates {if !u.start {Win.sleep(300);return}}
+    if kind=="history" || kind=="profile-order" {
+        for u in updates {if !u.start {stall_write(1);return}}
     }
 }
 
@@ -66,7 +76,7 @@ priv fn probe_profile_order(mut app:App) -> bool needs {Win,Callbacks,Com,std.Un
     let doc=open_doc(app.preferences.path,app.preferences.limit)
     let saved=read_preferences(mut doc)
     if saved.history || !saved.keep_audio || saved.last_volume!=42 || saved.last_muted ||
-        saved.follow || trial_resume(app)==0 {return false}
+        saved.follow || (trial_resume(app) ?? 0u64)==0 {return false}
     log("probe=latest-sound-follow-source-at-exit")
 
     privacy_action(mut app,mut d,SAVED_RECORD)
@@ -79,7 +89,7 @@ priv fn probe_profile_order(mut app:App) -> bool needs {Win,Callbacks,Com,std.Un
     // Removing one row must leave the next video's queued start intact.
     let other_video=make_pin(.Service(browse.Route {section:.Watch,key:"sm99"}),"別の動画")
     checkpoint_playback(mut app)
-    record_view(mut app,other_video,true)
+    record_view(mut app,other_video)
     service_profile(mut app)
     let latest=app.shelf.records.len()-1
     if !advance_test(mut app,50) || app.shelf.stop==0 ||
@@ -124,7 +134,7 @@ priv fn trial_records(app:App,history:bool,resume:bool,gain:bool) -> bool needs 
     let prefs=open_doc(app.preferences.path,app.preferences.limit)
     let p=read_preferences(mut prefs)
     let position=if data.len()>0 {data[data.len()-1].position} else {0u64}
-    let saved=if resume {trial_resume(app)} else {0u64}
+    let saved=trial_resume(app) ?? return false
     let wrote=(!history || position>0) && (!resume || saved>0) &&
         (!gain || (p.last_volume==31 && p.last_muted))
     log("cost=stored history_ms=${position/10000} resume_ms=${saved/10000} gain=${p.last_volume} muted=${p.last_muted} wrote=$wrote")

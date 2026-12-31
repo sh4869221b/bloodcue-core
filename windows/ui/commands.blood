@@ -80,6 +80,16 @@ priv fn toggle_comments_setting(mut app:App,id:u64) needs {Win,Callbacks,Com,std
     }
     else if id==DENSITY {app.m.config.density=!app.m.config.density}
 }
+@derive(Copy,Eq)
+priv enum EscapeAction { Drag, Fullscreen, Opening, Drawer, Dismiss }
+
+priv fn escape_action(s:Screen,m:Model) -> EscapeAction {
+    if !(m.drag is .Idle) || s.down!=0 {return .Drag}
+    if m.full {return .Fullscreen}
+    if m.pending!="" {return .Opening}
+    if m.drawer && s.width<NARROW_WINDOW {return .Drawer}
+    .Dismiss
+}
 priv fn run_command(mut app:App,id:u64) needs {Win,Callbacks,Com,std.Unsafe} {
     let ready=app.m.media!=""
     app.s.dirty=true
@@ -93,11 +103,13 @@ priv fn run_command(mut app:App,id:u64) needs {Win,Callbacks,Com,std.Unsafe} {
         return
     }
     if id==CANCEL {
-        if !(app.m.drag is .Idle) || app.s.down!=0 {cancel_drag(mut app)}
-        else if app.m.full {full_mode(app.s.hwnd,mut app.m,mut app.s,false,false)}
-        else if app.m.pending!="" {cancel_open(mut app)}
-        else if app.m.drawer && app.s.width<NARROW_WINDOW {toggle_panel(mut app,false)}
-        else {app.m.notice="";focus_player(mut app,0)}
+        match escape_action(app.s,app.m) {
+            .Drag=>cancel_drag(mut app)
+            .Fullscreen=>full_mode(app.s.hwnd,mut app.m,mut app.s,false,false)
+            .Opening=>cancel_open(mut app)
+            .Drawer=>toggle_panel(mut app,false)
+            .Dismiss=>{app.m.notice="";focus_player(mut app,0)}
+        }
         return
     }
     if id==UNDO_NG {

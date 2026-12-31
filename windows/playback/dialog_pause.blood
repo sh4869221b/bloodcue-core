@@ -35,17 +35,55 @@ priv fn service_dialog_pause(mut app:App) needs {Win,Com,std.Unsafe} {
     let opened=app.m.config.pause_dialogs && pause_window(app.windows)
     sync_dialog_pause(mut app,opened)
 }
-priv fn sync_dialog_pause(mut app:App,opened:bool) needs {Win,Com,std.Unsafe} {
-    let eligible=app.m.media!="" && !app.start_pending && app.m.pending=="" &&
+priv fn dialog_pause_change(mut app:App,opened:bool) -> PauseChange {
+    // Reopening the same URL at a new offset is a new playback session.
+    let renewal=app.m.watch_id!="" && app.media_generation!=app.m.generation &&
+        app.refresh_generation==app.m.generation && (app.m.pending=="" || app.m.pending==app.m.media)
+    let eligible=app.m.media!="" && (renewal || (!app.start_pending && app.m.pending=="")) &&
         !app.m.done && !app.close_after_clear && !app.p.seek_to_end
-    let change=pause_change(mut app.dialog_pause,opened,app.m.generation,app.p.t.state,eligible)
+    pause_change(mut app.dialog_pause,opened,app.media_generation,app.p.t.state,eligible)
+}
+priv fn sync_dialog_pause(mut app:App,opened:bool) needs {Win,Com,std.Unsafe} {
+    let change=dialog_pause_change(mut app,opened)
     if change==.None || app.m.media=="" {return}
     // An unstarted clock has no anchor to advance and no voice to stop.
     if app.start_pending {
-        app.p.t.state=.Paused
+        app.p.t.state=if change==.Pause {.Paused} else {.Playing}
         app.p.dirty=true
     } else {pause(mut app.p,change==.Pause)}
     app.s.dirty=true
+}
+
+test "a renewal keeps the first dialog pause across staging, failure and first presentation" {
+    let app=App {media_generation:4,m:Model {media:"watch/sm9",watch_id:"sm9",generation:4}}
+    app.p.t.state=.Playing
+    assert dialog_pause_change(mut app,true)==.Pause
+    app.p.t.state=.Paused
+    app.m.generation=5
+    app.m.pending=app.m.media.clone()
+    assert dialog_pause_change(mut app,false)==.None
+    app.dialog_pause=.Owned(4)
+    app.refresh_generation=app.m.generation
+    assert dialog_pause_change(mut app,true)==.None && app.dialog_pause==.Owned(4)
+    assert dialog_pause_change(mut app,false)==.Resume
+    app.m.pending=""
+    for staged in [false,true] {
+        app.dialog_pause=.Owned(4)
+        app.start_pending=staged
+        assert dialog_pause_change(mut app,true)==.None && app.dialog_pause==.Owned(4)
+        assert dialog_pause_change(mut app,false)==.Resume
+    }
+    app.start_pending=false
+    app.dialog_pause=.Manual(4)
+    app.p.t.state=.Playing
+    assert dialog_pause_change(mut app,true)==.None
+    app.dialog_pause=.Owned(4)
+    app.p.t.state=.Paused
+    app.m.pending="watch/sm10"
+    assert dialog_pause_change(mut app,true)==.None && app.dialog_pause==.Held
+    app.m.pending=""
+    app.media_generation=5
+    assert dialog_pause_change(mut app,false)==.None
 }
 
 test "only a playing movie paused by the first child can resume on the last close" {

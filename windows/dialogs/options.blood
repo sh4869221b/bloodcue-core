@@ -189,7 +189,6 @@ priv fn apply_goal(mut app:App,mut d:Dialog,n:u64) needs {Win,Com,std.Unsafe} {
     if n!=0 && can_restore(app.m.config) && app.account.phase==.Idle {app.request=.Account(.Restore)}
     set_input(mut d,"$n",false)
     say(mut d,if n==0 {"自動取得をオフにしました"} else {"取得目標を $n 件に変更しました"},false)
-    mark_dirty(mut app)
 }
 priv fn option_action(mut app: App, mut d: Dialog, id: u64, tab: SettingsTab) needs {Win,Callbacks,Com,std.Unsafe} {
     if tab==.General && choose_source_option(mut app,id) is .Some(note) {

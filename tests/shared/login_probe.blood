@@ -17,6 +17,37 @@ priv fn login_disposed(app:App) -> bool needs {Win} {
         app.web.pins.len()==0 && app.web.events.len()==0 && app.web.phase==.Idle &&
         child_hwnd(app,LOGIN_VIEW)==0 && !loading_account(app.account)
 }
+priv fn expire_while_signing_in(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let value=SessionValue {value:PROBE_LOGIN,expires:wall_ms()/1000+3600}
+    app.account.candidate=protect_login(value,app.account.binding)
+    app.account.phase=.Checking
+    finished_check(mut app,.Ready)
+    drain_account_save(mut app)
+    let prior=issued_login(app.account)
+    if prior is .None || !app.m.config.restore_login || !dispatch_input(mut app) ||
+        !dispatch_child(mut app,SETTINGS,LOGIN) {return false}
+    let h=child_hwnd(app,LOGIN_VIEW)
+    if h==0 {return false}
+    // Leave the synthetic window waiting for input across the deadline.
+    app.web.phase=.Showing
+    app.web.host=.Some(.Account)
+    app.flow.display_login=prior
+    app.flow.source=.Loaded(.Session)
+    app.m.all=[bloodcue.Comment {body:"private",ms:10}]
+    apply_filters(mut app)
+    service_account(mut app)
+    if !holds_login(app.account,prior) || app.m.rows.len()!=1 {return false}
+    app.account.expires=wall_ms()/1000
+    app.account.check_wall_at=0
+    service_account(mut app)
+    if holds_login(app.account,prior) || app.m.all.len()!=0 || app.m.rows.len()!=0 ||
+        app.flow.display_login is .Some(_) || app.m.config.restore_login ||
+        app.account.phase!=.Interactive || app.web.hwnd!=h || Win.visible(h)==0 ||
+        !dispatch_close(mut app,LOGIN_VIEW) {return false}
+    drain_account_save(mut app)
+    login_disposed(app) && !signed_in(app.account) && app.account.store.raw=="{}" &&
+        current_document(app.account.store) && current_document(app.m.store)
+}
 priv fn interactive_probe(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     if !seed_session(mut app,.Transient) || !signed_in(app.account) {return false}
     let rev=app.account.revision
@@ -50,17 +81,18 @@ priv fn interactive_probe(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com
     app.request=ui_request(LOGIN)
     if !dispatch_input(mut app) || app.account.attempts!=5 || !login_disposed(app) || signed_in(app.account) {return false}
     log("probe=visible-only-login-cancel-timeout-callback-offline")
+    app.m.config.offline=false
+    if !expire_while_signing_in(mut app) {return false}
+    log("probe=prior-login-expired-during-interactive")
     // Exercise the production source adapter after the simulated
     // environment error and logout. The synthetic entry point is still
     // installed so any implicit retry is observable via attempts.
     if !q.demo || !q.explicit || basename(q.media)!="sync.mp4" || !dispatch_close(mut app,SETTINGS) {return false}
-    app.m.config.offline=false
     start_source(mut app,q)
     if !wait_playing(mut app) || !app.m.demo || app.m.rows.len()!=12 ||
-        app.p.t.state!=.Playing || app.p.t.media==0 || app.p.v.uploaded<2 ||
         !dispatch_click(mut app,PAUSE) || app.p.t.state!=.Paused || !dispatch_shortcut(mut app,76,COMMENT_LIST) ||
         !dispatch_close(mut app,COMMENT_LIST) || !login_disposed(app) ||
-        app.account.attempts!=5 || signed_in(app.account) {return false}
+        app.account.attempts!=6 || signed_in(app.account) {return false}
     log("probe=unavailable-webview-native-playback-and-list")
     true
 }

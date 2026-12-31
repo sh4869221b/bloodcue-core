@@ -44,7 +44,7 @@ priv fn saved_count(mut v:SavedView,s:WatchLibrary,history:bool) -> u64 {
     let filter=filtered_saved(v,history)
     if v.revision!=s.revision {
         if !filter {v.mapping.clear()}
-        else if history {v.mapping=search_entries(s.records,v.query)}
+        else if history {v.mapping=matching_entries(s.records,v.query,.All)}
         else {v.mapping=matching_entries(s.data.pins,v.query,v.kind)}
         v.revision=s.revision
     }
@@ -94,7 +94,9 @@ priv fn draw_saved(mut d:Dialog,app:App,body:Rect,page:SavedTab) needs {Win,Com,
         d.saved.revision=app.shelf.revision
         let title=if app.m.preferences.history {"視聴履歴を記録する   オン"} else {"視聴履歴を記録する   オフ"}
         let base=scroll_content(mut d,body,316.0)
-        switch_row(mut d.s,SAVED_RECORD,base+8.0,title,app.m.preferences.history,app.preferences.writable)
+        switch_row(mut d.s,SAVED_RECORD,base+8.0,title,app.m.preferences.history,
+            app.preferences.writable && (app.shelf.history_writable || app.m.preferences.history))
+        if !app.shelf.history_writable {option_hint(mut d.s,base+49.0,HISTORY_ERROR);return}
         option_hint(mut d.s,base+49.0,"視聴した動画・日時・再生位置をこの端末に保存します")
         option_hint(mut d.s,base+72.0,"オフにしても既存の履歴と登録済み項目は消えません")
         option_title(mut d.s,base+112.0,"履歴を消去する期間")
@@ -151,6 +153,7 @@ priv fn privacy_action(mut app:App,mut d:Dialog,id:u64) needs {Win} {
     if id==SAVED_RECORD {
         d.saved.confirm=false
         let old=app.m.preferences.history
+        if !old && !app.shelf.history_writable {say(mut d,HISTORY_ERROR,true);return}
         app.m.preferences.history=!old
         if !save_preferences(mut app) {
             // A failure must never enable recording. When disabling fails

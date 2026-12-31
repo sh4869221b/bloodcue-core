@@ -263,7 +263,7 @@ done
 
 区間測定は [Core a06e1b1](https://github.com/sh4869221b/bloodcue-core/commit/a06e1b14e3a1c902d805307d063a3ac4877e5284)、[Local ce17463](https://github.com/sh4869221b/bloodcue-local/commit/ce17463970a06bffeb149221da6a0cb14288fcb5)、[Stream 8b4d72e](https://github.com/sh4869221b/bloodcue-stream/commit/8b4d72ed2048001ceae9a5e4e4e06e4dfcc9b2bd) で実施しました。Windows の表のコミットと製品コード、区間測定のコードは同一です。
 
-[比較スクリプト](../tests/perf/bench.py) は一時ディレクトリで各版の固定先を検証し、製品同様にソースを組み立てます。Windows の入口と公開コールバックを測定用の入口に入れ替え、旧版との呼び出し方の差は試験側で吸収します。計測する処理は各版の本体そのものです。実際の Windows API やコーデックまで含めた比較には上記の Windows 試験を使ってください。
+[比較スクリプト](../tests/perf/bench.py) は一時ディレクトリで各版の固定先を検証し、製品同様にソースを組み立てます。Windows の入口と公開コールバックを測定用の入口に入れ替え、旧版との呼び出し方の差は試験側で吸収します。計測する処理は各版の本体そのものです。`past-wire` は各版の保存形式を検査後、既定の total フィールドの有無を揃えて比較します。`row-ui` は視聴マークの幅を引く現行版とそれ以前でタイトル幅を個別に検査し、履歴から得た時刻の合計を照合します。実際の Windows API やコーデックまで含めた比較には上記の Windows 試験を使ってください。
 
 <a id="nucbox"></a>
 ### NUCBOX で通常の映像経路を確認
@@ -339,7 +339,7 @@ Stream の [初回](https://github.com/sh4869221b/bloodcue-stream/actions/runs/5
 
 以下は個別に遅延の原因を調べるための手動コマンドです。通常の CI で全条件の再生は行いません。
 
-`tests/family-probe.ps1` に `-StallCase history -DelayMs 300` を追加すると、履歴の書き込みだけを遅らせます。`resume`（Stream）、`gain`、`account` はそれぞれ配信設定、前回音量、認証と共通設定の保存を対象にします。`main-drag` は主窓の移動とサイズ変更です。遅延なしの対照は `-DelayMs 0` です。
+`tests/family-probe.ps1` に `-StallCase history -DelayMs 300` を追加すると、履歴の書き込みだけを遅らせます。`resume`（Stream）、`gain`、`account` はそれぞれ配信設定、前回音量、認証と共通設定の保存を対象にします。`main-drag` は主窓の移動とサイズ変更です。遅延なしの対照は `-DelayMs 0` です。保存試験の遅延は 300 ms のみ指定でき、対象の待機を実測した `cost=stall` が必要です。保存順序を調べる `profile-order` のみ 300 ms が必須で、省略時にも 300 ms を使います。700〜3000 ms は読み取り試験専用です。
 
 短い試験では初回の保存期限を早めます。実際の周期を確認するときは、同梱の `testdata/sync.mp4` を FFmpeg の `-stream_loop 9` と `-c copy` で10回分に延長し、`-LongClip` で渡します。`-Rate 1` と `-Rate 2` で各65秒間、`disabled`（すべて無効）、個々の設定、`combined`（すべて有効）を比較できます。トレースの `cost=document` と `cost=write` の `kind` は1が履歴、2が配信、3が音量などの設定、4が共通設定、5が窓位置です。`ui` は処理したスレッドが GUI スレッドかどうかを示します。終了時の最終保存は計測区間の外です。
 

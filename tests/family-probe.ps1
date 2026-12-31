@@ -15,32 +15,28 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# ValidateSet accepts mixed case. The native selectors are case-sensitive.
+$Product = if ($Product -eq 'Stream') { 'Stream' } else { 'Local' }
+if ($StallCase) { $StallCase = $StallCase.ToLowerInvariant() }
+if ($StallCase -eq 'profile-order') {
+    if (!$PSBoundParameters.ContainsKey('DelayMs')) { $DelayMs = 300 }
+    if ($DelayMs -ne 300) { throw 'The profile-order race requires a 300 ms write delay.' }
+}
+$writeKinds = @{ history = 1; gain = 3; account = 4; 'profile-order' = 1 }
+if ($Product -eq 'Stream') { $writeKinds.resume = 2 }
+if ($DelayMs -ne 0 -and $StallCase -notlike 'read-*' -and
+    ($DelayMs -ne 300 -or !$StallCase -or !$writeKinds.ContainsKey($StallCase))) {
+    throw 'Unsupported write delay. Use 0 or 300 ms for a selected write target, or a read trial.'
+}
 . (Join-Path $PSScriptRoot 'login-storage.ps1')
+. (Join-Path $PSScriptRoot 'probe-trial.ps1')
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$trial = Join-Path ([IO.Path]::GetTempPath()) ('BloodCue-' + [guid]::NewGuid().ToString('N'))
-[void][IO.Directory]::CreateDirectory($trial)
-$state = if ($Product -eq 'Stream') { 'BloodCueStream' } else { 'NiconeonBlood' }
-$file = "BloodCue${Product}Probe.exe"
-$exe = Join-Path $trial $file
-Copy-Item -LiteralPath (Join-Path $root "dist/$file") -Destination $exe
-if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $Sha256) { throw "$Product probe mismatch" }
-$clip = if ($StallCase -and $LongClip) { $LongClip } else { Join-Path $PSScriptRoot '../testdata/sync.mp4' }
-Copy-Item -LiteralPath $clip -Destination (Join-Path $trial 'sync.mp4')
 
 function Invoke-ContractTrial {
     param([string]$Step, [string]$Identity, [string[]]$Markers)
     $profile = Join-Path $trial "BloodCue${Product}Probe-$Identity"
-    $start = [Diagnostics.ProcessStartInfo]::new()
-    $start.FileName = $exe
+    $start = New-ProbeStartInfo $exe $profile '--demo'
     $start.WorkingDirectory = $trial
-    $start.UseShellExecute = $false
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    foreach ($argument in '--profile-dir',$profile,'--demo') { $start.ArgumentList.Add($argument) }
-    # Never inherit a diagnostic selector or an opt-in network flag.
-    foreach ($key in @($start.Environment.Keys)) {
-        if ($key -match '^BLOOD(CUE)?_') { [void]$start.Environment.Remove($key) }
-    }
     $start.Environment['BLOOD_TRACE'] = '1'
     if ($Step -in 'contract','scene','stall') {
         $start.Environment['BLOODCUE_CONTRACT'] = '1'
@@ -62,22 +58,29 @@ function Invoke-ContractTrial {
         }
     }
     $p = [Diagnostics.Process]::Start($start)
-    $out = $p.StandardOutput.ReadToEndAsync()
-    $err = $p.StandardError.ReadToEndAsync()
     try {
+        $out = $p.StandardOutput.ReadToEndAsync()
+        $err = $p.StandardError.ReadToEndAsync()
         $timeout = if ($Step -eq 'stall' -and $LongClip) { 95000 } else { 70000 }
         if (-not $p.WaitForExit($timeout)) { throw "$Product $Step timed out" }
         $trace = $out.GetAwaiter().GetResult()
         $lines = @($trace -split '\r?\n' | Where-Object { $_ -cmatch '^(?:contract|probe)=[A-Za-z0-9_-]+$' })
         foreach ($line in $lines) { Write-Host "$Product $line" }
         foreach ($line in $trace -split '\r?\n') {
-            if ($line -cmatch '^(?:cost=(?:frame|save|write|document|storage|stored|history|account|reader|decoder)|event=main_drag) (?:[a-z_]+=(?:\d+|true|false) ?)+$') {
+            if ($line -cmatch '^(?:cost=(?:frame|save|write|stall|document|storage|stored|history|account|reader|decoder)|event=main_drag) (?:[a-z_]+=(?:\d+|true|false) ?)+$') {
                 Write-Host "$Product $line"
             }
         }
         if ($p.ExitCode -ne 0) { throw "$Product $Step failed, exit $($p.ExitCode)" }
         foreach ($marker in $Markers) {
             if ($lines -cnotcontains $marker) { throw "$Product $Step missing $marker" }
+        }
+        if ($Step -eq 'stall' -and $DelayMs -ne 0 -and $writeKinds.ContainsKey($StallCase)) {
+            $kind = $writeKinds[$StallCase]
+            $stalls = [regex]::Matches($trace, "(?m)^cost=stall kind=$kind elapsed_us=(\d+)\r?$")
+            if (!$stalls.Count -or [long]$stalls[0].Groups[1].Value -lt 250000) {
+                throw 'Missing measured write delay'
+            }
         }
         if ($Step -eq 'scene') {
             $sceneLog = @($trace -split '\r?\n')
@@ -120,18 +123,31 @@ function Invoke-ContractTrial {
     }
 }
 
-# Keep the existing single-case local measurement command separate from CI.
-if ($StallCase) {
-    Invoke-ContractTrial 'stall' 'Playback' @('contract=stall-passed')
-    return
+Invoke-ProbeTrial {
+    param($trial)
+    $state = if ($Product -eq 'Stream') { 'BloodCueStream' } else { 'NiconeonBlood' }
+    $file = "BloodCue${Product}Probe.exe"
+    $exe = Join-Path $trial $file
+    Copy-Item -LiteralPath (Join-Path $root "dist/$file") -Destination $exe
+    if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $Sha256) { throw "$Product probe mismatch" }
+    $clip = if ($StallCase -and $LongClip) { $LongClip } else { Join-Path $PSScriptRoot '../testdata/sync.mp4' }
+    $copy = Copy-Item -LiteralPath $clip -Destination (Join-Path $trial 'sync.mp4') -PassThru
+    if ($copy.IsReadOnly) { $copy.IsReadOnly = $false }
+
+    # Keep the existing single-case local measurement command separate from CI.
+    if ($StallCase) {
+        Invoke-ContractTrial 'stall' 'Playback' @('contract=stall-passed')
+        return
+    }
+    Invoke-ContractTrial 'contract' 'Controls' @('probe=history-files-ok','probe=renderer-files-ok','probe=pcm-ring-reuse-ok',
+        'contract=live-region-notification-and-release','contract=last-window-resumes-video-audio-cues','contract=passed')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../testdata/hd60.mp4') -Destination $trial
+    Invoke-ContractTrial 'scene' 'Render' @('contract=renderer-avc-mf','probe=nv12-source-software',
+        'contract=renderer-scene-pixels','contract=renderer-scene-windows','probe=scene-intentional-device-removal',
+        'contract=renderer-scene-recovery','contract=renderer-scene')
+    Invoke-ContractTrial 'panels-save' 'Reading' @('probe=parked-windows-saved','probe=profile-panels-save-ok')
+    Invoke-ContractTrial 'panels-reopen-login' 'Reading' @('probe=passive-restore-preserved-player-focus',
+        'probe=profile-panels-reopen-ok','probe=visible-only-login-cancel-timeout-callback-offline',
+        'probe=prior-login-expired-during-interactive','probe=unavailable-webview-native-playback-and-list',
+        'probe=profile-interactive-ok')
 }
-Invoke-ContractTrial 'contract' 'Controls' @('probe=renderer-files-ok','probe=pcm-ring-reuse-ok',
-    'contract=live-region-notification-and-release','contract=last-window-resumes-video-audio-cues','contract=passed')
-Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../testdata/hd60.mp4') -Destination $trial
-Invoke-ContractTrial 'scene' 'Render' @('contract=renderer-avc-mf','probe=nv12-source-software',
-    'contract=renderer-scene-pixels','contract=renderer-scene-windows','probe=scene-intentional-device-removal',
-    'contract=renderer-scene-recovery','contract=renderer-scene')
-Invoke-ContractTrial 'panels-save' 'Reading' @('probe=parked-windows-saved','probe=profile-panels-save-ok')
-Invoke-ContractTrial 'panels-reopen-login' 'Reading' @('probe=passive-restore-preserved-player-focus',
-    'probe=profile-panels-reopen-ok','probe=visible-only-login-cancel-timeout-callback-offline',
-    'probe=unavailable-webview-native-playback-and-list','probe=profile-interactive-ok')

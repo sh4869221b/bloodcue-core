@@ -4,48 +4,46 @@ priv fn previous_record(shelf:WatchLibrary,loc:Locator) -> Option<Saved> {
     // Reopening the same movie can follow its final checkpoint in the
     // same pump, before either worker submission or completion.
     for u in shelf.pending {if same_locator(u.row.locator,loc) {return .Some(u.row.clone())}}
-    for u in shelf.submitted {if same_locator(u.row.locator,loc) {return .Some(u.row.clone())}}
+    if !shelf.stopping {
+        for u in shelf.submitted {if same_locator(u.row.locator,loc) {return .Some(u.row.clone())}}
+    }
     let i=shelf.index.get_cloned_str(history_key(loc))?
     .Some(shelf.records[i].clone())
 }
 @derive(std.Json)
-priv struct WatchUpdate {row:Saved,start:bool,expected:str=""}
+priv struct WatchUpdate {row:Saved,start:bool,checkpoint:bool=false,expected:str=""}
 
 priv fn record_allowed(app:App) -> bool {
-    app.m.preferences.history && app.preferences.writable && app.shelf.store.writable
+    app.m.preferences.history && app.preferences.writable && app.shelf.store.writable && app.shelf.history_writable
 }
-priv fn cancel_recording(mut shelf:WatchLibrary) needs {Win} {
+priv fn stop_tracking_history(mut shelf:WatchLibrary) needs {Win} {
+    shelf.active=.None
     shelf.pending.clear()
-    shelf.submitted.clear()
+    // Hide tentative positions immediately, but keep the receipt until
+    // the worker tells us whether COMMIT preceded the stop signal.
+    shelf.stopping=shelf.stop!=0
     if shelf.stop!=0 {let _=Win.signal(shelf.stop)}
 }
 priv fn forget_watch_update(mut shelf:WatchLibrary,loc:Locator) needs {Win} {
     shelf.pending.retain {u=>!same_locator(u.row.locator,loc)}
     let previous=shelf.submitted.len()
     shelf.submitted.retain {u=>!same_locator(u.row.locator,loc)}
-    if previous==shelf.submitted.len() {return}
-    // A single write can include the last position of one video and the
-    // start of another. Keep unrelated rows in their original order.
-    if shelf.stop!=0 {let _=Win.signal(shelf.stop)}
-    let newer=std.mem.replace(mut shelf.pending,std.mem.replace(mut shelf.submitted,[]))
-    for u in newer {queue_watch_update(mut shelf,u.row.clone(),u.start)}
-}
-priv fn stop_tracking_history(mut shelf:WatchLibrary) needs {Win} {
-    shelf.active=.None
-    cancel_recording(mut shelf)
+    if previous!=shelf.submitted.len() && shelf.stop!=0 {let _=Win.signal(shelf.stop)}
 }
 priv fn queue_watch_update(mut shelf:WatchLibrary,move row:Saved,start:bool) {
     // Only the newest position per item is needed, even when a write
     // takes longer than an entire checkpoint interval.
     let first=start
+    let checkpoint=!start
     for i in 0..shelf.pending.len() {
         if same_locator(shelf.pending[i].row.locator,row.locator) {
             first=first || shelf.pending[i].start
+            checkpoint=checkpoint || shelf.pending[i].checkpoint
             let _=shelf.pending.try_remove(i)
             break
         }
     }
-    shelf.pending.push(WatchUpdate {row:move row,start:first})
+    shelf.pending.push(WatchUpdate {row:move row,start:first,checkpoint})
 }
 priv fn apply_watch_updates(mut shelf:WatchLibrary,updates:[WatchUpdate]) {
     for update in updates {
@@ -65,6 +63,44 @@ priv fn apply_watch_updates(mut shelf:WatchLibrary,updates:[WatchUpdate]) {
             shelf.records[i].position=row.position
             shelf.records[i].completed=row.completed
         }
+    }
+}
+priv fn finish_watch_updates(mut shelf:WatchLibrary,committed:bool,stopped:bool) {
+    let updates=std.mem.replace(mut shelf.submitted,[])
+    let stopping=std.mem.replace(mut shelf.stopping,false)
+    if committed {
+        apply_watch_updates(mut shelf,updates)
+        // A purge queued after submission will run after this transaction.
+        // Apply its cutoff to the newly committed rows before displaying them.
+        if stopping {
+            let cutoff=std.u64.MAX
+            for edit in shelf.edits {if edit is .Purge(since) {cutoff=std.num.min(cutoff,since)}}
+            if cutoff!=std.u64.MAX {apply_purge(mut shelf,cutoff)}
+            // A restart before this receipt saw only the older record.
+            // Keep any replay progress made after recording resumed.
+            for u in updates {
+                let i=shelf.index.get_cloned_str(history_key(u.row.locator)) ?? continue
+                let previous=shelf.records[i]
+                for next in mut shelf.pending {
+                    if !next.start || !same_locator(previous.locator,next.row.locator) {continue}
+                    next.row.completed=next.row.completed || previous.completed
+                    if !next.checkpoint {
+                        next.row.position=previous.position
+                        next.row.duration=previous.duration
+                    }
+                    if shelf.active is .Some(active) && active.watched==next.row.watched && same_locator(active.locator,next.row.locator) {
+                        shelf.active=.Some(next.row.clone())
+                        shelf.previous=previous.watched
+                    }
+                    break
+                }
+            }
+        }
+    } else if stopped && !stopping {
+        // Removing a single video rolled back the whole batch. Preserve
+        // unrelated starts in order, followed by their latest checkpoints.
+        let newer=std.mem.replace(mut shelf.pending,move updates)
+        for u in newer {queue_watch_update(mut shelf,u.row.clone(),u.start)}
     }
 }
 priv fn playback_position(mut row:Saved,length:u64,media:u64,ended:bool) {
@@ -90,14 +126,12 @@ priv fn previous_date(stamp:u64) -> str needs {Win} {
     if stamp==0 || stamp>253402300799999 {return ""}
     date_modified((stamp+11644473600000)*10000)
 }
-priv fn record_view(mut app:App,saved:Saved,track:bool) needs {Win} {
-    if track {
-        app.shelf.active=.None
-        app.shelf.previous=0
-    }
+priv fn record_view(mut app:App,saved:Saved) needs {Win} {
+    app.shelf.active=.None
+    app.shelf.previous=0
     let row=saved.clone()
     if previous_record(app.shelf,row.locator) is .Some(previous) {
-        if track {app.shelf.previous=previous.watched}
+        app.shelf.previous=previous.watched
         row.position=previous.position
         row.duration=previous.duration
         row.completed=previous.completed
@@ -105,10 +139,8 @@ priv fn record_view(mut app:App,saved:Saved,track:bool) needs {Win} {
     if !record_allowed(app) {return}
     row.watched=wall_ms()
     if !saved_valid(row,true) {return}
-    if track {
-        app.shelf.active=.Some(row.clone())
-        app.shelf.progress_at=Win.ticks()+15000
-    }
+    app.shelf.active=.Some(row.clone())
+    app.shelf.progress_at=Win.ticks()+15000
     queue_watch_update(mut app.shelf,move row,true)
     app.s.dirty=true
 }
@@ -123,7 +155,7 @@ priv fn current_item(m:Model) -> Option<Saved> {
     .None
 }
 priv fn start_record(mut app:App) needs {Win} {
-    if current_item(app.m) is .Some(item) {record_view(mut app,item,true)}
+    if current_item(app.m) is .Some(item) {record_view(mut app,item)}
     else {app.shelf.active=.None;app.shelf.previous=0}
 }
 priv fn open_saved(mut app:App,e:Saved,resume:bool) -> bool needs {Win} {
@@ -213,10 +245,7 @@ test "previous watch on the current row is stable and does not follow a differen
     assert row_watched(shelf,m,0)==0 && row_watched(shelf,m,10)==0
 }
 
-priv fn watch_address(id:str) -> str {
-    if !browse.watch_id(id) {return ""}
-    "${browse.HOME}watch/$id"
-}
+priv fn watch_address(id:str) -> str {browse.share(id,0)}
 
 test "completed watches keep independent replay positions across the old history boundary" {
     let shelf=WatchLibrary {}
@@ -226,7 +255,7 @@ test "completed watches keep independent replay positions across the old history
     }
     let loc=Locator.Service(browse.Route {section:.Watch,key:"sm1"})
     let .Some(first)=previous_record(shelf,loc) else {assert false;return}
-    assert shelf.records.len()==1001 && first.watched==1 && search_entries(shelf.records,"動画1 ")[0]==0
+    assert shelf.records.len()==1001 && first.watched==1 && matching_entries(shelf.records,"動画1 ",.All)[0]==0
     playback_position(mut first,100,100,true)
     assert first.completed && first.position==0
     first.watched=2026
@@ -254,4 +283,65 @@ test "a slow history write cannot hide a newer pending position or restart anoth
     assert previous_record(shelf,a).get()?.position==45*bloodcue.SECOND
     assert previous_record(shelf,b).get()?.position==0
     assert shelf.submitted[0].row.position==bloodcue.SECOND
+}
+
+test "opt-out hides an unsettled start and only a committed receipt enters the index" {
+    let loc=Locator.Service(browse.Route {section:.Watch,key:"sm9"})
+    let row=Saved {locator:loc.clone(),title:"A",watched:200}
+    for committed in [false,true] {
+        let shelf=WatchLibrary {stopping:true,submitted:[WatchUpdate {row:row.clone(),start:true}]}
+        assert previous_record(shelf,loc) is .None
+        finish_watch_updates(mut shelf,committed,true)
+        assert (previous_record(shelf,loc) is .Some(_))==committed
+        assert shelf.pending.len()==0 && shelf.submitted.len()==0 && !shelf.stopping
+    }
+    let shelf=WatchLibrary {stopping:true,edits:[.Purge(100)],submitted:[WatchUpdate {row:row.clone(),start:true}]}
+    playback_position(mut shelf.submitted[0].row,100,100,true)
+    let replay=Saved {locator:loc.clone(),title:"A",watched:300}
+    shelf.active=.Some(replay.clone())
+    queue_watch_update(mut shelf,move replay,true)
+    finish_watch_updates(mut shelf,true,true)
+    assert shelf.records.len()==0 && shelf.index.len()==0 && shelf.edits.len()==1
+    assert shelf.active is .Some(a) && !a.completed && a.duration==0 && shelf.previous==0
+    assert shelf.pending.len()==1 && !shelf.pending[0].row.completed && shelf.pending[0].row.duration==0
+}
+
+test "re-enabled history keeps a late committed completion and any newer replay progress" {
+    let old=Saved {locator:.Service(browse.Route {section:.Watch,key:"sm9"}),title:"A",watched:100,position:20,duration:80}
+    let ended=old.clone()
+    playback_position(mut ended,100,100,true)
+    for committed in [true,false] {
+        for advanced in [false,true] {
+            let shelf=WatchLibrary {records:[old.clone()],stopping:true,submitted:[WatchUpdate {row:ended.clone(),start:false}]}
+            reindex_history(mut shelf)
+            let replay=previous_record(shelf,old.locator).get()?
+            assert !replay.completed
+            replay.watched=200
+            queue_watch_update(mut shelf,replay.clone(),true)
+            if advanced {
+                playback_position(mut replay,120,42,false)
+                queue_watch_update(mut shelf,replay.clone(),false)
+            }
+            shelf.active=.Some(move replay)
+            finish_watch_updates(mut shelf,committed,true)
+            let active=shelf.active.get()?
+            assert active.completed==committed && active.watched==200
+            assert active.position==(if advanced {42u64} else if committed {0u64} else {20u64})
+            assert active.duration==(if advanced {120u64} else if committed {100u64} else {80u64})
+            assert shelf.pending.len()==1 && shelf.pending[0].start && std.json.encode(shelf.pending[0].row)==std.json.encode(active)
+        }
+    }
+}
+
+test "a single deletion retries unrelated starts only when the batch rolled back" {
+    let row=Saved {locator:.Service(browse.Route {section:.Watch,key:"sm9"}),title:"A",watched:100,duration:99}
+    for committed in [false,true] {
+        let shelf=WatchLibrary {submitted:[WatchUpdate {row:row.clone(),start:true}]}
+        let later=row.clone()
+        later.position=42
+        queue_watch_update(mut shelf,move later,false)
+        finish_watch_updates(mut shelf,committed,true)
+        assert (shelf.records.len()==1)==committed
+        assert shelf.pending.len()==1 && shelf.pending[0].row.position==42 && shelf.pending[0].start!=committed
+    }
 }

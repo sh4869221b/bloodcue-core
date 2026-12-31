@@ -45,7 +45,6 @@ priv fn release_frames12(mut d:Direct12) needs {Com,std.Unsafe} {
 }
 
 priv fn close_direct12(mut d:Direct12) needs {Win,Com,std.Unsafe} {
-    release_frames12(mut d)
     release(d.rtv)
     release(d.srv)
     release(d.pipeline)

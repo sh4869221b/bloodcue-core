@@ -7,15 +7,18 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZIP_DEFLATED, ZipFile
+import zlib
 
 CORE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CORE / 'tools'))
-from package import check_documents, FILES
+from package import check_archive, check_documents, FILES, sync_clip, write_archive
 import pin
 import daily
 import renderer
 import portable
 import ci_contracts
+from manual_test import Trace
 
 
 def git(root, *args):
@@ -39,6 +42,41 @@ class Portable(unittest.TestCase):
         self.assertFalse((CORE/"delivery").exists())
         for raw in git(CORE, "ls-files").splitlines():
             self.assertNotRegex(raw.lower(), r'\.(?:exe|dll|pdb|zip|bundle|log|trc|pfx|key|pem)$')
+
+    def test_changed_demo_is_rejected_before_packaging(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("package.CORE", Path(tmp)):
+            folder = Path(tmp) / "testdata"
+            folder.mkdir()
+            (folder / "sync.mp4").write_bytes(b"not the bundled clip")
+            with self.assertRaisesRegex(ValueError, "sync.mp4"):
+                sync_clip()
+
+    def test_zip_readback_and_per_entry_deflate(self):
+        payload = "".join(f"row {i} title {i%71:02d} author {i%30}\n" for i in range(1000)).encode()
+        files = {"z.txt": payload, "a.txt": payload[::-1]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "candidate.zip"
+            write_archive(path, files)
+            check_archive(path, files)
+            with ZipFile(path) as z:
+                for info in z.infolist():
+                    self.assertEqual(info.date_time, (1980, 1, 1, 0, 0, 0))
+                    self.assertEqual(info.external_attr, 0o100644 << 16)
+                    self.assertEqual(info.compress_type, ZIP_DEFLATED)
+                    expected = zlib.compress(files[info.filename], level=9, wbits=-15)
+                    self.assertEqual(info.compress_size, len(expected))
+            original = path.read_bytes()
+            write_archive(path, files)
+            self.assertEqual(path.read_bytes(), original)
+            with self.assertRaisesRegex(ValueError, "file list"):
+                check_archive(path, {"z.txt": payload})
+            with self.assertRaisesRegex(ValueError, "content"):
+                check_archive(path, files | {"a.txt": b"changed"})
+            damaged = bytearray(original)
+            damaged[damaged.index(b"PK\x01\x02") + 16] ^= 1  # Central directory CRC.
+            path.write_bytes(damaged)
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                check_archive(path, files)
 
     def test_workspace_has_no_network_capabilities(self):
         for part in ("cue","browse"):
@@ -165,7 +203,8 @@ class PortableVerdicts(unittest.TestCase):
         expected = {"browse.sample": 32}
         portable.verify(report, expected, "release", False)
         for change in (dict(skipped=1), dict(cached=1), dict(refused=1), dict(executed=0),
-                       dict(choices=[]), dict(choices=[dict(case, first=1)]),
+                       dict(choices=[]), dict(choices=[case, case]), dict(choices=[dict(case, refusal="blocked")]),
+                       dict(choices=[dict(case, first=1)]),
                        dict(choices=[dict(case, observation=None)])):
             with self.subTest(change=change), self.assertRaises(SystemExit):
                 portable.verify(report | change, expected, "release", False)

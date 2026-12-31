@@ -69,7 +69,7 @@ priv fn row_context_keyboard(mut app:App,mut d:Dialog,stroke:KeyStroke) -> bool 
     let key=stroke.key
     if d.reading.popup.kind!=.Closed {
         if key==27 || key==9 || key==93 {d.reading.popup=Popup {}}
-        else if key==38 || key==40 || key==35 || key==36 {popup_move(mut d.reading.popup,key,popup_capacity(d.s))}
+        else if key==38 || key==40 || key==35 || key==36 {popup_move(mut d.reading.popup,key,d.s.height)}
         else if (key==13 || key==32) && !stroke.repeat {choose_reading_item(mut app,mut d,d.reading.popup.index)}
         d.s.dirty=true
         return true

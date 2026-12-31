@@ -111,11 +111,7 @@ priv fn player_path(url:str,id:str) -> Option<str> {
     if !revision_key(key) || !key.ends_with(".original") ||
         !key.starts_with("${id[2..id.len()]}.") {return .None}
     let token=rest[pos+marker.len()..rest.len()]
-    if token.len()!=64 {return .None}
-    for i in 0..token.len() {
-        let c=token.byte(i)
-        if !bloodcue.digit(c) && !(c>='a' && c<='f') {return .None}
-    }
+    if token.len()!=64 || !std.enc.is_lower_hex(token) {return .None}
     .Some("$dir$rest")
 }
 priv fn watch_images(bytes:[u8],id:str,size:ImageSize) -> Vec<ImageLink> fails {std.json.Bad} {
@@ -387,6 +383,9 @@ test "list chooses the smallest available advertised image and never prefetches 
     assert player_path(player.replace("/9/","/19/"),"sm9") is .None
     assert player_path(player.replace("a960x540l","a2048x2048l"),"sm9") is .None
     assert player_path("$player&other=1","sm9") is .None
+    for c in ["A","g"] {
+        assert player_path(player.replace(token,std.text.repeat(c,64)),"sm9") is .None
+    }
 }
 test "thumbnail variants preserve old cache and use separate keys" {
     assert image_filename("sm9",.Normal)=="sm9.img"

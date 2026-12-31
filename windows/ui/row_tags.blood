@@ -113,7 +113,6 @@ priv fn align_tag_popup(mut app:App) {
     let area=area_for(app.s,anchor)
     app.m.popup.x=area.x
     app.m.popup.y=bottom(area)+3.0
-    popup_scroll(mut app.m.popup,popup_capacity(app.s))
 }
 
 test "row tags fit complete labels and reserve the exact remaining count" {
@@ -143,13 +142,13 @@ test "tag overflow is read only and contains only the hidden suffix of the displ
     assert p.kind is .Tags {anchor,revision} && anchor==id && revision==9
     assert p.items.len()==2 && p.items[0].title=="二" && p.items[1].title=="三"
     for entry in p.items {assert entry.id==0 && entry.disabled}
-    popup_move(mut p,40,1)
+    popup_move(mut p,40,63.0)
     assert p.top==1
-    popup_move(mut p,38,1)
+    popup_move(mut p,38,63.0)
     assert p.top==0
-    popup_move(mut p,35,1)
+    popup_move(mut p,35,63.0)
     assert p.top==1
-    popup_move(mut p,36,1)
+    popup_move(mut p,36,63.0)
     assert p.top==0
     assert tag_button(id) && !row_target(id) && !folder_button(id)
     assert tag_text(TAG_ROW_ID+1) && !tag_button(TAG_ROW_ID+1)

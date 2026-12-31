@@ -47,7 +47,6 @@ priv extern service Win {
     fn destroy_icon(arg0: u64) -> i32 = "DestroyIcon"
     fn load_icon(arg0: u64, arg1: u64, arg2: u32, arg3: i32, arg4: i32, arg5: u32) -> u64 = "LoadImageW"
     fn directory_info(arg0: u64, arg1: u32, @ptr mut arg2: [u16], arg3: u32) -> i32 = "GetFileInformationByHandleEx"
-    fn raw_copy(arg0: u64, arg1: u64, arg2: u64) = "RtlMoveMemory"
     fn srw_unlock(arg0: u64) = "ReleaseSRWLockExclusive"
     fn srw_lock(arg0: u64) = "AcquireSRWLockExclusive"
     fn trust(arg0: u64, arg1: Guid, @ptr mut arg2: [u64]) -> i32 = "WinVerifyTrust"
@@ -80,7 +79,6 @@ priv extern service Win {
     fn track_mouse(@ptr mut arg0: [u64]) -> i32 = "TrackMouseEvent"
     fn cursor_shape(arg0: u64) -> u64 = "SetCursor"
     fn visible(arg0: u64) -> i32 = "IsWindowVisible"
-    fn move_window(arg0: u64, arg1: i32, arg2: i32, arg3: i32, arg4: i32, arg5: i32) -> i32 = "MoveWindow"
     fn make_font(arg0: i32, arg1: i32, arg2: i32, arg3: i32, arg4: i32, arg5: u32, arg6: u32, arg7: u32, arg8: u32, arg9: u32, arg10: u32, arg11: u32, arg12: u32, @ptr arg13: [u16]) -> u64 = "CreateFontW"
     fn delete_gdi(arg0: u64) -> i32 = "DeleteObject"
     fn brush_color(arg0: u32) -> u64 = "CreateSolidBrush"
@@ -89,7 +87,6 @@ priv extern service Win {
     fn get_text(arg0: u64, @ptr mut arg1: [u16], arg2: i32) -> i32 = "GetWindowTextW"
     fn send_msg(arg0: u64, arg1: u32, arg2: u64, arg3: u64) -> u64 = "SendMessageW"
     fn post(arg0: u64, arg1: u32, arg2: u64, arg3: u64) -> i32 = "PostMessageW"
-    fn pixel(arg0: u64, arg1: i32, arg2: i32) -> u32 = "GetPixel"
     fn get_capture() -> u64 = "GetCapture"
     fn uncapture() -> i32 = "ReleaseCapture"
     fn capture(arg0: u64) -> u64 = "SetCapture"
@@ -172,10 +169,6 @@ priv extern service Win {
     fn user_get(hwnd: u64, index: i32) -> u64 = "GetWindowLongPtrW"
     fn user_set(hwnd: u64, index: i32, value: u64) -> u64 = "SetWindowLongPtrW"
     fn defproc(arg0: u64, arg1: u32, arg2: u64, arg3: u64) -> u64 = "DefWindowProcW"
-    fn quit(arg0: u32) = "PostQuitMessage"
-    fn getdc(arg0: u64) -> u64 = "GetDC"
-    fn releasedc(arg0: u64, arg1: u64) -> i32 = "ReleaseDC"
-    fn text(arg0: u64, @ptr arg1: [u16], arg2: u32, @ptr mut arg3: [u32], arg4: u32) -> i32 = "DrawTextW"
     fn minimized(arg0: u64) -> i32 = "IsIconic"
     fn destroy(arg0: u64) -> i32 = "DestroyWindow"
     fn show(arg0: u64, arg1: u32) -> i32 = "ShowWindow"
@@ -318,7 +311,6 @@ priv extern service Com {
     @indirect fn image_data(arg0: u64, arg1: u64, arg2: u64, @ptr arg3: [u32], arg4: u32, @ptr arg5: [u32], @ptr mut arg6: [u64]) -> i32
     @indirect fn shared_bitmap(arg0: u64, arg1: u64, arg2: Guid, arg3: u64, @ptr arg4: [u32], @ptr mut arg5: [u64]) -> i32
     @indirect fn resized(arg0: u64, arg1: u64, arg2: u32, arg3: u32, arg4: u32, arg5: u32, arg6: u32) -> i32
-    @indirect fn matrix(arg0: u64, arg1: u64, @ptr arg2: [f32])
     @indirect fn scale_dpi(arg0: u64, arg1: u64, arg2: f32, arg3: f32)
     @indirect fn clear(arg0: u64, arg1: u64, @ptr arg2: [f32])
     @indirect fn push_clip(arg0: u64, arg1: u64, @ptr arg2: [f32], arg3: u32)

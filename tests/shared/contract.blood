@@ -60,6 +60,10 @@ priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Un
     }
     if render_step!="" {return renderer_probe(q,render_step)}
     if env("BLOODCUE_STALL_CASE")=="" && !check_lease_release(q.profile) {log("probe=lease-lock-failed");return 48u8}
+    if env("BLOODCUE_STALL_CASE")=="" {
+        if !history_files(q.profile) {log("probe=history-files-failed");return 51u8}
+        log("probe=history-files-ok")
+    }
     if !renderer_files(q.profile) || !probe_pcm_storage() {return 45u8}
     if env("BLOODCUE_STALL_CASE")=="history" {
         let shelf=WatchLibrary {history_path:join_path(q.profile,HISTORY_DB)}
@@ -78,6 +82,10 @@ priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Un
     if !probe_audio_clock(mut app,q.media) {log("probe=pcm-attach-failed");return 49u8}
     let trial=env("BLOODCUE_STALL_CASE")
     if trial!="" {
+        let delay=env("BLOODCUE_STALL_MS")
+        if trial=="profile-order" && delay!="300" {return 50u8}
+        if !trial.starts_with("read-") && delay!="" && delay!="0" &&
+            (delay!="300" || !matches_write_trial(trial)) {return 50u8}
         let ok=match trial {
             "main-drag" => probe_main_drag(mut app)
             "account" => probe_account_stalls(mut app)

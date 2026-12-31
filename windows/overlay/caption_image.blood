@@ -53,7 +53,6 @@ priv fn caption_size(w:f32,h:f32,scale:f32) -> Caption {
 /// box*. Whitespace inside an edge contributes a negative distance.
 /// Keep the same logical bounds for collision, centering and hit tests.
 priv fn trim_caption(g:Glyph,f:Caption,scale:f32,over:[f32;4]) -> Caption {
-    if f.w==0 {return f}
     let w=LAYOUT_W+over[2]+over[0]
     let h=LAYOUT_H+over[3]+over[1]
     if !(w>0.0 && h>0.0 && w<=g.w+f.padding && h<=g.h+f.top &&

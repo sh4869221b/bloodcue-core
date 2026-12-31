@@ -56,7 +56,6 @@ priv struct Screen {
     edit_font:u64=0
     edit_brush:u64=0
     edit_used:bool=false
-    tab:u64=0
 }
 
 priv fn paint_target(g:Graphics) -> Paint { Paint {scene:g.scene,rt:g.rt,ink:g.ink,font:g.font,dw:g.dw} }
@@ -195,7 +194,7 @@ priv fn fit_label(mut s:Screen,r:Rect,text:str,size:f32,color:u32,bold:bool) nee
     }
     let tail=episode_tail(text)
     let lo=2u64
-    let hi=text_width(text)
+    let hi=std.text.str_width(text)
     let value="…"
     while lo<hi {
         let mid=(lo+hi+1)/2
@@ -334,8 +333,9 @@ priv fn tooltip(mut s:Screen,now:u64) needs { Com,std.Unsafe } {
         let n=text.len()-first
         let end=first+std.num.min(n,600u64)
         end=cluster_end(text,first,end)
-        while end>first && text_glyph(mut s,text[first..end],13.0,false).w>width-16.0 {
+        while end>first {
             let size=text_glyph(mut s,text[first..end],13.0,false).w
+            if size<=width-16.0 {break}
             let len=std.num.min(end-first-1,((end-first).to_f32()*(width-16.0)/size).to_u64())
             end=cluster_end(text,first,first+len)
         }
@@ -352,6 +352,15 @@ priv fn tooltip(mut s:Screen,now:u64) needs { Com,std.Unsafe } {
     }
 }
 
+test "passive labels keep only the tooltip for the front hit" {
+    for (back,front) in [(LIBRARY_HINT,FILE_HINT),(OVERVIEW_TITLE_HINT,MESSAGE_HINT)] {
+        let s=Screen {hot:front}
+        hit(mut s,back,rect(0.0,0.0,30.0,20.0),"back",false)
+        hit(mut s,front,rect(10.0,0.0,30.0,20.0),"front",false)
+        assert locate(s,12.0,8.0)==front && locate(s,4.0,8.0)==back
+        assert s.hits[0].hint=="" && s.hits[1].hint=="front"
+    }
+}
 test "hit order, edge boundaries and cyclic tab navigation" {
     let s=Screen {}
     hit(mut s,1,rect(0.0,0.0,20.0,20.0),"base",true)

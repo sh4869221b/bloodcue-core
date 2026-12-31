@@ -28,6 +28,8 @@ test "snapshot and primary pages retain order, sensitivity flags and server pagi
 test "a malformed or mixed-up answer cannot replace the visible page" {
     let q=Route {section:.Watch,key:"sm3"}
     assert (try decode(q,.GuestWatch,sample(q))) is .Err(.Invalid)
+    let demo=Route {section:.Watch,key:DEMO_ID}
+    assert (try decode(demo,.GuestWatch,"${sample(demo)}{}")) is .Err(.Invalid)
     assert (try decode(q,.SignedWatch,r#"{"meta":{"status":401}}"#)) is .Err(.Login)
     assert (try decode(q,.GuestWatch,r#"{"meta":{"status":401}}"#)) is .Err(.Refused)
     assert (try decode(q,.SignedWatch,r#"{"meta":{"status":401}}{}"#)) is .Err(.Invalid)

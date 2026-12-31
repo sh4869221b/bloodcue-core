@@ -4,8 +4,7 @@ priv fn thumb_rect(prefs:PanelPrefs,row:Rect) -> Rect {
     let width=minf(44.0+22.0*prefs.size.to_f32(),maxf(32.0,(row.w-124.0)*0.7))
     rect(row.x+9.0,cy(row)-width*0.31,width,width*0.62)
 }
-priv fn render_thumb(s:Screen,row:Rect,prefs:PanelPrefs,e:Entry,images:Images) needs { Com,std.Unsafe } {
-    let r=thumb_rect(prefs,row)
+priv fn render_thumb(s:Screen,r:Rect,e:Entry,images:Images) needs { Com,std.Unsafe } {
     let t=s.palette
     pill(s.paint,r,4.0,t.raised)
     if images.cache.get_view(e.video) is .Some(pic) && pic.bitmap!=0 {
@@ -177,7 +176,7 @@ priv fn draw_entry(mut s:Screen,lib:Library,pos:u64,r:Rect,images:Images,playing
     if prefs.thumbs {
         let area=inset(r,4.0)
         let thumb=thumb_rect(prefs,area)
-        render_thumb(s,area,prefs,row,images)
+        render_thumb(s,thumb,row,images)
         hit(mut s,THUMB_ID+pos,thumb,row.name,false)
     }
     let fs=13.0+prefs.size.to_f32()*2.5
@@ -244,7 +243,8 @@ priv fn draw_shade(mut s:Screen) needs {Com,std.Unsafe} {
 priv fn draw_drawer_edge(mut s:Screen,panel:Rect,m:Model) needs {Com,std.Unsafe} {
     let close=rect(right(panel)+9.0,9.0,38.0,38.0)
     pill(s.paint,close,7.0,s.palette.bar)
-    icon_button(mut s,CLOSE_DIALOG,close,"ライブラリを閉じる   Esc",false)
+    let hint=if s.focus!=SEARCH && escape_action(s,m)==.Drawer {"ライブラリを閉じる   Esc"} else {"ライブラリを閉じる"}
+    icon_button(mut s,CLOSE_DIALOG,close,hint,false)
     let progress=loading_message(m)
     if (progress!="" || (m.problem && m.notice!="")) && !modal(m) {
         let area=rect(5.0,panel.h-34.0,panel.w-10.0,33.0)

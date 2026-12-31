@@ -11,7 +11,7 @@ priv fn show_login(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
     if app.web_entry==0 {account_status(mut app,WEB_RUNTIME_ERROR,true);return}
     app.web=Browser {legacy:app.account.legacy,status:"認証画面を準備しています…"}
     app.account.phase=.Interactive
-    show_dialog(mut app,.Show(.Login))
+    present_dialog(mut app,.Show(.Login),.User)
     if app.web.hwnd==0 || Win.visible(app.web.hwnd)==0 {login_failed(mut app,WEB_OPEN_ERROR);return}
     app.account.attempts+=1
     if !browser_begin(mut app.web,app.web_entry,app.m.profile) {login_failed(mut app,WEB_RUNTIME_ERROR);return}

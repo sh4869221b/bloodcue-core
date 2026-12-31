@@ -119,7 +119,6 @@ test "only canonical signed watch failures may expire a current past request" {
     assert unauthorized == 401
     for endpoint in [PastEndpoint.SignedWatch, .Thread, .PublicSeed] {
         let reject = if endpoint == .SignedWatch { PageFailure.Login } else { PageFailure.Refused }
-        assert past_http(endpoint, .Status(401)) == reject
         assert past_http(endpoint, .Status(unauthorized)) == reject
         assert past_http(endpoint, .SessionUnavailable) == reject
         assert past_http(endpoint, .Status(403)) == .Refused
