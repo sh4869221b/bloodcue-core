@@ -171,7 +171,7 @@ priv fn draw_info(mut d:Dialog,app:App,b:Rect) needs {Com,std.Unsafe} {
     } else {
         draw_text(mut d.s,rect(22.0,y+5.0,w-44.0,56.0),PRODUCT_NAME,28.0,t.text,0,true)
         option_title(mut d.s,y+63.0,"$PROJECT_VERSION     Windows $ARCH_LABEL    ·    署名なし")
-        option_hint(mut d.s,y+93.0,"BloodCue Core  ·  Blood 0.0.28")
+        option_hint(mut d.s,y+93.0,"BloodCue Core  ·  Blood 0.0.29")
         let commit=rect(22.0,y+120.0,w-45.0,27.0)
         fit_label(mut d.s,commit,COMMIT_ID,13.0,t.text,false)
         hit(mut d.s,40016,commit,COMMIT_ID,false)
@@ -179,7 +179,7 @@ priv fn draw_info(mut d:Dialog,app:App,b:Rect) needs {Com,std.Unsafe} {
         let visual=if app.g.scene!=0 {"D3D12 Video → D3D12"} else {"Media Foundation   ·   D2D → D3D11"}
         option_hint(mut d.s,y+194.0,"$visual   ·   XAudio2   ·   WSOLA")
         option_hint(mut d.s,y+219.0,"MP4・M4V・MOV ほか   Windows のデコーダーに依存します")
-        option_hint(mut d.s,y+259.0,"Blood 0.0.28   ·   pkg/regex   ·   Zig 0.14.1")
+        option_hint(mut d.s,y+259.0,"Blood 0.0.29   ·   pkg/regex   ·   Zig 0.14.1")
         primary(mut d.s,DETAILS,rect(22.0,y+309.0,175.0,37.0),"診断情報を表示")
         button(mut d.s,SHOW_LEGAL,rect(211.0,y+309.0,176.0,37.0),"依存ライセンス",false)
     }
@@ -219,7 +219,9 @@ test "closing or restoring the renderer does not extend preparation time" {
 test "diagnostics use only a bounded route, state and elapsed time" {
     let d=Diagnosis {route:.Drop,stage:.Failed(.Decoder),since:12,elapsed:3850}
     let text=diagnostic_text(d,90000,"Windows test")
-    assert text.contains("3.8 秒") && text.contains("ドロップ") && text.contains("デコード")
+    std.test.assert_contains("elapsed time", text, "3.8 秒")
+    std.test.assert_contains("open route", text, "ドロップ")
+    std.test.assert_contains("failure reason", text, "ファイル・形式・デコード")
     assert !text.contains("90000") && !text.contains("sm9") && !text.contains("\\")
     assert machine_type(0xaa64)=="ARM64" && machine_type(0x8664)=="x64"
 }
@@ -235,7 +237,8 @@ test "only a ready stage identifies the decoder and trace codes stay compatible"
         assert item.code == i
         assert (item.problem != "なし") == (stage is .Failed(_))
         let text = diagnostic_text(Diagnosis { stage }, 1000, "Windows test")
-        assert text.contains(item.label) && text.contains(item.problem)
+        std.test.assert_contains("stage $i label", text, item.label)
+        std.test.assert_contains("stage $i problem", text, item.problem)
         assert text.contains("D3D11") == (stage is .Ready(.Hardware))
     }
     let cpu = Diagnosis { stage: .Ready(.Software) }

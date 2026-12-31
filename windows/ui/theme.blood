@@ -187,7 +187,11 @@ priv fn set_window_theme(hwnd: u64,theme: Theme) needs { Win } {
 test "text palettes distinguish selection and COLORREF swaps red and blue" {
     assert reverse_rgb(0x123456)==0x563412
     for t in [Theme {},light_palette()] {
-        assert t.select!=t.inactive && t.on_accent!=t.accent && t.text!=t.bar && t.focus!=t.bg
+        let palette = if t.dark { "dark" } else { "light" }
+        std.test.assert_ne("$palette active and inactive selection", t.select, t.inactive)
+        std.test.assert_ne("$palette accent text and fill", t.on_accent, t.accent)
+        std.test.assert_ne("$palette text and toolbar", t.text, t.bar)
+        std.test.assert_ne("$palette focus ring and background", t.focus, t.bg)
     }
 }
 

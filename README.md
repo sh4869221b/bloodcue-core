@@ -20,7 +20,7 @@
 
 ## 単体で確認する
 
-Linux x86-64、Blood 0.0.28、Node.js 22 以降、Python 3.11 以降を使います。作業ツリーのルートで実行してください。
+Linux x86-64、Blood 0.0.29、Node.js 22 以降、Python 3.11 以降を使います。作業ツリーのルートで実行してください。
 
 ~~~bash
 export BLOOD=/absolute/path/to/blood

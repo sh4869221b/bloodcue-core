@@ -1,4 +1,4 @@
-"""Check the actual Blood 0.0.28 verdicts, including missing or refused cases."""
+"""Check the actual Blood 0.0.29 verdicts, including missing or refused cases."""
 import json
 import os
 import shlex
@@ -90,7 +90,7 @@ def discover(packages):
             print(f"VM only (fibers): {name}")
             continue
         # Tape exploration needs the VM, but replaying a seed range also
-        # exercises the optimized native implementation on Blood 0.0.28.
+        # exercises the optimized native implementation on Blood 0.0.29.
         if case["tape"]:
             tape[name] = case["cases"]
         if case["tape"] or case["cases"] > 1:
@@ -106,7 +106,7 @@ def discover(packages):
 def main():
     fixed, seeded, tape = discover(set(sys.argv[1:]) or {"bloodcue", "browse"})
     batches = [(tape, "vm", "--fuzz", f"{FUZZ_SECONDS}s")]
-    # Blood 0.0.28 rejects --release with --engine vm. Check equivalent
+    # Blood 0.0.29 rejects --release with --engine vm. Check equivalent
     # inputs against the optimized native engine, without verdict reuse.
     for engine in ("vm", "release"):
         batches.extend([(fixed, engine), (seeded, engine, "--seeds", "0:32")])

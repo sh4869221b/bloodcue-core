@@ -23,7 +23,7 @@ test "snapshot and primary pages retain order, sensitivity flags and server pagi
     let fallback=decode(q,.Snapshot,r#"{"meta":{"status":200,"totalCount":64},"data":[{"contentId":"sm2","lengthSeconds":43,"userId":"12","tags":"a b a","title":"例","startTime":"2026-12-01"}]}"#)?
     assert !fallback.more && fallback.items[0].tags.len()==2 && fallback.items[0].date=="2026-12-01"
     assert fallback.items[0].owner=="12" && fallback.items[0].duration==43
-    assert snapshot(q).get()?.path.contains("_sort=%2BstartTime&_limit=32&_offset=32")
+    std.test.assert_contains("snapshot sort and pagination", snapshot(q).get()?.path, "_sort=%2BstartTime&_limit=32&_offset=32")
 }
 test "a malformed or mixed-up answer cannot replace the visible page" {
     let q=Route {section:.Watch,key:"sm3"}

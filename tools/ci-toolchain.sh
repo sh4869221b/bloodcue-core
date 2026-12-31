@@ -7,8 +7,8 @@ source "$root/tools/ci-parallel.sh"
 [[ $# == 0 ]] || exit 64
 : "${GITHUB_ENV:?expected GitHub Actions environment file}"
 archive="${BLOODCUE_ZIG_ARCHIVE:-}"
-version=0.0.28
-blood_sha=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+version=0.0.29
+blood_sha=9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083
 
 toolroot="$(mktemp -d "$RUNNER_TEMP/blood-ci.XXXXXXXX")"
 mkdir -p "$toolroot"/{blood,zig}
