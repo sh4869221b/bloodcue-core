@@ -21,7 +21,7 @@ test "first three and last fullwidth delimiters keep symbols inside Japanese tit
 
 test "middle elision preserves Japanese suffix, hidden columns keep their weights" {
     let s=ellipsis("あいうえおかきくけこさしすせそ Part 12",15)
-    assert s.ends_with("Part 12") && s.starts_with("あ") && text_width(s)<=15
+    assert s.ends_with("Part 12") && s.starts_with("あ") && std.text.str_width(s)<=15
     assert ellipsis("日本語の長い長い長い動画名 第12話",14).ends_with("第12話")
     let p = PanelPrefs {}
     assert visible_cols(p.columns).len()==3
@@ -55,7 +55,7 @@ test "middle ellipsis and tooltips never split voiced kana, coupled emoji or fla
             assert b%cluster.len()==0 && b>=pos && b<=n
             pos=b
         }
-        for width in 2..text_width(s) {
+        for width in 2..std.text.str_width(s) {
             let out=ellipsis(s,width)
             assert out.replace(cluster,"")=="…"
         }
@@ -66,7 +66,7 @@ test "only a final marked episode number is reserved with its optional movie ext
         let title="最初の第1話のあとで見直したい長い動画名 $tail"
         let start=episode_tail(title)
         assert title[start..title.len()]==tail
-        let clipped=ellipsis(title,text_width(tail)+4)
+        let clipped=ellipsis(title,std.text.str_width(tail)+4)
         assert clipped.starts_with("最") && clipped.ends_with(tail)
     }
     for title in ["第1話の続き","A Part 1234567","本編 Part 1.5","本編Part2","再生 第1回","本編 第1234567話"] {

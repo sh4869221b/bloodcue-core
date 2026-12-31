@@ -20,7 +20,7 @@ priv fn demo_rows() -> Vec<bloodcue.Comment> {
 }
 priv fn show_demo(mut app:App) needs {Win} {
     end_lookup(mut app.flow)
-    clear_rows(mut app.m)
+    clear_rows(mut app)
     app.m.source = source_label(.Demo, CommentData {})
     app.flow.source = .Demo
     app.m.all=demo_rows()

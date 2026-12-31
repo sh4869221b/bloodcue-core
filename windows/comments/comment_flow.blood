@@ -48,19 +48,22 @@ priv fn end_lookup(mut flow:CommentFlow) needs {Win} {
     let rev=flow.revision+1
     flow=CommentFlow {stale:old,revision:rev}
 }
-priv fn clear_rows(mut m:Model) {
-    m.rows.clear()
-    m.all.clear()
-    m.heat=bloodcue.Heatmap {}
-    m.overlay_revision+=1
-    m.source=""
-    m.hidden_counts=""
-}
-priv fn apply_filters(mut app:App) {
+priv fn clear_filtered_rows(mut app:App) {
     app.m.rows.clear()
+    app.m.overlay_revision+=1
     app.rules.hidden_posters=0
     app.rules.hidden_text=0
     app.rules.hidden_shared=0
+}
+priv fn clear_rows(mut app:App) {
+    clear_filtered_rows(mut app)
+    app.m.all.clear()
+    app.m.heat=bloodcue.Heatmap {}
+    app.m.source=""
+    app.m.hidden_counts=""
+}
+priv fn apply_filters(mut app:App) {
+    clear_filtered_rows(mut app)
     // isDisabled applies to the whole video, including older merged rows
     // saved before the watch policy was recorded.
     let level=app.m.config.shared_ng
@@ -81,7 +84,6 @@ priv fn apply_filters(mut app:App) {
         if r.invisible || !bloodcue.overlay_visible(r.body) {continue}
         app.m.rows.push(r.clone())
     }
-    app.m.overlay_revision+=1
     app.flow.revision+=1
     app.flow.last_heat_width=0
     app.s.dirty=true
@@ -234,7 +236,7 @@ priv fn start_lookup(mut app: App, op: Lookup, file: str) needs { Win, Callbacks
 }
 priv fn begin_comments(mut app:App) needs {Win,Callbacks,std.Unsafe} {
     end_lookup(mut app.flow)
-    clear_rows(mut app.m)
+    clear_rows(mut app)
     app.flow.id_from_file=bloodcue.valid_id(app.m.video_id)
     app.flow.auto=true
     if app.m.watch_id!="" {
@@ -247,9 +249,6 @@ priv fn begin_comments(mut app:App) needs {Win,Callbacks,std.Unsafe} {
     let file="${stem(app.m.media)}.comments.json"
     start_lookup(mut app, .Sidecar, file)
 }
-priv fn load_by_id(mut app:App,id:str) needs {Win,Callbacks,std.Unsafe} {
-    lookup_id(mut app,id,.Explicit)
-}
 priv fn lookup_id(mut app:App,id:str,intent:FetchIntent) needs {Win,Callbacks,std.Unsafe} {
     if app.m.media=="" || app.m.demo || !bloodcue.valid_id(id) {return}
     let same=id==app.m.video_id
@@ -257,7 +256,7 @@ priv fn lookup_id(mut app:App,id:str,intent:FetchIntent) needs {Win,Callbacks,st
     let seed=app.flow.seed
     let scope=app.flow.display_login
     end_lookup(mut app.flow)
-    if !same {clear_rows(mut app.m)}
+    if !same {clear_rows(mut app)}
     else {
         // Keep provenance (including a valid zero) if a same-ID retry
         // fails before a replacement source can be installed.
@@ -536,4 +535,11 @@ test "shared NG is independent from personal rules and never changes the source 
     app.m.all[0].score_disabled=.Some(true)
     apply_filters(mut app)
     assert app.m.rows.len()==2 && app.rules.hidden_shared==0 && app.rules.hidden_posters==1 && app.rules.hidden_text==1
+    app.m.all[0].score_disabled=.None
+    apply_filters(mut app)
+    assert app.rules.hidden_shared==1
+    clear_rows(mut app)
+    assert app.m.rows.len()==0 && app.m.all.len()==0
+    assert app.rules.hidden_shared==0 && app.rules.hidden_posters==0 && app.rules.hidden_text==0
+    assert app.rules.blocked.contains("person") && app.rules.compiled.len()==1
 }

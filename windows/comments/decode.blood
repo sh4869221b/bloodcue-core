@@ -39,6 +39,25 @@ priv fn parse_sidecar(bytes:[u8],video:str,filename:str) -> bloodcue.Batch fails
     out.complete=true
     out
 }
+test "legacy media and sidecars distinguish a conflicting template from a missing ID" {
+    let rows=r#"[{"body":"例","vposMs":0}]"#
+    for id in ["sm90","SM90","Sm90"] {
+        let stem_name="20261201üb${id}üb星üb雲 [so925]üb5-50"
+        let movie="$stem_name.mp4"
+        assert video_id(movie)=="" && filename_id(movie) is .Conflict
+        for name in ["$stem_name.comments.json","$stem_name.COMMENTS.JSON","$stem_name.json"] {
+            assert parse_sidecar(rows,video_id(movie),name)?.error==ID_MISMATCH
+        }
+        let plain="20261201üb${id}üb星Starüb雲Cloudüb5-50"
+        let fields=split_video("$plain.mp4").get()?
+        assert fields.video=="sm90" && fields.author=="星Star" && fields.title=="雲Cloud"
+        assert video_id("$plain.mp4")=="sm90"
+        assert parse_sidecar(rows,"sm90","$plain.comments.json")?.video=="sm90"
+        assert parse_sidecar(rows,"sm99","$plain.comments.json")?.error==ID_MISMATCH
+        assert parse_sidecar(rows,"sm99","$plain.json")?.error==ID_MISMATCH
+    }
+    assert parse_sidecar(rows,"","movie.comments.json")?.complete
+}
 test "strict sidecars detect ID conflicts, trailing data, duplicates and command bombs" {
     let src=r#" [{"body":"  あ\nい","vposMs":77,"commands":["big","shita"],"USERID":"43"},{"body":"2","vposMs":4,"videoId":"Sm53"}]"#
     let batch=parse_sidecar(src,"sm53","clip.json")?

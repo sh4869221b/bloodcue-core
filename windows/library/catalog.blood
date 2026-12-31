@@ -90,7 +90,7 @@ priv fn video_columns(name: str) -> Option<VideoFields> {
     let title_start = author_end + sep.len()
     let title_end = tail.rfind(sep) ?? return .None
     if title_end <= title_start { return .None }
-    let video = trim_field(tail[sep.len()..id_end])
+    let video = std.text.ascii_lower_str(trim_field(tail[sep.len()..id_end]).to_owned())
     let author = trim_field(tail[author_start..author_end])
     let title = trim_field(tail[title_start..title_end])
     let duration = trim_field(tail[title_end + sep.len()..tail.len()])
@@ -98,7 +98,7 @@ priv fn video_columns(name: str) -> Option<VideoFields> {
     if sep != "｜" && title.contains(sep) { return .None }
     .Some(VideoFields {
         date: base[0..8].clone()
-        video: video.to_owned()
+        video: move video
         author: author.to_owned()
         title: title.to_owned()
         duration: duration.to_owned()
@@ -120,10 +120,6 @@ priv fn resize_columns(mut weights: Vec<u64>, left: u64, right: u64, pos: u64, s
     weights[right]=total-n
 }
 
-// Use Blood's Unicode grapheme boundaries for both the direct and
-// inverse walk. A combining mark, flag or ZWJ family stays indivisible.
-// Width in cells is only a starting point. DirectWrite measures the fit.
-priv fn text_width(s:str) -> u64 {std.text.str_width(s)}
 priv fn episode_digits(s:str,full:bool) -> bool {
     let n=0u64
     for c in s.chars() {
@@ -161,13 +157,16 @@ priv fn cluster_end(s:str,first:u64,limit:u64) -> u64 {
     }
     pos
 }
+// Use Blood's Unicode grapheme boundaries for both the direct and
+// inverse walk. A combining mark, flag or ZWJ family stays indivisible.
+// Width in cells is only a starting point. DirectWrite measures the fit.
 priv fn ellipsis_for(s:str,units:u64,tail:u64) -> str {
-    if text_width(s)<=units {return s.clone()}
+    if std.text.str_width(s)<=units {return s.clone()}
     if units<=2 {return "…"}
     let budget=units-2
     let prefix=budget/2
     if tail<s.len() {
-        let suffix=text_width(s[tail..s.len()])
+        let suffix=std.text.str_width(s[tail..s.len()])
         if suffix+2<=budget {prefix=std.num.min(prefix,budget-suffix)}
     }
     let a=0u64

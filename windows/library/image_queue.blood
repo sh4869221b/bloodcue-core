@@ -105,19 +105,17 @@ priv fn update_visible(mut images:Images,offline:bool,size:ImageSize,hover:str) 
         for key in drop {
             if images.cache.remove(key) is .Some(pic) {release(pic.bitmap)}
         }
+        std.mem.swap(mut images.wanted,mut images.visible)
     }
     let i=0u64
     while i<images.active.len() {
         let task=images.active[i]
         let wanted=if task.size is .Player {
             images.hover==task.id
-        } else {task.size==size && images.visible.contains(task.id)}
+        } else {task.size==size && images.wanted.contains(task.id)}
         if wanted {i+=1;continue}
         retire(mut images.stale,mut images.active[i].job)
         let _=images.active.try_remove(i)
-    }
-    if images.wanted!=images.visible {
-        std.mem.swap(mut images.wanted,mut images.visible)
     }
 }
 priv fn image_ready(previous:Thumb,network:bool,data:[u8],g:Graphics) -> Thumb needs {Win,Com,std.Unsafe} {
