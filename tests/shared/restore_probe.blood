@@ -26,23 +26,29 @@ priv fn panels_probe(mut app:App,q:Launch,step:str) -> bool needs {Win,Callbacks
             log("probe=unexpected-tree-on-restore");return false
         }
         if app.s.focus!=0 || Win.focus()!=app.s.hwnd {log("probe=stolen-player-focus");return false}
-        if !test_key(mut app,app.s.hwnd,32) || app.p.t.state!=.Paused {return false}
-        if !child_shortcut(mut app,73,TITLE_HINT) || Win.focus()!=info || !close_child(mut app,TITLE_HINT) || app.m.preferences.show_overview || !app.m.preferences.show_comments {return false}
-        if !child_shortcut(mut app,188,SETTINGS) || !child_click(mut app,SETTINGS,KEEP_READERS) ||
+        if !dispatch_key(mut app,app.s.hwnd,32) || app.p.t.state!=.Paused {return false}
+        if !dispatch_shortcut(mut app,73,TITLE_HINT) || Win.focus()!=info || !dispatch_close(mut app,TITLE_HINT) || app.m.preferences.show_overview || !app.m.preferences.show_comments {return false}
+        if !dispatch_shortcut(mut app,188,SETTINGS) || !dispatch_child(mut app,SETTINGS,KEEP_READERS) ||
             app.m.preferences.remember_readers || app.m.preferences.show_comments ||
-            !close_child(mut app,SETTINGS) || Win.visible(h)==0 {return false}
+            !dispatch_close(mut app,SETTINGS) || Win.visible(h)==0 {return false}
+        // A failed asynchronous replacement can roll the in-memory change back.
+        if !settle_profile(mut app) || !app.preferences.writable || app.m.preferences.remember_readers ||
+            app.m.preferences.show_comments || app.m.preferences.show_overview ||
+            app.preferences.raw!=std.json.encode(app.m.preferences) || !current_document(app.preferences) {
+            log("probe=reader-disable-commit-failed");return false
+        }
         log("probe=passive-restore-preserved-player-focus")
         return no_browser(app)
     }
     if app.windows.len()!=0 {return false}
-    if !child_shortcut(mut app,76,COMMENT_LIST) || !child_shortcut(mut app,188,SETTINGS) ||
-        !child_click(mut app,SETTINGS,KEEP_READERS) || !close_child(mut app,SETTINGS) ||
+    if !dispatch_shortcut(mut app,76,COMMENT_LIST) || !dispatch_shortcut(mut app,188,SETTINGS) ||
+        !dispatch_child(mut app,SETTINGS,KEEP_READERS) || !dispatch_close(mut app,SETTINGS) ||
         !app.m.preferences.remember_readers || !app.m.preferences.show_comments || app.m.preferences.show_overview {return false}
     // The delayed case needs an existing file so the next save is a
     // replacement even when the worker would otherwise combine both edits.
     if env("BLOODCUE_STALL_CASE")=="gain" && (!settle_profile(mut app) ||
         app.preferences.raw=="" || !current_document(app.preferences)) {return false}
-    if !child_shortcut(mut app,73,TITLE_HINT) || !app.m.preferences.show_overview {return false}
+    if !dispatch_shortcut(mut app,73,TITLE_HINT) || !app.m.preferences.show_overview {return false}
     // Opening the overview queues a preference write. The window can be
     // visible before that write reaches disk. Compare committed states.
     if !settle_profile(mut app) || !app.preferences.writable ||
@@ -52,9 +58,9 @@ priv fn panels_probe(mut app:App,q:Launch,step:str) -> bool needs {Win,Callbacks
     }
     let disk=app.preferences.raw.clone()
     let comments=child_hwnd(app,COMMENT_LIST)
-    if !test_key(mut app,child_hwnd(app,TITLE_HINT),122) || !app.m.full ||
-        !child_shortcut(mut app,76,COMMENT_LIST) || Win.post(comments,16,0,0)==0 ||
-        !advance_test(mut app,125) || Win.visible(comments)!=0 || !settle_profile(mut app) ||
+    if !dispatch_key(mut app,child_hwnd(app,TITLE_HINT),122) || !app.m.full ||
+        !dispatch_shortcut(mut app,76,COMMENT_LIST) || Win.post(comments,16,0,0)==0 ||
+        !dispatch_input(mut app) || Win.visible(comments)!=0 || !settle_profile(mut app) ||
         !app.preferences.writable || disk!=app.preferences.raw || !current_document(app.preferences) {return false}
     log("probe=parked-windows-saved")
     no_browser(app)

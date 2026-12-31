@@ -50,7 +50,7 @@ def stage(product, work, probe=False):
         bindings.append(["bc_demo_relay", "demo_relay_fn"])
     if probe:
         bindings.append(["bc_release_drag", "release_drag_fn"])
-        bindings.extend([["WindowFromPoint"], ["SetCursorPos"], ["SendInput"]])
+        bindings.extend([["WindowFromPoint"], ["SetCursorPos"], ["SendInput"], ["UnregisterClassW"]])
     if any(len(entry) not in (1, 2) for entry in bindings):
         raise ValueError("Each line names an import or a worker and its callback")
     symbols = [word for entry in bindings for word in entry]

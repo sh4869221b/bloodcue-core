@@ -50,6 +50,31 @@ priv fn test_controls(s:Screen) -> bool needs {Win} {
     }
     true
 }
+// For state assertions, drain posted input through the real player pump.
+// A single player_step may hit the 128-message bound or enqueue APP_CLOSE,
+// redraw or focus work. Peek without consuming it and require paint to finish.
+// Use advance_test instead whenever elapsed playback is itself under test.
+priv fn dispatch_input(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let start=Win.ticks()
+    let msg:[u64;6]=[0;6]
+    while Win.ticks()-start<2000 {
+        if (player_step(mut app,start) ?? return false) is .Exit {return false}
+        if app.request!=.Idle || app.s.dirty ||
+            Win.peek(mut msg,0,0x100,0x109,0)!=0 || Win.peek(mut msg,0,0x200,0x20e,0)!=0 ||
+            Win.peek(mut msg,0,0x2a3,0x2a3,0)!=0 || Win.peek(mut msg,0,15,16,0)!=0 ||
+            Win.peek(mut msg,0,APP_CLOSE,APP_NATIVE_MOVE,0)!=0 {continue}
+        return true
+    }
+    log("probe=input-not-dispatched")
+    false
+}
+priv fn dispatch_key(mut app:App,h:u64,key:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    Win.post(h,0x100,key,1)!=0 && Win.post(h,0x101,key,0xc0000001)!=0 && dispatch_input(mut app)
+}
+priv fn dispatch_click(mut app:App,id:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !post_click(app.s,id,false) {log("probe=missing-control-$id");return false}
+    dispatch_input(mut app)
+}
 priv fn test_key(mut app:App,h:u64,key:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     if Win.post(h,0x100,key,1)==0 || Win.post(h,0x101,key,0xc0000001)==0 {return false}
     advance_test(mut app,70)
@@ -93,7 +118,7 @@ priv fn close_child(mut app:App,kind:u64) -> bool needs {Win,Callbacks,Com,std.U
     if app.m.popup.kind != .Closed {log("probe=popup-reopened-on-close");return false}
     true
 }
-priv fn child_click(mut app:App,kind:u64,id:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+priv fn post_child_click(mut app:App,kind:u64,id:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     let i=child_index(app,kind)
     if i>=app.windows.len() {log("probe=missing-window-$kind");return false}
     // A tall settings page can have controls that are visible at neither
@@ -109,7 +134,26 @@ priv fn child_click(mut app:App,kind:u64,id:u64) -> bool needs {Win,Callbacks,Co
         }
     }
     if !post_click(app.windows[i].s,id,false) {log("probe=window-$kind-missing-$id");return false}
-    advance_test(mut app,100)
+    true
+}
+priv fn child_click(mut app:App,kind:u64,id:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    post_child_click(mut app,kind,id) && advance_test(mut app,100)
+}
+priv fn dispatch_child(mut app:App,kind:u64,id:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    post_child_click(mut app,kind,id) && dispatch_input(mut app)
+}
+priv fn dispatch_shortcut(mut app:App,key:u64,kind:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    key_main(mut app,KeyStroke {key,ctrl:true})
+    if !dispatch_input(mut app) {return false}
+    let i=child_index(app,kind)
+    if i>=app.windows.len() || app.windows[i].current==0 || app.windows[i].s.dirty {return false}
+    let h=app.windows[i].s.hwnd
+    h!=0 && Win.visible(h)!=0 && Win.minimized(h)==0
+}
+priv fn dispatch_close(mut app:App,kind:u64) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let h=child_hwnd(app,kind)
+    h!=0 && Win.post(h,16,0,0)!=0 && dispatch_input(mut app) &&
+        Win.is_window(h)==0 && child_hwnd(app,kind)==0 && app.m.popup.kind==.Closed
 }
 priv fn child_type(mut app:App,kind:u64,text:str,submit:bool) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     if !child_click(mut app,kind,EDIT_FIELD) {return false}

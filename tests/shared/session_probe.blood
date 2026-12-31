@@ -92,8 +92,7 @@ priv fn seed_session(mut app:App,persistence:ProbeSession) -> bool needs {Win,Ca
     }
 }
 
-priv fn session_probe(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
-    let stage=env("BLOODCUE_PROFILE_STEP")
+priv fn profile_trial(q:Launch,stage:str) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     let app=App {}
     let empty=Launch {profile:q.profile.clone(),explicit:true}
     if (try setup(mut app,empty)) is .Err(_) {log("probe=profile-setup-failed");return 20u8}
@@ -109,4 +108,19 @@ priv fn session_probe(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     }
     log("probe=profile-$stage-ok")
     0u8
+}
+
+// Save and restore are separate processes. After the restored player is
+// fully destroyed, reuse only the process (COM and MF) for login. A stale
+// window prevents UnregisterClassW and must fail the trial.
+priv fn session_probe(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
+    let stage=env("BLOODCUE_PROFILE_STEP")
+    if stage!="panels-reopen-login" {return profile_trial(q,stage)}
+    let result=profile_trial(q,"panels-reopen")
+    if result!=0 {return result}
+    if FrameRead.unregister(wide(CLASS_NAME),Win.module(0))==0 {log("probe=reader-window-cleanup-failed");return 26u8}
+    let root=join_path(parent_dir(q.profile),"Login")
+    let profile=join_path(root,PROFILE_NAME)
+    if Win.mkdir(wide(root),0)==0 || !normal_dir(profile,true) {return 27u8}
+    profile_trial(Launch {profile,media:q.media.clone(),demo:q.demo,explicit:q.explicit},"interactive")
 }
