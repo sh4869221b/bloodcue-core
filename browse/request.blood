@@ -100,8 +100,10 @@ test "catalog input has no raw URL authority and preserves Unicode searches" {
             let route=input(" 雪 & 花+100%/？ ",SearchOptions {tag,order,ascending:true}).get()?
             assert parse_link(link(route))==.Some(route.clone())
             let q=request(route,true,0).get()?
-            assert q.service==.Signed && q.path.contains("&page=1&pageSize=32&") && q.path.contains("%26")
-            assert q.path.contains("sensitiveContents=mask")
+            assert q.service==.Signed
+            std.test.assert_contains("search pagination", q.path, "&page=1&pageSize=32&")
+            std.test.assert_contains("escaped ampersand", q.path, "%26")
+            std.test.assert_contains("search masking", q.path, "sensitiveContents=mask")
             assert (snapshot(route) is .Some(_))==ordered(order)
         }
     }
@@ -132,7 +134,9 @@ test "time and page survive navigation and sharing without leaking tracking fiel
     for section in [Section.Search,.Tag,.List,.Videos,.Mine,.Series] {
         let r=Route {section,key:"42",page:3}
         if search(section) {r.order=.Date;r.ascending=true}
-        assert parse_link(link(r))==.Some(r.clone()) && link(r).contains("page=4")
+        let address=link(r)
+        std.test.assert_contains("one-based page", address, "page=4")
+        assert parse_link(address)==.Some(r.clone())
     }
     for tail in ["watch/sm9?from=2&from=3","watch/sm9?from=99999","watch/sm9?from=-1",
         "search/a?page=0","search/a?page=10001","mylist/123?page=1&page=2"] {
@@ -142,8 +146,9 @@ test "time and page survive navigation and sharing without leaking tracking fiel
 
 test "go-nico-list sharing is explicit and carries no account state or page" {
     let mine=Route {section:.Mine,key:"123",page:3}
-    assert list_url(mine).get()?=="https://www.nicovideo.jp/mylist/123"
-    assert link(mine)!=list_url(mine).get()?
+    let shared=list_url(mine).get()?
+    assert shared=="https://www.nicovideo.jp/mylist/123"
+    std.test.assert_ne("personal and shared list URLs", link(mine), shared)
     assert list_url(Route {section:.Videos,key:"8",page:1}).get()?=="https://www.nicovideo.jp/user/8"
     assert list_url(Route {section:.MyLists}) is .None && list_url(Route {section:.Mine,key:"0"}) is .None
 }

@@ -61,14 +61,11 @@ pub fn metadata(q:MissingLabels,bytes:[u8]) -> Vec<LabelUpdate> fails {std.json.
 }
 pub fn supplement(mut row:Card,labels:[LabelUpdate]) -> bool {
     if row.masked || !row.playable || row.route.section!=.Watch {return false}
-    for update in labels {
-        if update.id!=row.route.key {continue}
-        let changed=false
-        if row.tags.len()==0 && update.tags.len()!=0 {row.tags=update.tags.clone();changed=true}
-        if row.date=="" && update.date!="" {row.date=update.date.clone();changed=true}
-        return changed
-    }
-    false
+    let update=std.slice.find(labels) {item=>item.id==row.route.key} ?? return false
+    let changed=false
+    if row.tags.len()==0 && update.tags.len()!=0 {row.tags=update.tags.clone();changed=true}
+    if row.date=="" && update.date!="" {row.date=update.date.clone();changed=true}
+    changed
 }
 test "anonymous metadata is optional, bounded and cannot reveal masked, demo or private list rows" {
     let video=Route {section:.Watch,key:"sm3"}

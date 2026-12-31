@@ -80,9 +80,7 @@ pub fn valid(r: Route) -> bool {
     }
 }
 pub fn component(s: str) -> str {
-    let encoded=""
-    std.enc.push_percent(mut encoded,s,.Component)
-    encoded
+    std.enc.percent_encode(s,.Component)
 }
 priv fn decoded(s: str) -> str fails {std.Malformed} {
     let text=""
