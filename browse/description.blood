@@ -80,7 +80,10 @@ priv fn anchor(tag:str) -> Option<str> {
         if start==i {return .None}
         let href=std.text.ascii_lower_str(tag[start..i].clone())=="href"
         while i<tag.len() && tag.byte(i)<=32 {i+=1}
-        if i>=tag.len() || tag.byte(i)!=61 {continue}
+        if i>=tag.len() || tag.byte(i)!=61 {
+            if href {return .None}
+            continue
+        }
         i+=1
         while i<tag.len() && tag.byte(i)<=32 {i+=1}
         if i>=tag.len() {return .None}
@@ -163,6 +166,9 @@ test "a description keeps author captions and only hrefs become actions" {
     let .Open(list)=p.links[1].target else {assert false;return}
     assert video.key=="sm9" && list.section==.List && p.links[2].target==.CopyText("https://example.org/a")
     assert anchor("a href='sm5' href='sm7'") is .None
+    assert anchor("a HREF href='sm5'") is .None
+    assert anchor("a href='sm5' href") is .None
+    assert anchor("a hidden href='sm5'")==.Some("sm5")
 }
 test "copy-only URLs exclude credentials, reserved domains, deceptive controls and active content" {
     for raw in ["file:///tmp/test","javascript:alert(1)","data:text/plain,hi","https://demo:fake@example.invalid",

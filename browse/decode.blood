@@ -237,12 +237,11 @@ priv fn decode_page(r: Route, service: Service, bytes: [u8]) -> Page fails {std.
     if !valid(r) || bytes.len()==0 || bytes.len()>bloodcue.MAX_REPLY || local_page(r.section) {fail Failure.Invalid}
     let raw=std.json.Cursor.new(bytes)
     let .Some(root)=raw.next_doc()? else {fail Failure.Invalid}
-    if !bloodcue.unique_fields(root)? {fail Failure.Invalid}
+    if !raw.at_end() || !bloodcue.unique_fields(root)? {fail Failure.Invalid}
     let meta=root.field("meta")?
     if !bloodcue.unique_fields(meta)? {fail Failure.Invalid}
     let status=meta.field("status")?.as_u64()?
     if status!=200 {
-        if !raw.at_end() {fail Failure.Invalid}
         if status==401 && !credentials(service) {fail Failure.Refused}
         fail reason(status)
     }
@@ -264,7 +263,6 @@ priv fn decode_page(r: Route, service: Service, bytes: [u8]) -> Page fails {std.
             describe(mut page,summary.as_str() ?? "")
         }
         page.items.push(move card)
-        if !raw.at_end() {fail Failure.Invalid}
         return move page
     }
     let info=if snap {meta} else {data}
@@ -303,7 +301,6 @@ priv fn decode_page(r: Route, service: Service, bytes: [u8]) -> Page fails {std.
         page.pagination=true
     }
     page.more=flag(info,"hasNext",more) && r.page<PAGE_CAP && (!snap || (r.page+1)*size<100000)
-    if !raw.at_end() {fail Failure.Invalid}
     move page
 }
 pub fn decode(r: Route, service: Service, bytes: [u8]) -> Page fails {Failure} {

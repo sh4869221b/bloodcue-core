@@ -167,6 +167,10 @@ pub fn synthesize_hop(pcm: [u8], center: u64, take: u64, fmt: PcmShape, mut w: S
 /// when fewer than 20 ms remain at the end, produce the exact output
 /// length. At slow rates the last window may reuse the end of the input.
 pub fn variable_hop(pcm: [u8], center: u64, frames: u64, fmt: PcmShape, mut w: Stretch) {
+    if fmt.stride == 0 || pcm.len() < fmt.stride || frames == 0 {
+        clear_stretch(mut w)
+        return
+    }
     let count = pcm.len()/fmt.stride
     let length = std.num.min(count,frames)
     let nominal = std.num.min(center,count-length)
@@ -182,6 +186,19 @@ pub fn variable_hop(pcm: [u8], center: u64, frames: u64, fmt: PcmShape, mut w: S
     w.tail.clear()
     let next = end+(fmt.hop-fmt.radius)*fmt.stride
     if next <= pcm.len() { w.tail.push_bytes(pcm[end..next]) }
+}
+
+test "a variable hop cannot repeat a partial PCM frame or stale overlap" {
+    let fmt=shape(48000,4,2)
+    let w=Stretch {tail:[9,9,9,9],out:[7,7,7,7]}
+    variable_hop([],0,3,fmt,mut w)
+    assert w.out.len()==0 && w.tail.len()==0
+    variable_hop([1,2,3],0,3,fmt,mut w)
+    assert w.out.len()==0 && w.tail.len()==0
+    variable_hop([1,2,3,4,5],0,2,fmt,mut w)
+    assert w.out.len()==8 && w.out[3]==4 && w.out[4]==1 && w.out[7]==4
+    variable_hop([1,2,3,4],0,0,fmt,mut w)
+    assert w.out.len()==0 && w.tail.len()==0
 }
 
 @derive(Copy)
