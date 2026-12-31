@@ -12,11 +12,15 @@ param(
     [string]$StallCase,
     [ValidateSet(0,300,700,1100,1400,3000)][int]$DelayMs = 0,
     [ValidateSet(1,2)][int]$Rate = 1,
-    [string]$LongClip
+    [string]$LongClip,
+    [ValidateSet('All','Playback','Session')][string]$Suite = 'All'
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($Suite -ne 'All' -and ($StallCase -or $ResizeTrials -gt 0)) {
+    throw 'A single-case diagnostic cannot replace a CI suite.'
+}
 . (Join-Path $PSScriptRoot 'login-storage.ps1')
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $dist = Join-Path $root 'dist'
@@ -186,6 +190,64 @@ $contract = @(
     'contract=read-long-body-return-no-seek','contract=scoped-ng-context-list-density-overlay',
     'contract=pin-lookup-undo-history-privacy','contract=clipped-preferences-and-volume-edit','contract=watch-state-display-setting','contract=passed'
 )
+function Test-Renderers([string]$exe, [string]$label) {
+    foreach ($step in $renderSteps) {
+        if ($step -eq 'nonflat' -and !(Test-Path -LiteralPath $nonflat)) { continue }
+        $markers = @("contract=renderer-$step")
+        if ($step -eq 'baseline') { $markers += 'contract=renderer-d3d11-pixels' }
+        if ($step -eq 'scene') {
+            $markers += @('contract=renderer-avc-mf','contract=renderer-scene-pixels','contract=renderer-scene-windows',
+                          'contract=renderer-scene-recovery','probe=nv12-source-software')
+            if (Test-Path -LiteralPath $motion) { $markers += 'contract=renderer-scene-scaling' }
+        }
+        Invoke-ContractTrial $exe $label $step 'Render' $markers
+    }
+}
+
+function Test-Stalls([string]$exe, [string]$label) {
+    # Keep each timed operation isolated. A deliberately depleted reader
+    # must still service input, report buffering and recover when data returns.
+    $cases = @('history','gain','account','read-audio','read-video','read-shallow','profile-order')
+    if ($label -eq 'Stream') { $cases += 'resume' }
+    if ($env:RUNNER_ENVIRONMENT -ceq 'github-hosted') { $cases += 'main-drag' }
+    foreach ($case in $cases) {
+        $delay = if ($case -eq 'main-drag') { 0 } else { 300 }
+        Write-Host "$label timing case=$case delay=$delay"
+        Invoke-ContractTrial $exe $label 'stall' "Timing-$case" @('contract=stall-passed') $case $delay
+    }
+    foreach ($delay in 700,1400,3000) {
+        Write-Host "$label timing case=read-empty delay=$delay"
+        Invoke-ContractTrial $exe $label 'stall' "Empty-$delay" @('contract=stall-passed') 'read-empty' $delay
+    }
+}
+
+function Test-Profiles([string]$exe, [string]$label) {
+    Invoke-ContractTrial $exe $label 'related' 'Related' @('probe=tree-tab-keyboard-paging',
+        'probe=tree-source-action','probe=tree-empty-offline-stale-rate-limit','probe=profile-related-ok')
+    foreach ($step in 'history-seed','history-reopen','history-purged') {
+        Invoke-ContractTrial $exe $label $step 'History' @("probe=profile-$step-ok")
+    }
+    foreach ($step in 'panels-save','panels-reopen','panels-clear') {
+        $required = @("probe=profile-$step-ok")
+        if ($step -eq 'panels-save') { $required += 'probe=parked-windows-saved' }
+        if ($step -eq 'panels-reopen') { $required += 'probe=passive-restore-preserved-player-focus' }
+        Invoke-ContractTrial $exe $label $step 'Reading' $required
+    }
+    Invoke-ContractTrial $exe $label 'expired-seed' 'Dormant' @('probe=sealed-dormant-session','probe=profile-expired-seed-ok')
+    Invoke-ContractTrial $exe $label 'expired-restart' 'Dormant' @('probe=stored-expiry-no-browser-or-check','probe=profile-expired-restart-ok')
+    foreach ($step in 'seed','verify','isolated','transient','logout','cleared','interactive','comments') {
+        $shared = if ($step -in 'isolated','transient','interactive','comments') { $step } else { 'Session' }
+        $required = @("probe=profile-$step-ok")
+        if ($step -eq 'cleared') { $required += @('probe=account-order-and-clear-retry','probe=expired-and-offline-switch-restored-previous-login') }
+        if ($step -eq 'comments') { $required += @('probe=signed-comments-no-cache','probe=thread-rejection-kept-login','probe=watch-unauthorized-cleared-signed-comments','probe=timeline-guest-fetch-without-overlay') }
+        if ($step -eq 'interactive') { $required += @('probe=visible-only-login-cancel-timeout-callback-offline','probe=unavailable-webview-native-playback-and-list') }
+        if ($step -eq 'seed') { $required += @('probe=window-layout-saved','probe=remembered-sound-saved') }
+        if ($step -eq 'verify') { $required += @('probe=lease-release-and-cooldown-ok','probe=account-retained-after-transient-errors','probe=rejected-switch-retained-verified-session','probe=window-layout-restored','probe=remembered-sound-and-fixed-default','probe=interval-shared-ng-dialog-pause-restored') }
+        if ($label -eq 'Stream' -and $step -eq 'verify') { $required += 'probe=signed-search-lists-watch-native-grant' }
+        Invoke-ContractTrial $exe $label $step $shared $required
+    }
+}
+
 function Test-Product([string]$label, [string]$sha) {
     $binary = "BloodCue${label}Probe.exe"
     $exe = Join-Path $trial $binary
@@ -212,59 +274,20 @@ function Test-Product([string]$label, [string]$sha) {
         if ($failures) { throw "$failures of $ResizeTrials resize trials failed" }
         return
     }
-    foreach ($step in $renderSteps) {
-        if ($step -eq 'nonflat' -and !(Test-Path -LiteralPath $nonflat)) { continue }
-        $markers = @("contract=renderer-$step")
-        if ($step -eq 'baseline') { $markers += 'contract=renderer-d3d11-pixels' }
-        if ($step -eq 'scene') {
-            $markers += @('contract=renderer-avc-mf','contract=renderer-scene-pixels','contract=renderer-scene-windows',
-                          'contract=renderer-scene-recovery','probe=nv12-source-software')
-            if (Test-Path -LiteralPath $motion) { $markers += 'contract=renderer-scene-scaling' }
-        }
-        Invoke-ContractTrial $exe $label $step 'Render' $markers
+
+    # Each group has its own profiles. Keep the voice decision and HLS
+    # playback on the same machine, and all renderer transitions together.
+    $playback = $Suite -in 'All','Playback'
+    $session = $Suite -in 'All','Session'
+    if ($playback) { Test-Renderers $exe $label }
+    if ($session) { $voice = Invoke-ContractTrial $exe $label 'contract' 'Controls' $contract }
+    if ($playback) { Test-Stalls $exe $label }
+    if ($session) { Test-Profiles $exe $label }
+    if ($playback) {
+        & python (Join-Path $PSScriptRoot 'comment_loopback.py') --exe $exe --product $label
+        if ($LASTEXITCODE -ne 0) { throw "$label automatic comments failed" }
     }
-    $voice = Invoke-ContractTrial $exe $label 'contract' 'Controls' $contract
-    # Keep each timed operation isolated. A deliberately depleted reader
-    # must still service input, report buffering and recover when data returns.
-    $cases = @('history','gain','account','read-audio','read-video','read-shallow','profile-order')
-    if ($label -eq 'Stream') { $cases += 'resume' }
-    if ($env:RUNNER_ENVIRONMENT -ceq 'github-hosted') { $cases += 'main-drag' }
-    foreach ($case in $cases) {
-        $delay = if ($case -eq 'main-drag') { 0 } else { 300 }
-        Write-Host "$label timing case=$case delay=$delay"
-        Invoke-ContractTrial $exe $label 'stall' "Timing-$case" @('contract=stall-passed') $case $delay
-    }
-    foreach ($delay in 700,1400,3000) {
-        Write-Host "$label timing case=read-empty delay=$delay"
-        Invoke-ContractTrial $exe $label 'stall' "Empty-$delay" @('contract=stall-passed') 'read-empty' $delay
-    }
-    Invoke-ContractTrial $exe $label 'related' 'Related' @('probe=tree-tab-keyboard-paging',
-        'probe=tree-source-action','probe=tree-empty-offline-stale-rate-limit','probe=profile-related-ok')
-    foreach ($step in 'history-seed','history-reopen','history-purged') {
-        Invoke-ContractTrial $exe $label $step 'History' @("probe=profile-$step-ok")
-    }
-    foreach ($step in 'panels-save','panels-reopen','panels-clear') {
-        $required = @("probe=profile-$step-ok")
-        if ($step -eq 'panels-save') { $required += 'probe=parked-windows-saved' }
-        if ($step -eq 'panels-reopen') { $required += 'probe=passive-restore-preserved-player-focus' }
-        Invoke-ContractTrial $exe $label $step 'Reading' $required
-    }
-    Invoke-ContractTrial $exe $label 'expired-seed' 'Dormant' @('probe=sealed-dormant-session','probe=profile-expired-seed-ok')
-    Invoke-ContractTrial $exe $label 'expired-restart' 'Dormant' @('probe=stored-expiry-no-browser-or-check','probe=profile-expired-restart-ok')
-    foreach ($step in 'seed','verify','isolated','transient','logout','cleared','interactive','comments') {
-        $shared = if ($step -in 'isolated','transient','interactive','comments') { $step } else { 'Session' }
-        $required = @("probe=profile-$step-ok")
-        if ($step -eq 'cleared') { $required += @('probe=account-order-and-clear-retry','probe=expired-and-offline-switch-restored-previous-login') }
-        if ($step -eq 'comments') { $required += @('probe=signed-comments-no-cache','probe=thread-rejection-kept-login','probe=watch-unauthorized-cleared-signed-comments','probe=timeline-guest-fetch-without-overlay') }
-        if ($step -eq 'interactive') { $required += @('probe=visible-only-login-cancel-timeout-callback-offline','probe=unavailable-webview-native-playback-and-list') }
-        if ($step -eq 'seed') { $required += @('probe=window-layout-saved','probe=remembered-sound-saved') }
-        if ($step -eq 'verify') { $required += @('probe=lease-release-and-cooldown-ok','probe=account-retained-after-transient-errors','probe=rejected-switch-retained-verified-session','probe=window-layout-restored','probe=remembered-sound-and-fixed-default','probe=interval-shared-ng-dialog-pause-restored') }
-        if ($label -eq 'Stream' -and $step -eq 'verify') { $required += 'probe=signed-search-lists-watch-native-grant' }
-        Invoke-ContractTrial $exe $label $step $shared $required
-    }
-    & python (Join-Path $PSScriptRoot 'comment_loopback.py') --exe $exe --product $label
-    if ($LASTEXITCODE -ne 0) { throw "$label automatic comments failed" }
-    if ($label -eq 'Stream') {
+    if ($session -and $label -eq 'Stream') {
         Invoke-ContractTrial $exe $label 'expiry' 'Expiry' @(
             'probe=public-401-private-403-retained','probe=expiry-rejected-stale-list',
             'probe=explicit-login-required-no-browser','probe=profile-expiry-ok'

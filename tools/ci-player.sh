@@ -15,11 +15,15 @@ check_workspace() {
         python3 tests/hls_probe.py --generate dist/mock-hls
     fi
 }
-# The public workspace has no dependencies on the staged Windows project.
-# Join before packaging and keep the two CPU-heavy links sequential.
-ci_pair check_workspace ./build.sh
+# All three workspaces are distinct. Each Windows build owns a fresh
+# rebuild directory and local Zig cache. Never package a partial result.
+build_probe() { ./build.sh --probe; }
+build_players() {
+    unset ZIG_LOCAL_CACHE_DIR
+    ci_pair ./build.sh build_probe
+}
+ci_pair check_workspace build_players
 python3 "$core/tools/package.py" rebuild-*/"BloodCue$product.exe"
-./build.sh --probe
 probe="BloodCue${product}Probe.exe"
 cp rebuild-*/"$probe" dist/
 python3 "$core/tests/package_test.py" -v

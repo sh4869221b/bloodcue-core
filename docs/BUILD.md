@@ -41,18 +41,24 @@ cat dist/SHA256SUMS.txt
 sha256sum dist/*Probe.exe
 ~~~
 
-- `tools/ci-player.sh` は固定先を照合し、文書とログイン境界、Blood の check、lint、VM テストと 32 シードのプロパティテストを行います。製品ごとに `tools/stage.py` が一つの Windows 用ワークスペースを組み立て、製品と検査専用の EXE を別々に生成します。
+- `tools/ci-player.sh` は固定先を照合し、文書とログイン境界、Blood の check、lint、VM テストと 32 シードのプロパティテストを行います。製品ごとに `tools/stage.py` が通常版と検査版の Windows 用ワークスペースを組み立て、それぞれの EXE を生成します。
 - アプリ側の `./build.sh` は開発中の通常コンパイル、`./build.sh --probe` は検査用、`./build.sh --check-arm64` はリンク確認専用です。配布候補は Windows x64 だけです。
 - `dist/BloodCue-Local-win-x64.zip` または `dist/BloodCue-Stream-win-x64.zip` に、アプリの `COMMIT.txt`、共有部の `CORE_COMMIT.txt` とファイル別照合表を格納します。検査版の混入、異なるアダプター、アイコンの欠落、コミットの不一致を検出します。
 - `dist/*Probe.exe` と Stream の `dist/mock-hls` は合成サービスを使う検査用です。通常の ZIP には混ぜません。プラグイン、コンパイラー、SDK、個人ファイルを収録しません。
 
 ### CI のツールと再利用範囲
 
+`ci-player.sh` は公開ワークスペースの検査、通常版、検査版を同時に開始し、すべての成功を確認してから ZIP を作ります。両方のビルドでソースの展開先、IR、オブジェクト、リソースを分離します。リソースが必要になるのはリンク時です。Stream の時間制限付き探索は別の Linux ランナーで行い、コンパイルや素材生成と CPU を競合させません。
+
 GitHub Actions で実行をまたいで再利用するのは、公開されている Zig の圧縮ファイルだけです。PR からはキャッシュに保存しません。取得元にかかわらず展開前に SHA-256 を検査し、異なる場合は中止します。Zig を更新するときは `tools/ci-setup/action.yml` のキーと `tools/ci-toolchain.sh` の配布 URL・ハッシュを一緒に変更します。
 
 比較対象の旧版は固定先の Core を照合し、Blood 0.0.26 とそのライセンスを別に検証します。同じジョブで検証した Zig のアーカイブを再検査し、コンパイル済みの Zig ツールをそのジョブ内だけで再利用します。Blood のストア、テスト結果、EXE と ZIP を実行間で共有しません。
 
 ## Windows で検査する
+
+通常の CI は同じ成果物 ID の ZIP と検査用 EXE を別々の Windows デスクトップに渡します。Package は ZIP の起動と再生、Playback は描画・遅延・自動コメント、Session は操作・認証・各製品の検査を担当します。音声出力の判定とそれに依存する HLS 検査は同じ Session 内で行います。最終ジョブは全検査の結果を確認し、保存対象の ZIP を同じ ID から取得して SHA-256 を再照合します。
+
+`family-probe.ps1` は引数 `-Suite` を省くと従来どおり全項目を順番に実行します。CI の一部を再現するときは `-Suite Playback` または `-Suite Session` を指定できます。
 
 同じコミットとサブモジュールを用意した別の検証用クローンに `dist` を移します。Linux 側で得た ZIP とプローブの SHA-256 を別経路で照合し、PowerShell 7 で以下の `$zipHash` と `$probeHash` に小文字の値を渡します。個人データや実アカウントは不要です。
 
