@@ -2,13 +2,14 @@ namespace player
 
 // The low digits always identify the displayed row, just like ROW_ID.
 // A different prefix length produces a different overflow button on resize.
-priv const TAG_ROW_ID:u64=6000000
-priv const MORE_TAG_ID:u64=TAG_ROW_ID+(CATALOG_LINKS-CATALOG_TAGS)*ROW_ID
-priv fn tag_button(id:u64) -> bool {
-    id>=TAG_ROW_ID && id<MORE_TAG_ID+(CATALOG_LINKS-CATALOG_TAGS)*ROW_ID
-}
+priv const TAG_ROW_ID:u64=10000000
+priv const TAG_HINT_ID:u64=11000000
+priv const MORE_TAG_ID:u64=12000000
+priv fn tag_text(id:u64) -> bool {id>=TAG_ROW_ID && id<MORE_TAG_ID}
+priv fn tag_button(id:u64) -> bool {id>=MORE_TAG_ID && id<MORE_TAG_ID+browse.MAX_TAGS*ROW_ID}
+priv fn tag_target(id:u64) -> bool {(id>=TAG_ROW_ID && id<TAG_HINT_ID) || tag_button(id)}
 priv fn tag_index(id:u64) -> u64 {
-    (id-if id>=MORE_TAG_ID {MORE_TAG_ID} else {TAG_ROW_ID})/ROW_ID
+    if id<MORE_TAG_ID {0} else {(id-MORE_TAG_ID)/ROW_ID}
 }
 
 priv const TAG_GAP:f32=4.0
@@ -43,15 +44,6 @@ priv fn badge_width(mut s:Screen,n:u64) -> f32 needs {Com,std.Unsafe} {
     if n==0 {return 0.0}
     text_glyph(mut s,"+$n",11.0,true).w+TAG_PAD
 }
-priv fn tag_chip(mut s:Screen,id:u64,r:Rect,text:str,ink:u32) needs {Com,std.Unsafe} {
-    let hot=s.hot==id
-    let more=id>=MORE_TAG_ID
-    if hot {pill(s.paint,r,4.0,s.palette.accent)}
-    else if more || s.palette.contrast {outline(s.paint,inset(r,0.5),4.0,1.0,ink)}
-    else {shade(s.paint,r,4.0,ink,0.10)}
-    draw_text(mut s,r,text,11.0,if hot {s.palette.on_accent} else {ink},1,more)
-    hit(mut s,id,r,if more {"残りのタグを表示"} else {"タグで検索"},false)
-}
 priv fn draw_tag_line(mut s:Screen,r:Rect,pos:u64,row:Entry,previous:str,ink:u32,fg:u32) needs {Com,std.Unsafe} {
     let n=row.tags.len()
     let stamp=if previous!="" {"前回 $previous"} else {""}
@@ -69,15 +61,26 @@ priv fn draw_tag_line(mut s:Screen,r:Rect,pos:u64,row:Entry,previous:str,ink:u32
     if layout.info>prior {
         fit_label(mut s,rect(r.x+prior,r.y,layout.info-prior,r.h),row.subtitle,11.5,ink,false)
     }
-    let x=r.x+layout.info+FACT_GAP
+    let start=r.x+layout.info+FACT_GAP
+    let x=start
     for i in 0..layout.shown {
         let chip=text_glyph(mut s,row.tags[i],11.0,false).w+TAG_PAD
-        tag_chip(mut s,TAG_ROW_ID+i*ROW_ID+pos,rect(x,r.y,chip,r.h),row.tags[i],fg)
+        if i==0 {line(s.paint,x+1.0,r.y+3.0,x+1.0,bottom(r)-3.0,1.0,ink)}
+        else {circle(s.paint,x+3.0,cy(r),1.2,ink)}
+        label(mut s,rect(x+TAG_PAD,r.y,chip-TAG_PAD,r.h),row.tags[i],11.0,ink)
         x+=chip+TAG_GAP
     }
+    // Plain text has no command, hand cursor or hover decoration. Keep a
+    // double-click on it from falling through to the video underneath.
+    if layout.shown>0 {hit(mut s,TAG_ROW_ID+pos,rect(start,r.y,x-start-TAG_GAP,r.h),"",false)}
     if layout.more>0.0 {
         let b=rect(minf(x,right(r)-layout.more),r.y,layout.more,r.h)
-        tag_chip(mut s,MORE_TAG_ID+layout.shown*ROW_ID+pos,b,"+${n-layout.shown}",fg)
+        let id=MORE_TAG_ID+layout.shown*ROW_ID+pos
+        let hot=s.hot==id
+        if hot {pill(s.paint,b,4.0,s.palette.accent)}
+        else {outline(s.paint,inset(b,0.5),4.0,1.0,fg)}
+        draw_text(mut s,b,"+${n-layout.shown}",11.0,if hot {s.palette.on_accent} else {fg},1,true)
+        hit(mut s,id,b,"残りのタグを表示",false)
     }
 }
 
@@ -86,7 +89,7 @@ priv fn draw_tag_line(mut s:Screen,r:Rect,pos:u64,row:Entry,previous:str,ink:u32
 priv fn valid_tag_hit(s:Screen,m:Model,id:u64) -> bool {
     let lib=m.lib
     let pos=id%ROW_ID
-    if ACCEPT_FILES || !tag_button(id) || s.rows_drawn!=lib.revision || !panel_open(m,s.width) ||
+    if ACCEPT_FILES || !tag_target(id) || s.rows_drawn!=lib.revision || !panel_open(m,s.width) ||
         pos<lib.top || pos>=lib.top+lib.page || pos>=lib.visible.len() || tag_index(id)>=at(lib,pos).tags.len() {return false}
     let row=area_for(s,ROW_ID+pos)
     let panel=window_layout(s,m).library
@@ -95,23 +98,21 @@ priv fn valid_tag_hit(s:Screen,m:Model,id:u64) -> bool {
 }
 priv fn remaining_tags(lib:Library,id:u64,anchor:Rect) -> Popup {
     let pos=id%ROW_ID
-    let p=Popup {kind:.Files {row:pos,selected:lib.count,revision:lib.revision},
-        tag_anchor:id,x:anchor.x,y:bottom(anchor)+3.0}
+    let p=Popup {kind:.Tags {anchor:id,revision:lib.revision},x:anchor.x,y:bottom(anchor)+3.0}
     let tags=at(lib,pos).tags
-    for i in tag_index(id)..tags.len() {item(mut p.items,CATALOG_TAGS+i,tags[i],"",false,true)}
+    for i in tag_index(id)..tags.len() {item(mut p.items,0,tags[i],"",false,false)}
     move p
 }
 priv fn align_tag_popup(mut app:App) {
-    let id=app.m.popup.tag_anchor
-    if !(app.m.popup.kind is .Files {row,selected,revision} && revision==app.m.lib.revision &&
-        row==id%ROW_ID && selected==app.m.lib.count) || !valid_tag_hit(app.s,app.m,id) {
+    let .Tags {anchor,revision}=app.m.popup.kind else {return}
+    if revision!=app.m.lib.revision || !valid_tag_hit(app.s,app.m,anchor) {
         app.m.popup=Popup {}
         app.s.hot=0
         return
     }
-    let anchor=area_for(app.s,id)
-    app.m.popup.x=anchor.x
-    app.m.popup.y=bottom(anchor)+3.0
+    let area=area_for(app.s,anchor)
+    app.m.popup.x=area.x
+    app.m.popup.y=bottom(area)+3.0
     popup_scroll(mut app.m.popup,popup_capacity(app.s))
 }
 
@@ -134,14 +135,23 @@ test "row tags fit complete labels and reserve the exact remaining count" {
     assert all.shown==2 && all.more==0.0
 }
 
-test "overflow keeps the visible row and the original tag indices" {
+test "tag overflow is read only and contains only the hidden suffix of the displayed row" {
     let lib=Library {rows:[Entry {name:"対象",tags:["一","二","三"]},Entry {name:"選択中",selected:true}],
         visible:[1,0],count:1,revision:9}
     let id=MORE_TAG_ID+ROW_ID+1
     let p=remaining_tags(lib,id,rect(120.0,130.0,25.0,16.0))
-    assert p.kind is .Files {row,revision,selected} && row==1 && revision==9 && selected==1
+    assert p.kind is .Tags {anchor,revision} && anchor==id && revision==9
     assert p.items.len()==2 && p.items[0].title=="二" && p.items[1].title=="三"
-    assert p.items[0].id==CATALOG_TAGS+1 && p.items[1].id==CATALOG_TAGS+2
+    for entry in p.items {assert entry.id==0 && entry.disabled}
+    popup_move(mut p,40,1)
+    assert p.top==1
+    popup_move(mut p,38,1)
+    assert p.top==0
+    popup_move(mut p,35,1)
+    assert p.top==1
+    popup_move(mut p,36,1)
+    assert p.top==0
     assert tag_button(id) && !row_target(id) && !folder_button(id)
-    assert tag_index(TAG_ROW_ID+2*ROW_ID+1)==2
+    assert tag_text(TAG_ROW_ID+1) && !tag_button(TAG_ROW_ID+1)
+    assert tag_text(TAG_HINT_ID+1) && !tag_target(TAG_HINT_ID+1)
 }

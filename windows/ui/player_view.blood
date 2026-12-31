@@ -60,11 +60,11 @@ priv fn draw_scene(mut app:App,now:u64) -> bool needs {Win,Com,std.Unsafe} {
     let preview=preview_video(app.s,app.m.lib,now)
     update_visible(mut app.images,app.m.config.offline || app.m.demo || app.m.pending_demo,
         list_image_width(app.m.lib.prefs.size,app.s.scale),preview)
-    if app.m.popup.tag_anchor!=0 {align_tag_popup(mut app)}
+    if app.m.popup.kind is .Tags {..} {align_tag_popup(mut app)}
     if modal(app.m) {draw_confirmation(mut app.s,app.m);tooltip(mut app.s,now)}
     else if app.m.popup.kind != .Closed {
         draw_popup(mut app.s,app.m.popup)
-        if app.s.hot==FILE_HINT || app.m.popup.tag_anchor!=0 {tooltip(mut app.s,now)}
+        if app.s.hot==FILE_HINT || tag_text(app.s.hot) {tooltip(mut app.s,now)}
     }
     else if preview!="" {hover_image(app.s,preview,app.images)}
     else if app.s.hot!=SEEK {tooltip(mut app.s,now)}

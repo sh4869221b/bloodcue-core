@@ -92,6 +92,12 @@ priv fn popup_scroll(mut p:Popup,capacity:u64) {
 priv fn popup_move(mut p:Popup,key:u64,cap:u64) {
     let n=p.items.len()
     if n==0 { return }
+    if p.kind is .Tags {..} {
+        let last=last_top(n,cap)
+        p.top=if key==36 {0u64} else if key==35 {last} else {move_by(p.top,1,last,key==40)}
+        p.index=p.top
+        return
+    }
     if key==36 {p.index=n-1}
     if key==35 {p.index=0}
     let step=if key==35 || key==38 {n-1} else {1u64}
@@ -135,6 +141,11 @@ priv fn draw_popup(mut s:Screen,menu:Popup) needs { Com,std.Unsafe } {
     for i in menu.top..std.num.min(menu.items.len(),menu.top+count) {
         let ch=menu.items[i]
         let b=rect(x+5.0,y+6.0+header+(i-menu.top).to_f32()*33.0,w-10.0,33.0)
+        if menu.kind is .Tags {..} {
+            fit_label(mut s,rect(b.x+10.0,b.y,b.w-20.0,b.h),ch.title,13.0,t.text,false)
+            hit(mut s,TAG_HINT_ID+i,b,ch.title,false)
+            continue
+        }
         let selected=(i==menu.index) && !ch.disabled
         if selected { pill(p,b,5.0,t.select) }
         let c=if ch.disabled {t.muted} else if selected {t.on_select} else if ch.danger {t.danger} else {t.text}
@@ -145,8 +156,7 @@ priv fn draw_popup(mut s:Screen,menu:Popup) needs { Com,std.Unsafe } {
         let room=if ch.suffix!="" {minf(w*0.33,text_glyph(mut s,ch.suffix,12.0,false).w+10.0)} else {0.0f32}
         fit_label(mut s,rect(x+32.0,b.y,w-43.0-room,33.0),ch.title,13.0,c,false)
         if ch.suffix!="" { draw_text(mut s,rect(x+w-room-15.0,b.y,room,33.0),ch.suffix,12.0,if selected {c} else {t.muted},2,false) }
-        let hint=if menu.tag_anchor!=0 && s.hot==MENU_ID+i {ch.title.clone()} else {""}
-        hit(mut s,MENU_ID+i,b,hint,false)
+        hit(mut s,MENU_ID+i,b,"",false)
     }
     if count<menu.items.len() {
         let scale=(h-14.0)/menu.items.len().to_f32()

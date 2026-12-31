@@ -126,19 +126,19 @@ priv struct Choice { id:u64, title:str, suffix:str="", checked:bool=false, disab
 @derive(Copy, Eq)
 priv enum MenuPage { Main, Comments, Columns, Sort, Rate }
 
-/// Only a library context menu can refer to a row. The selection and the
-/// generation of the visible list belong to that same snapshot.
+/// Tag popups only display text. A row command also snapshots the
+/// selection so it cannot act on a different set of items.
 @derive(Copy, Eq)
 priv enum PopupKind {
     Closed
     Page(MenuPage)
     Tools
+    Tags { anchor:u64, revision:u64 }
     Files { row: u64, selected: u64, revision: u64 }
 }
 
 priv struct Popup {
     kind: PopupKind = .Closed
-    tag_anchor:u64=0
     detail: str = ""
     x:f32=0.0
     y:f32=0.0

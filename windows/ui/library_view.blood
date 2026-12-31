@@ -154,7 +154,7 @@ priv fn draw_entry(mut s:Screen,lib:Library,pos:u64,r:Rect,images:Images,playing
     let row=at(lib,pos)
     let active=s.active && s.focus==LIBRARY
     let hot=s.hot==ROW_ID+pos || s.hot==THUMB_ID+pos || s.hot==FOLDER_ROW_ID+pos ||
-        (tag_button(s.hot) && s.hot%ROW_ID==pos)
+        (tag_target(s.hot) && s.hot%ROW_ID==pos)
     let foreground=row_ink(t,row.selected,active,hot)
     let outer=rect(r.x+5.0,r.y+1.0,r.w-11.0,r.h-2.0)
     if row.selected { pill(s.paint,outer,5.0,if active {t.select} else {t.inactive}) }

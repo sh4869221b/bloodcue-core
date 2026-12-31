@@ -97,8 +97,9 @@ priv fn flag(c: std.json.Cursor,key: str,otherwise: bool) -> bool {
     let m=c.field(key) ?? return otherwise
     m.as_bool() ?? otherwise
 }
+pub const MAX_TAGS:u64=24
 priv fn add_tag(mut tags: Vec<str>, value: str) {
-    if tags.len()<24 && value.len()<=256 && safe_text(value) && !tags.contains(value) {
+    if tags.len()<MAX_TAGS && value.len()<=256 && safe_text(value) && !tags.contains(value) {
         tags.push(value.clone())
     }
 }
@@ -120,7 +121,7 @@ priv fn tags_of(c: std.json.Cursor, mut tags: Vec<str>) fails {std.json.Bad} {
         let .Some(item)=values.next_elem()? else {break}
         let value=if item.kind()? is .Str {item.as_str()?} else {field(item,"name",128)}
         add_tag(mut tags,value)
-        if tags.len()==24 {break}
+        if tags.len()==MAX_TAGS {break}
     }
 }
 // Gather the optional nested objects while walking a video once. The

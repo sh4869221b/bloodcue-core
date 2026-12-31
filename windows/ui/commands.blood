@@ -38,12 +38,6 @@ priv fn menu_at(mut app:App,page:MenuPage,x:f32,y:f32) {
 }
 priv fn click_menu(mut app:App,index:u64) needs {Win,Callbacks,Com,std.Unsafe} {
     if index>=app.m.popup.items.len() || app.m.popup.items[index].disabled {return}
-    if app.m.popup.tag_anchor!=0 && !valid_tag_hit(app.s,app.m,app.m.popup.tag_anchor) {
-        app.m.popup=Popup {}
-        app.s.hot=0
-        app.s.dirty=true
-        return
-    }
     let command=app.m.popup.items[index].id
     let kind = app.m.popup.kind
     let trigger = if kind is .Page(.Rate) { RATE } else { MENU }
