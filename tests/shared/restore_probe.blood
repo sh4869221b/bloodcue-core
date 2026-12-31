@@ -40,12 +40,24 @@ priv fn panels_probe(mut app:App,q:Launch,step:str) -> bool needs {Win,Callbacks
     if !child_shortcut(mut app,76,COMMENT_LIST) || !child_shortcut(mut app,188,SETTINGS) ||
         !child_click(mut app,SETTINGS,KEEP_READERS) || !close_child(mut app,SETTINGS) ||
         !app.m.preferences.remember_readers || !app.m.preferences.show_comments || app.m.preferences.show_overview {return false}
+    // The delayed case needs an existing file so the next save is a
+    // replacement even when the worker would otherwise combine both edits.
+    if env("BLOODCUE_STALL_CASE")=="gain" && (!settle_profile(mut app) ||
+        app.preferences.raw=="" || !current_document(app.preferences)) {return false}
     if !child_shortcut(mut app,73,TITLE_HINT) || !app.m.preferences.show_overview {return false}
+    // Opening the overview queues a preference write. The window can be
+    // visible before that write reaches disk. Compare committed states.
+    if !settle_profile(mut app) || !app.preferences.writable ||
+        !app.m.preferences.remember_readers || !app.m.preferences.show_comments || !app.m.preferences.show_overview ||
+        app.preferences.raw!=std.json.encode(app.m.preferences) || !current_document(app.preferences) {
+        log("probe=reader-commit-failed");return false
+    }
     let disk=app.preferences.raw.clone()
     let comments=child_hwnd(app,COMMENT_LIST)
     if !test_key(mut app,child_hwnd(app,TITLE_HINT),122) || !app.m.full ||
         !child_shortcut(mut app,76,COMMENT_LIST) || Win.post(comments,16,0,0)==0 ||
-        !advance_test(mut app,125) || Win.visible(comments)!=0 || disk!=app.preferences.raw {return false}
+        !advance_test(mut app,125) || Win.visible(comments)!=0 || !settle_profile(mut app) ||
+        !app.preferences.writable || disk!=app.preferences.raw || !current_document(app.preferences) {return false}
     log("probe=parked-windows-saved")
     no_browser(app)
 }

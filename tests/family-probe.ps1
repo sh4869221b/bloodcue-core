@@ -68,6 +68,11 @@ function Invoke-ContractTrial {
         $start.Environment['BLOODCUE_CATALOG'] = '1'
     } else {
         $start.Environment['BLOODCUE_PROFILE_STEP'] = $Step
+        if ($Step -eq 'panels-save' -and $CaseName -eq 'gain') {
+            # The gain probe delays replacements of player-preferences.json.
+            $start.Environment['BLOODCUE_STALL_CASE'] = $CaseName
+            $start.Environment['BLOODCUE_STALL_MS'] = "$WaitMs"
+        }
     }
     $p = [Diagnostics.Process]::Start($start)
     $out = $p.StandardOutput.ReadToEndAsync()
@@ -151,6 +156,12 @@ function Invoke-ContractTrial {
         foreach ($marker in $Markers) {
             if ($lines -cnotcontains $marker) { throw "$Name $Step missing $marker" }
         }
+        if ($Step -eq 'panels-save' -and $CaseName -eq 'gain') {
+            $writes = [regex]::Matches($trace, '(?m)^cost=write kind=3 ui=false at_us=\d+ flush_us=(\d+) ')
+            if ($writes.Count -lt 2 -or [long]$writes[-1].Groups[1].Value -lt 250000) {
+                throw "$Name missing delayed preference replacement"
+            }
+        }
         if ($Step -eq 'related') {
             foreach ($request in 'probe=tree-first-public-get','probe=tree-rate-limit') {
                 if (@($lines -ceq $request).Count -ne 1) { throw "$Name repeated or missed $request" }
@@ -233,6 +244,8 @@ function Test-Profiles([string]$exe, [string]$label) {
         if ($step -eq 'panels-reopen') { $required += 'probe=passive-restore-preserved-player-focus' }
         Invoke-ContractTrial $exe $label $step 'Reading' $required
     }
+    Write-Host "$label timing case=panels-save delay=300"
+    Invoke-ContractTrial $exe $label 'panels-save' 'SlowReading' @('probe=parked-windows-saved','probe=profile-panels-save-ok') 'gain' 300
     Invoke-ContractTrial $exe $label 'expired-seed' 'Dormant' @('probe=sealed-dormant-session','probe=profile-expired-seed-ok')
     Invoke-ContractTrial $exe $label 'expired-restart' 'Dormant' @('probe=stored-expiry-no-browser-or-check','probe=profile-expired-restart-ok')
     foreach ($step in 'seed','verify','isolated','transient','logout','cleared','interactive','comments') {
