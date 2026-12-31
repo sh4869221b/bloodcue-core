@@ -1,14 +1,14 @@
 namespace player
 
-priv fn previous_record(shelf:WatchLibrary,loc:Locator) -> Option<Saved> {
+priv fn previous_record(shelf:WatchLibrary,loc:Locator) -> Option<view Saved> from { shelf } {
     // Reopening the same movie can follow its final checkpoint in the
     // same pump, before either worker submission or completion.
-    for u in shelf.pending {if same_locator(u.row.locator,loc) {return .Some(u.row.clone())}}
+    for u in shelf.pending {if same_locator(u.row.locator,loc) {return .Some(u.row)}}
     if !shelf.stopping {
-        for u in shelf.submitted {if same_locator(u.row.locator,loc) {return .Some(u.row.clone())}}
+        for u in shelf.submitted {if same_locator(u.row.locator,loc) {return .Some(u.row)}}
     }
     let i=shelf.index.get_cloned_str(history_key(loc))?
-    .Some(shelf.records[i].clone())
+    .Some(shelf.records[i])
 }
 @derive(std.Json)
 priv struct WatchUpdate {row:Saved,start:bool,checkpoint:bool=false,expected:str=""}
@@ -131,10 +131,10 @@ priv fn record_view(mut app:App,saved:Saved) needs {Win} {
     app.shelf.previous=0
     let row=saved.clone()
     if previous_record(app.shelf,row.locator) is .Some(previous) {
-        app.shelf.previous=previous.watched
         row.position=previous.position
         row.duration=previous.duration
         row.completed=previous.completed
+        app.shelf.previous=previous.watched
     }
     if !record_allowed(app) {return}
     row.watched=wall_ms()
@@ -202,22 +202,21 @@ priv fn save_favorite(mut app:App,e:Saved) needs {Win} {
     refresh_dialogs(mut app)
 }
 
-priv fn row_watch_record(shelf:WatchLibrary,m:Model,pos:u64) -> Option<Saved> {
+priv fn row_watch_record(shelf:WatchLibrary,m:Model,pos:u64) -> Option<view Saved> from { shelf } {
     if pos>=m.lib.visible.len() {return .None}
     let row=at(m.lib,pos)
-    if row.dir {return .None}
+    if !watchable_row(row) {return .None}
     if ACCEPT_FILES {
-        if row.id.index==0 || !video_name(row.name) {return .None}
+        if row.id.index==0 {return .None}
         return previous_record(shelf,.File {path:row_path(m.lib,pos),id:row.id,folder:false})
     }
-    if !browse.watch_id(row.video) {return .None}
     previous_record(shelf,.Service(browse.Route {section:.Watch,key:row.video.clone()}))
 }
 /// The active row shows its previous viewing date, not the current start time.
 priv fn row_watched(shelf:WatchLibrary,m:Model,pos:u64) -> u64 {
     watched_stamp(shelf,m,row_watch_record(shelf,m,pos))
 }
-priv fn watched_stamp(shelf:WatchLibrary,m:Model,record:Option<Saved>) -> u64 {
+priv fn watched_stamp(shelf:WatchLibrary,m:Model,record:Option<view Saved>) -> u64 {
     let .Some(item)=record else {return 0}
     match item.locator {
         .File {id,path,..} => if same_id(m.active_id,id) && m.media==path {shelf.previous} else {item.watched}
@@ -225,9 +224,9 @@ priv fn watched_stamp(shelf:WatchLibrary,m:Model,record:Option<Saved>) -> u64 {
     }
 }
 test "previous watch on the current row is stable and does not follow a different file identity" {
-    let m=Model {watch_id:"sm9",media:"C:\\clip.mp4",active_id:Identity {volume:1,index:5,created:42}}
+    let m=Model {watch_id:"sm9",media:"C:\\Clip.MP4",active_id:Identity {volume:1,index:5,created:42}}
     m.lib.prefs.folder="C:\\"
-    m.lib.rows=[Entry {name:"clip.mp4",video:"sm9",id:m.active_id}]
+    m.lib.rows=[Entry {name:"Clip.MP4",folded:"clip.mp4",video:"sm9",id:m.active_id}]
     m.lib.visible=[0]
     let shelf=WatchLibrary {previous:123}
     let loc=if ACCEPT_FILES {Locator.File {path:m.media.clone(),id:m.active_id,folder:false}}
@@ -254,7 +253,7 @@ test "completed watches keep independent replay positions across the old history
         apply_watch_updates(mut shelf,[WatchUpdate {row:move row,start:true}])
     }
     let loc=Locator.Service(browse.Route {section:.Watch,key:"sm1"})
-    let .Some(first)=previous_record(shelf,loc) else {assert false;return}
+    let .Some(first)=previous_record(shelf,loc).cloned() else {assert false;return}
     assert shelf.records.len()==1001 && first.watched==1 && matching_entries(shelf.records,"動画1 ",.All)[0]==0
     playback_position(mut first,100,100,true)
     assert first.completed && first.position==0
@@ -314,7 +313,7 @@ test "re-enabled history keeps a late committed completion and any newer replay 
         for advanced in [false,true] {
             let shelf=WatchLibrary {records:[old.clone()],stopping:true,submitted:[WatchUpdate {row:ended.clone(),start:false}]}
             reindex_history(mut shelf)
-            let replay=previous_record(shelf,old.locator).get()?
+            let replay=previous_record(shelf,old.locator).cloned().get()?
             assert !replay.completed
             replay.watched=200
             queue_watch_update(mut shelf,replay.clone(),true)

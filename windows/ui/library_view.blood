@@ -101,7 +101,7 @@ priv fn draw_columns(mut s:Screen,prefs:PanelPrefs,r:Rect) needs { Com,std.Unsaf
 @derive(Copy, Eq)
 priv enum WatchState { Unwatched, InProgress, Completed }
 
-priv fn watch_state(record:Option<Saved>) -> WatchState {
+priv fn watch_state(record:Option<view Saved>) -> WatchState {
     if record is .Some(row) && row.watched!=0 {
         if row.completed {.Completed} else {.InProgress}
     } else {.Unwatched}
@@ -303,14 +303,14 @@ priv fn draw_library(mut s:Screen,m:Model,r:Rect,images:Images,shelf:WatchLibrar
 test "watch state uses explicit completion and supports legacy history with unknown duration" {
     assert watch_state(.None)==.Unwatched
     let item=make_pin(.Service(browse.Route {section:.Watch,key:"sm9"}),"test")
-    assert watch_state(.Some(item.clone()))==.Unwatched
+    assert watch_state(.Some(item))==.Unwatched
     item.watched=1
-    assert watch_state(.Some(item.clone()))==.InProgress
+    assert watch_state(.Some(item))==.InProgress
     item.duration=100
     item.position=99
-    assert watch_state(.Some(item.clone()))==.InProgress
+    assert watch_state(.Some(item))==.InProgress
     item.completed=true
-    assert watch_state(.Some(move item))==.Completed
+    assert watch_state(.Some(item))==.Completed
 }
 
 test "watch state skips folders and unavailable or non-video rows" {

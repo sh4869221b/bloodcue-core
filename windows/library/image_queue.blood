@@ -23,9 +23,7 @@ priv struct Images {
 }
 
 priv fn clear_images(mut images:Images) needs {Com,std.Unsafe} {
-    for k in images.cache.keys_view() {
-        if images.cache.get_view(k) is .Some(pic) {release(pic.bitmap)}
-    }
+    for pic in images.cache.values_view() {release(pic.bitmap)}
     images.cache=Map.new()
     images.idle_until=0
     release(images.preview.bitmap)
@@ -89,14 +87,10 @@ priv fn update_visible(mut images:Images,offline:bool,size:ImageSize,hover:str) 
     if changed {
         images.idle_until=0
         // Keep the smaller bitmap visible during a DPI or size upgrade.
-        let keys=[id.clone() for id in images.cache.keys_view()]
-        for key in keys {
-            if images.cache.get_view(key) is .Some(old) {
-                let pic=old.to_owned()
-                pic.checked=false
-                pic.done=false
-                images.cache.insert(key.clone(),pic)
-            }
+        let pictures=images.cache.values_view_mut()
+        for pic in mut pictures {
+            pic.checked=false
+            pic.done=false
         }
     }
     if images.wanted!=images.visible {

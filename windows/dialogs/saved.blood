@@ -126,17 +126,20 @@ priv fn draw_saved(mut d:Dialog,app:App,body:Rect,page:SavedTab) needs {Win,Com,
         let e=if history {app.shelf.records[idx]} else {app.shelf.data.pins[idx]}
         let ink=list_ink(d,i)
         let x=b.x+9.0
-        let hint="${e.title}    ${locator_label(e.locator)}"
-        if locator_valid(e.locator,true) {
-            let state=watch_state(previous_record(app.shelf,e.locator))
+        let badge:Option<WatchState>=if locator_valid(e.locator,true) {
+            .Some(watch_state(previous_record(app.shelf,e.locator)))
+        } else {.None}
+        if badge is .Some(state) {
             let width=watch_cell_width(app.m.lib.prefs)
             draw_watch_state(mut d.s,state,rect(x,b.y+1.0,width,23.0),app.m.lib.prefs.watch_text,ink)
             x+=width
-            hint="${watch_label(state)}    $hint"
         }
         fit_label(mut d.s,rect(x,b.y+1.0,right(b)-9.0-x,23.0),e.title,14.0,ink,true)
         fit_label(mut d.s,rect(b.x+9.0,b.y+25.0,b.w-18.0,18.0),item_detail(e,history),11.5,if i==d.selected {ink} else {t.muted},false)
-        d.s.hits[d.s.hits.len()-1].hint=move hint
+        list_hint(mut d.s,i) {
+            let hint="${e.title}    ${locator_label(e.locator)}"
+            if badge is .Some(state) {"${watch_label(state)}    $hint"} else {hint}
+        }
     }
     let foot=bottom(body)-45.0
     if selected_saved(app.shelf,d,page) is .Some(target) {

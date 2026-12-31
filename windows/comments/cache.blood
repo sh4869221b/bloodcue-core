@@ -66,15 +66,19 @@ priv fn cache_read(profile:str,video:str,history:bool,s:Signing) -> CacheRead ne
     result
 }
 priv fn cancelled(stop:u64) -> bool needs {Win} {stop!=0 && Win.wait(stop,0)!=258}
-priv fn cache_write(mut base:CacheRead,video:str,history:bool,rows:Vec<bloodcue.Comment>,s:Signing,guard:CommitGuard) -> bool needs {Win} {
+priv fn encode_snapshot(video:str,history:bool,mut rows:Vec<bloodcue.Comment>,move tag:str) -> Option<str> {
+    let snap=Snapshot {version:1,video:video.clone(),history,rows:std.mem.take(mut rows),tag}
+    defer {rows=move snap.rows}
+    if !valid_cache(snap,video,history) {return .None}
+    .Some(std.json.encode(snap))
+}
+priv fn cache_write(mut base:CacheRead,video:str,history:bool,mut rows:Vec<bloodcue.Comment>,s:Signing,guard:CommitGuard) -> bool needs {Win} {
     let stop=guard.stop
     if (!base.data.ok && !base.data.missing) || !base.doc.writable || cancelled(stop) {return false}
     let json=std.json.encode(rows)
     if json.len()>MAX_SIDECAR {return false}
     let tag=mac(s,cache_domain(video,history),json)
-    let value=Snapshot {version:1,video:video.clone(),history,rows:rows.clone(),tag}
-    if !valid_cache(value,video,history) {return false}
-    let content=std.json.encode(value)
+    let .Some(content)=encode_snapshot(video,history,mut rows,move tag) else {return false}
     if cancelled(stop) || content.len()>MAX_SIDECAR {return false}
     save_guarded(mut base.doc,content,guard)
 }
@@ -82,7 +86,7 @@ priv fn append_history(mut base:CacheRead,video:str,rows:[bloodcue.Comment],s:Si
     if !base.data.ok && !base.data.missing {return CommentData {error:HISTORY_BAD}}
     let result=merge_fresh_history(base.data.rows,rows)
     if !result.ok {return result}
-    if !cache_write(mut base,video,true,result.rows,s,guard) {return CommentData {error:HISTORY_FAILED}}
+    if !cache_write(mut base,video,true,mut result.rows,s,guard) {return CommentData {error:HISTORY_FAILED}}
     result.saved=true
     result
 }
@@ -101,4 +105,25 @@ test "cache identity, strict ordering, versions, duplicate histories and count b
     assert !valid_cache(s,"sm9",false)
     let json=std.json.encode(s)
     assert !bounded_array(json,"rows",1)? && bounded_array(json,"rows",2)?
+}
+
+test "v1 cache and archive encoding restores every row even when validation fails" {
+    let tag=std.text.repeat("a",64)
+    let rows:Vec<bloodcue.Comment>=[
+        bloodcue.Comment {ms:1,body:"公開\n\"一行目\"",origin:tag.clone(),posted:1},
+        bloodcue.Comment {ms:1,body:"末尾",origin:std.text.repeat("b",64),posted:2,order:1,
+            score:.Some(-4800),score_disabled:.Some(false)}
+    ]
+    let original=std.json.encode(rows)
+    for history in [false,true] {
+        let expected=Snapshot {version:1,video:"sm9",history,rows:rows.clone(),tag:tag.clone()}
+        assert encode_snapshot("sm9",history,mut rows,tag.clone())==.Some(std.json.encode(expected))
+        assert std.json.encode(rows)==original
+        assert encode_snapshot("sm9",history,mut rows,"") is .None
+        assert std.json.encode(rows)==original
+    }
+    rows[1].origin=tag.clone()
+    let duplicate=std.json.encode(rows)
+    assert encode_snapshot("sm9",true,mut rows,move tag) is .None
+    assert std.json.encode(rows)==duplicate
 }

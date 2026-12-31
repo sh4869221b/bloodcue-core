@@ -371,7 +371,7 @@ priv fn service_comments(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
             // Retain only an accepted signed result for its final, private
             // view. An obsolete request has no authority to seed a merge.
             if op==.Session && app.flow.past.phase is .Pending && app.flow.source==.Loaded(.Session) {
-                app.flow.past.signed=std.bytes.to_str(data) ?? ""
+                app.flow.past.signed=Vec.into_str(move data) ?? ""
             }
             if redisplay {app.flow.op=.Some(.ShowHistory)}
         }

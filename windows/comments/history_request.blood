@@ -82,7 +82,7 @@ priv fn leased_page(q:HistoryRead,cancel:u64,mut times:PastTimes) -> HistoryRepl
         past_penalty(mut times,.Status(code),wall_ms())
         fail past_http(.Thread,.Status(code))
     }
-    let page=std.bytes.to_str(data) ?? fail .Invalid
+    let page=Vec.into_str(move data) ?? fail .Invalid
     let targets:Vec<TargetRef>=[]
     for t in plan.targets {targets.push(TargetRef {id:t.id.clone(),fork:t.fork.clone(),score_disabled:t.score_disabled})}
     HistoryReply {targets:std.json.encode(targets),page}

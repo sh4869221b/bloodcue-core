@@ -4,7 +4,6 @@ namespace bloodcue
 // at t=0 without wrapping and keeps the original timestamp for histograms.
 pub const LEAD:u64=1000
 pub const MOVING_MS:u64=4000
-priv const STILL_MS:u64=3000
 pub const HISTORY_BUDGET:u64=192
 @derive(Copy)
 pub struct Entrance { row: u64, start: u64, end: u64, mode: CaptionMode }
@@ -19,16 +18,15 @@ pub struct Track {
 }
 pub fn make_track(rows:[Comment]) -> Track {
     let t=Track {cues:Vec.with_capacity<Entrance>(rows.len())}
-    let ends=Vec.with_capacity<u64>(rows.len())
     for i in 0..rows.len() {
         let row=rows[i]
         let mode = caption_mode(row.mode) ?? .Scroll
         let start = row.ms + if mode is .Scroll { 0u64 } else { LEAD }
-        let end = start + if mode is .Scroll { MOVING_MS } else { STILL_MS }
+        // Fixed captions enter one second later but expire with scrolling ones.
+        let end = row.ms + MOVING_MS
         t.cues.push(Entrance { row: i, start, end, mode })
-        ends.push(end)
     }
-    t.cues.sort_by_key { c => (c.start << 16) + c.row }
+    t.cues.sort_by_key { c => c.start }
     let after=rows.len()
     t.fixed=Vec.filled<u64>(after,after)
     let k=after
@@ -42,12 +40,13 @@ pub fn make_track(rows:[Comment]) -> Track {
     let started=0u64
     let ended=0u64
     let base=0u64
-    while ended<ends.len() {
-        let at=ends[ended]
-        while ended<ends.len() && ends[ended]==at {ended+=1}
+    while ended<rows.len() {
+        let ms=rows[ended].ms
+        let at=ms+MOVING_MS
+        while ended<rows.len() && rows[ended].ms==ms {ended+=1}
         while started<t.cues.len() && t.cues[started].start<at {started+=1}
         let live=started-ended
-        if ended<ends.len() && (live==0 || ended-base>=std.num.max(HISTORY_BUDGET,live)) {
+        if ended<rows.len() && (live==0 || ended-base>=std.num.max(HISTORY_BUDGET,live)) {
             t.cuts.push(at)
             base=ended
         }
