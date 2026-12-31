@@ -15,6 +15,7 @@ import pin
 import daily
 import renderer
 import portable
+import ci_contracts
 
 
 def git(root, *args):
@@ -54,6 +55,18 @@ class Portable(unittest.TestCase):
 
 
 class CiScheduling(unittest.TestCase):
+    def test_json_numbers_cannot_stand_in_for_booleans(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "settings.json"
+            file.write_text('{"offline": 1}')
+            source = (CORE / "windows/settings.blood").read_text()
+            with self.assertRaisesRegex(ValueError, "settings.json.offline"):
+                ci_contracts.check_document(file, source, "Settings", offline=True)
+            file.write_text('{"offline": true}')
+            with self.assertRaisesRegex(ValueError, "Settings.offline"):
+                ci_contracts.check_document(file, source.replace("offline: bool", "offline: str"),
+                                            "Settings", offline=True)
+
     def test_parallel_steps_join_and_propagate_either_failure(self):
         script = """
             source tools/ci-parallel.sh
@@ -281,6 +294,13 @@ class Renderer(unittest.TestCase):
                         self.assertEqual(config["volume"], 10)
                     else:
                         self.assertFalse((state / "renderer.json").exists())
+
+    def test_unknown_adapter_cannot_silently_create_a_stream_profile(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "trial"
+            with self.assertRaisesRegex(ValueError, "Unexpected product"):
+                daily.profile(path, "Steam")
+            self.assertFalse(path.exists())
 
     def test_retired_request_is_not_a_benchmark_or_an_opt_in(self):
         with tempfile.TemporaryDirectory() as temp:

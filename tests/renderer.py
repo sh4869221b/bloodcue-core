@@ -14,8 +14,8 @@ import tempfile
 import daily
 
 
-NATIVE = "D3D12Native"
-MODES = ("D3D11", NATIVE)
+NATIVE = daily.Renderer.Native12.value
+MODES = tuple(mode.value for mode in daily.Renderer)
 TIMINGS = ("decode_completed", "decode_wait_us", "decode_peak_us", "read_peak_us", "draw_wait_us",
            "draw_peak_us", "present_us", "present_peak_us", "native_draws", "glyph_runs")
 

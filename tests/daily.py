@@ -5,6 +5,7 @@ is the exact release archive, verified before either executable is started.
 """
 import argparse
 import ctypes
+from enum import Enum, unique
 import hashlib
 import json
 import os
@@ -84,21 +85,42 @@ def folder(root, video=VIDEO):
     return movie
 
 
+@unique
+class Product(Enum):
+    Local = "NiconeonBlood", "file-panel.json"
+    Stream = "BloodCueStream", "catalog-panel.json"
+
+    def __init__(self, folder, panel):
+        self.folder = folder
+        self.panel = panel
+
+
+@unique
+class Renderer(Enum):
+    D3D11 = "D3D11"
+    Native12 = "D3D12Native"
+
+
 def profile(root, product, *, renderer=None, audible=False):
-    if renderer is not None and renderer not in ("D3D11", "D3D12Native"):
-        raise ValueError("Unexpected renderer")
-    local = product == "Local"
-    state = root / ("NiconeonBlood" if local else "BloodCueStream")
+    try:
+        adapter = Product[product]
+    except KeyError as err:
+        raise ValueError("Unexpected product") from err
+    try:
+        mode = Renderer(renderer) if renderer is not None else None
+    except ValueError as err:
+        raise ValueError("Unexpected renderer") from err
+    local = adapter is Product.Local
+    state = root / adapter.folder
     state.mkdir(parents=True)
     settings = dict(version=1, offline=True, comments=True, fps=60, muted=True)
-    if renderer is not None:
-        (state / "renderer.json").write_text(json.dumps(dict(version=1, renderer=renderer)), encoding="utf-8")
+    if mode is not None:
+        (state / "renderer.json").write_text(json.dumps(dict(version=1, renderer=mode.value)), encoding="utf-8")
     if audible:
         settings.update(muted=False, volume=10)
     panel = dict(version=1, show=True, thumbs=True, videos_only=local)
     (state / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
-    name = "file-panel.json" if local else "catalog-panel.json"
-    (state / name).write_text(json.dumps(panel), encoding="utf-8")
+    (state / adapter.panel).write_text(json.dumps(panel), encoding="utf-8")
     if local:
         cache = state / "thumbnails"
         cache.mkdir()
