@@ -79,16 +79,12 @@ $ErrorActionPreference = 'Stop'
 ./bloodcue-core/tests/family-probe.ps1 -Product Stream -Sha256 $probeHash
 Copy-Item -LiteralPath bloodcue-core/testdata/sync.mp4 -Destination dist/sync.mp4
 $trial = @('tests/hls_probe.py','--exe','dist/BloodCueStreamProbe.exe','--fixture','dist/mock-hls','--identity')
-python @trial
-if ($LASTEXITCODE -ne 0) { throw 'HLS routing failed' }
-python @trial --decode
-if ($LASTEXITCODE -ne 0) { throw 'HLS decode failed' }
-python @trial --journey --stall-ms 300
-if ($LASTEXITCODE -ne 0) { throw 'HLS session failed' }
+python @trial --suite --stall-ms 300
+if ($LASTEXITCODE -ne 0) { throw 'HLS probe failed' }
 ~~~
 
 - `windows-smoke.ps1` は通常版の ZIP で版、アイコン、コミット、同梱ファイルを照合します。Local は日本語のファイル名とコメント、Stream は同梱デモを使い、既定の D3D11 で前後シーク直後の映像とコメント時計を確認します。
-- `family-probe.ps1` は両製品の Win32 操作、UI Automation、描画デバイス喪失からの復帰、設定ファイルの置換と復元、合成ログインを検査します。実際の音声出力が必要な試験には `-RequireVoice` を指定します。
+- `family-probe.ps1` は両製品の Win32 操作、UI Automation、描画デバイス喪失からの復帰、設定ファイルの置換と復元、合成ログインを検査します。保存と復元は別プロセスで行います。復元後はプレーヤーのウィンドウを破棄してから、同じプロセス内の新しいプロファイルで合成ログインを確認します。実際の音声出力が必要な試験には `-RequireVoice` を指定します。
 - Local は `tests/native-probe.ps1` で Windows シェルと使い捨てファイルの識別、実際に復号した PCM と画素、停止中の終了を検査します。測定コマンドの引数とレポートは Linux で `pwsh -NoProfile -NonInteractive -File tests/measure.test.ps1` により検査します。
 - Stream は `tests/hls_probe.py` で合成 HLS の HTTP 応答、Media Foundation の復号とシーク、配信更新中の取り消しを確認します。出力端点がない場合も PCM を復号します。合成時計による試験から実機の音声遅延は判定できません。
 

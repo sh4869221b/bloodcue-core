@@ -105,7 +105,8 @@ def check_artifacts(jobs, adapter):
     smoke = "windows-smoke.ps1 -Sha256 $env:SHA256"
     calls = [smoke + (" -Stream" if adapter is Product.Stream else ""),
              f"family-probe.ps1 -Product {adapter.name} -Sha256 $env:PROBE",
-             "tests/hls_probe.py" if adapter is Product.Stream else "native-probe.ps1 -Sha256 $env:PROBE"]
+             "tests/hls_probe.py --exe $exe --fixture dist/mock-hls --identity --suite --stall-ms 300"
+             if adapter is Product.Stream else "native-probe.ps1 -Sha256 $env:PROBE"]
     gate = steps[verified]
     expect("required result", gate.get("if"), "always()")
     for role, call in zip(("packaged", "shared", "product"), calls):

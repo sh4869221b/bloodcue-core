@@ -110,7 +110,10 @@ function Invoke-ContractTrial {
             if ($RequireVoice -or $lines -cnotcontains 'contract=voice-unavailable') { throw 'Missing voice result' }
             Write-Warning 'No active output endpoint. The PCM clock is synthetic.'
         }
-        Assert-LoginStorage (Join-Path $profile $state) -SyntheticLogin:($Step -ceq 'interactive')
+        Assert-LoginStorage (Join-Path $profile $state)
+        if ($Step -ceq 'panels-reopen-login') {
+            Assert-LoginStorage (Join-Path $profile 'Login' $state) -SyntheticLogin
+        }
     } finally {
         if (-not $p.HasExited) { $p.Kill($true); $p.WaitForExit() }
         $p.Dispose()
@@ -128,7 +131,7 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../testdata/hd60.mp4') -Destina
 Invoke-ContractTrial 'scene' 'Render' @('contract=renderer-avc-mf','probe=nv12-source-software',
     'contract=renderer-scene-pixels','contract=renderer-scene-windows','probe=scene-intentional-device-removal',
     'contract=renderer-scene-recovery','contract=renderer-scene')
-Invoke-ContractTrial 'interactive' 'Login' @('probe=visible-only-login-cancel-timeout-callback-offline',
-    'probe=unavailable-webview-native-playback-and-list','probe=profile-interactive-ok')
 Invoke-ContractTrial 'panels-save' 'Reading' @('probe=parked-windows-saved','probe=profile-panels-save-ok')
-Invoke-ContractTrial 'panels-reopen' 'Reading' @('probe=passive-restore-preserved-player-focus','probe=profile-panels-reopen-ok')
+Invoke-ContractTrial 'panels-reopen-login' 'Reading' @('probe=passive-restore-preserved-player-focus',
+    'probe=profile-panels-reopen-ok','probe=visible-only-login-cancel-timeout-callback-offline',
+    'probe=unavailable-webview-native-playback-and-list','probe=profile-interactive-ok')
