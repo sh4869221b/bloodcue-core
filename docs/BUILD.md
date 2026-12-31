@@ -46,6 +46,12 @@ sha256sum dist/*Probe.exe
 - `dist/BloodCue-Local-win-x64.zip` または `dist/BloodCue-Stream-win-x64.zip` に、アプリの `COMMIT.txt`、共有部の `CORE_COMMIT.txt` とファイル別照合表を格納します。検査版の混入、異なるアダプター、アイコンの欠落、コミットの不一致を検出します。
 - `dist/*Probe.exe` と Stream の `dist/mock-hls` は合成サービスを使う検査用です。通常の ZIP には混ぜません。プラグイン、コンパイラー、SDK、個人ファイルを収録しません。
 
+### CI のツールと再利用範囲
+
+GitHub Actions で実行をまたいで再利用するのは、公開されている Zig の圧縮ファイルだけです。PR からはキャッシュに保存しません。取得元にかかわらず展開前に SHA-256 を検査し、異なる場合は中止します。Zig を更新するときは `tools/ci-setup/action.yml` のキーと `tools/ci-toolchain.sh` の配布 URL・ハッシュを一緒に変更します。
+
+比較対象の旧版は固定先の Core を照合し、Blood 0.0.26 とそのライセンスを別に検証します。同じジョブで検証した Zig のアーカイブを再検査し、コンパイル済みの Zig ツールをそのジョブ内だけで再利用します。Blood のストア、テスト結果、EXE と ZIP を実行間で共有しません。
+
 ## Windows で検査する
 
 同じコミットとサブモジュールを用意した別の検証用クローンに `dist` を移します。Linux 側で得た ZIP とプローブの SHA-256 を別経路で照合し、PowerShell 7 で以下の `$zipHash` と `$probeHash` に小文字の値を渡します。個人データや実アカウントは不要です。

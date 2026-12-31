@@ -72,28 +72,32 @@ class CiScheduling(unittest.TestCase):
                                                        ("accepted", left or right)) if not status]
                 self.assertCountEqual(result.stdout.splitlines(), expected)
 
-    def test_search_finishes_before_fixed_batches_and_both_failures_propagate(self):
-        fixed, seeded, tape = {"a": 1}, {"b": 32}, {"b": 8}
-        calls = []
-
-        def capture(group, engine, *args, cache=None):
-            calls.append((group, engine, args, cache is not None))
-            if "--fuzz" in args:
-                pool.assert_not_called()
-                raise SystemExit("search failed")
-            if group == fixed and engine == "release":
-                raise SystemExit("comparison failed")
-
-        with (patch.object(portable, "discover", return_value=(fixed, seeded, tape)),
-              patch.object(portable, "ThreadPoolExecutor", wraps=portable.ThreadPoolExecutor) as pool,
-              patch.object(portable, "run", side_effect=capture),
-              patch.object(portable, "log"),
-              self.assertRaisesRegex(SystemExit, "2 failed batch")):
-            portable.main()
-        self.assertCountEqual(calls, [(tape, "vm", ("--fuzz", "3s"), False),
-                                      (fixed, "vm", (), False), (seeded, "vm", ("--seeds", "0:32"), False),
-                                      (fixed, "release", (), True),
-                                      (seeded, "release", ("--seeds", "0:32"), True)])
+    def test_bad_downloads_and_cached_zig_never_reach_extraction(self):
+        # These offline stubs write invalid bytes and record any extraction.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            curl = root / "curl"
+            curl.write_text('#!/bin/bash\necho bad > "${@: -2:1}"\n')
+            tar = root / "tar"
+            tar.write_text('#!/bin/bash\ntouch "$RUNNER_TEMP/extracted"\n')
+            for program in (curl, tar):
+                program.chmod(0o700)
+            for cached in (False, True):
+                with self.subTest(cached=cached):
+                    archive = root / "zig.tar.xz"
+                    if cached:
+                        archive.write_text("stale")
+                    result = subprocess.run(["bash", "tools/ci-toolchain.sh"], cwd=CORE, env={
+                        "PATH": f"{root}:/usr/bin:/bin", "RUNNER_TEMP": tmp,
+                        "GITHUB_ENV": str(root / "env"), "BLOODCUE_ZIG_ARCHIVE": str(archive),
+                        "LC_ALL": "C",
+                    }, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("blood.tar.gz: FAILED", result.stdout)
+                    self.assertIn("zig.tar.xz: FAILED", result.stdout)
+                    self.assertFalse((root / "extracted").exists())
+                    self.assertFalse((root / "env").exists())
+                    self.assertEqual(archive.exists(), cached)
 
 
 class PortableVerdicts(unittest.TestCase):

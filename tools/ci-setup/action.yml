@@ -1,0 +1,41 @@
+name: Verify the Blood and Zig toolchain
+description: Cache only the official Zig archive and check its digest before every extraction.
+inputs:
+  hls:
+    description: Install FFmpeg and OpenSSL alongside the compilers for Stream
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Restore the compressed Zig distribution
+      id: zig
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/bloodcue-zig.tar.xz
+        key: bloodcue-zig-linux-x86_64-0.14.1-24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c
+    - name: Check the archives, versions and notices
+      shell: bash
+      env:
+        BLOODCUE_ZIG_ARCHIVE: ${{ runner.temp }}/bloodcue-zig.tar.xz
+        HLS_TOOLS: ${{ inputs.hls }}
+      run: |
+        tools="$GITHUB_ACTION_PATH/.."
+        if [[ "$HLS_TOOLS" == true ]]; then
+          source "$tools/ci-parallel.sh"
+          media_tools() {
+            if ! command -v ffmpeg >/dev/null || ! command -v openssl >/dev/null; then
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends ffmpeg openssl
+            fi
+          }
+          ci_pair "$tools/ci-toolchain.sh" media_tools
+        else
+          "$tools/ci-toolchain.sh"
+        fi
+    # PRs only read. The normal job already covers Core's parallel exploration job.
+    - name: Save only the verified Zig download
+      if: github.event_name != 'pull_request' && github.job != 'exploration' && steps.zig.outputs.cache-hit != 'true' && steps.zig.outputs.cache-primary-key != ''
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/bloodcue-zig.tar.xz
+        key: ${{ steps.zig.outputs.cache-primary-key }}

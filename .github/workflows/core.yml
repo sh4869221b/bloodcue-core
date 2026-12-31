@@ -26,7 +26,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Verify the compiler, linker and third-party notices
-        run: tools/ci-toolchain.sh
+        uses: ./tools/ci-setup
       - name: Check, lint, run examples and 32 seeds alongside adapter and login checks
         run: |
           source tools/ci-parallel.sh
@@ -48,9 +48,9 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Verify the pinned toolchain and host compiler
-        run: |
-          tools/ci-toolchain.sh
-          clang --version
+      - name: Verify the pinned toolchain
+        uses: ./tools/ci-setup
+      - name: Check the host compiler
+        run: clang --version
       - name: Explore Tape tests and compare shared cases
         run: tools/test-workspace.sh --explore
