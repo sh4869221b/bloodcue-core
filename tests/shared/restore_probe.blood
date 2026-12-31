@@ -31,6 +31,12 @@ priv fn panels_probe(mut app:App,q:Launch,step:str) -> bool needs {Win,Callbacks
         if !dispatch_shortcut(mut app,188,SETTINGS) || !dispatch_child(mut app,SETTINGS,KEEP_READERS) ||
             app.m.preferences.remember_readers || app.m.preferences.show_comments ||
             !dispatch_close(mut app,SETTINGS) || Win.visible(h)==0 {return false}
+        // A failed asynchronous replacement can roll the in-memory change back.
+        if !settle_profile(mut app) || !app.preferences.writable || app.m.preferences.remember_readers ||
+            app.m.preferences.show_comments || app.m.preferences.show_overview ||
+            app.preferences.raw!=std.json.encode(app.m.preferences) || !current_document(app.preferences) {
+            log("probe=reader-disable-commit-failed");return false
+        }
         log("probe=passive-restore-preserved-player-focus")
         return no_browser(app)
     }

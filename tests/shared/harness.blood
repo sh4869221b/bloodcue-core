@@ -61,7 +61,8 @@ priv fn dispatch_input(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe}
         if (player_step(mut app,start) ?? return false) is .Exit {return false}
         if app.request!=.Idle || app.s.dirty ||
             Win.peek(mut msg,0,0x100,0x109,0)!=0 || Win.peek(mut msg,0,0x200,0x20e,0)!=0 ||
-            Win.peek(mut msg,0,16,16,0)!=0 || Win.peek(mut msg,0,APP_CLOSE,APP_NATIVE_MOVE,0)!=0 {continue}
+            Win.peek(mut msg,0,0x2a3,0x2a3,0)!=0 || Win.peek(mut msg,0,15,16,0)!=0 ||
+            Win.peek(mut msg,0,APP_CLOSE,APP_NATIVE_MOVE,0)!=0 {continue}
         return true
     }
     log("probe=input-not-dispatched")
