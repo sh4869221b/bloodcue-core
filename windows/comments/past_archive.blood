@@ -37,14 +37,12 @@ priv fn read_archive(profile:str,video:str,proof:ProtectedLogin,s:Signing) -> Ca
     result.data=CommentData {rows:move snap.rows,ok:true,complete:true,matched:true,saved:true,scoped:true}
     move result
 }
-priv fn write_archive(mut archive:CacheRead,video:str,rows:Vec<bloodcue.Comment>,proof:ProtectedLogin,
+priv fn write_archive(mut archive:CacheRead,video:str,mut rows:Vec<bloodcue.Comment>,proof:ProtectedLogin,
     s:Signing,guard:CommitGuard) -> bool needs {Win}
 {
     if cancelled(guard.stop) || (!archive.data.ok && !archive.data.missing) || !archive.doc.writable {return false}
     let tag=mac(s,"past/v1/$video",std.json.encode(rows))
-    let snap=Snapshot {version:1,video:video.clone(),history:true,rows:rows.clone(),tag}
-    if !valid_cache(snap,video,true) {return false}
-    let content=std.json.encode(snap)
+    let .Some(content)=encode_snapshot(video,true,mut rows,move tag) else {return false}
     if content.len()>MAX_SIDECAR || cancelled(guard.stop) {return false}
     let binding=mac(s,"past/protect/$video",proof.cipher)
     let .Some(bytes)=protected_bytes(.Seal,content,binding,ARCHIVE_LIMIT) else {return false}

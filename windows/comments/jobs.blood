@@ -58,7 +58,7 @@ priv fn file_comments(q:CommentQuery,s:Signing,stop:u64) -> CommentData needs {W
     if cancelled(stop) {return CommentData {}}
     bind_batch(mut batch,s,true)
 }
-priv fn query_comments_guarded(q: CommentQuery, stop: u64, gate: u64) -> CommentData needs { Win } {
+priv fn query_comments_guarded(move q: CommentQuery, stop: u64, gate: u64) -> CommentData needs { Win } {
     if cancelled(stop) { return CommentData {} }
     // A proof may authorize a watch or unseal an opt-in history on disk.
     // Neither public HTTP nor public writers accept one.
@@ -98,7 +98,7 @@ priv fn query_comments_guarded(q: CommentQuery, stop: u64, gate: u64) -> Comment
         return combined_history(move base.data,move archive.data)
     }
     if q.op is .Store {
-        if !cache_write(mut base, q.video, false, q.rows, s, guard) {
+        if !cache_write(mut base, q.video, false, mut q.rows, s, guard) {
             return CommentData { error: if !base.data.ok && !base.data.missing { CACHE_BAD } else { CACHE_FAILED } }
         }
         return CommentData { ok: true, saved: true }
@@ -128,7 +128,7 @@ pub fn worker(p:u64) -> u32 {
             let payload=try {past_seed(q,stop)?} catch {reason => seed_error_wire(reason)}
             if !cancelled(stop) {publish_result(p,payload)}
         } else {
-            let result=query_comments_guarded(q,stop,p+COMMIT_LOCK)
+            let result=query_comments_guarded(move q,stop,p+COMMIT_LOCK)
             if !cancelled(stop) {publish_result(p,std.json.encode(result))}
         }
         0u32

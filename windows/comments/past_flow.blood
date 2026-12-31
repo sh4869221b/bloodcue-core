@@ -163,7 +163,7 @@ priv fn take_past(mut app: App, now: u64, action: PastAction) needs { Win, Callb
         } else {past_success(mut app,move view.rows)}
         return
     }
-    let raw=std.bytes.to_str(data) ?? ""
+    let raw=Vec.into_str(move data) ?? ""
     let end=raw.find("\n") ?? raw.len()
     let answer=std.json.decode<PastResponse>(raw[0..end]) ?? PastResponse {error:PAST_BAD,block:action==.Page}
     if answer.error!="" {stop_past(mut app, answer.error,if answer.block { .Stop } else { .Skip });return}
@@ -264,7 +264,7 @@ priv fn service_past(mut app: App) needs { Win, Callbacks, Com, std.Unsafe } {
         }
         .PublicSeed => {
             if !ready_job(app.flow.past.job) {return}
-            let seed=std.bytes.to_str(collect(mut app.flow.past.job,.Receive)) ?? ""
+            let seed=Vec.into_str(collect(mut app.flow.past.job,.Receive)) ?? ""
             if !seed.starts_with("{") {
                 match seed_failure(seed) {
                     .Wait => stop_past(mut app, PAST_WAIT, .Skip)
@@ -282,7 +282,7 @@ priv fn service_past(mut app: App) needs { Win, Callbacks, Com, std.Unsafe } {
             if !ready_job(app.flow.past.job) {return}
             let id=key.clone()
             let data=collect(mut app.flow.past.job,.Receive)
-            let raw=std.bytes.to_str(data) ?? "\"invalid\""
+            let raw=Vec.into_str(move data) ?? "\"invalid\""
             if !accept_past_result(mut app.flow,app.m.video_id,id,move raw) {stop_past(mut app, PAST_BAD, .Stop)}
         }
         .Received(raw) => {
