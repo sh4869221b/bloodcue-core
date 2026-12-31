@@ -145,7 +145,8 @@ priv fn draw_popup(mut s:Screen,menu:Popup) needs { Com,std.Unsafe } {
         let room=if ch.suffix!="" {minf(w*0.33,text_glyph(mut s,ch.suffix,12.0,false).w+10.0)} else {0.0f32}
         fit_label(mut s,rect(x+32.0,b.y,w-43.0-room,33.0),ch.title,13.0,c,false)
         if ch.suffix!="" { draw_text(mut s,rect(x+w-room-15.0,b.y,room,33.0),ch.suffix,12.0,if selected {c} else {t.muted},2,false) }
-        hit(mut s,MENU_ID+i,b,"",false)
+        let hint=if menu.tag_anchor!=0 && s.hot==MENU_ID+i {ch.title.clone()} else {""}
+        hit(mut s,MENU_ID+i,b,hint,false)
     }
     if count<menu.items.len() {
         let scale=(h-14.0)/menu.items.len().to_f32()

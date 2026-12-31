@@ -153,7 +153,8 @@ priv fn draw_entry(mut s:Screen,lib:Library,pos:u64,r:Rect,images:Images,playing
     let t=s.palette
     let row=at(lib,pos)
     let active=s.active && s.focus==LIBRARY
-    let hot=s.hot==ROW_ID+pos || s.hot==THUMB_ID+pos || s.hot==FOLDER_ROW_ID+pos
+    let hot=s.hot==ROW_ID+pos || s.hot==THUMB_ID+pos || s.hot==FOLDER_ROW_ID+pos ||
+        (tag_button(s.hot) && s.hot%ROW_ID==pos)
     let foreground=row_ink(t,row.selected,active,hot)
     let outer=rect(r.x+5.0,r.y+1.0,r.w-11.0,r.h-2.0)
     if row.selected { pill(s.paint,outer,5.0,if active {t.select} else {t.inactive}) }
@@ -217,6 +218,10 @@ priv fn draw_entry(mut s:Screen,lib:Library,pos:u64,r:Rect,images:Images,playing
     }
     let info=rect(x,y+height,r.w-x-if row.dir {47.0f32} else {18.0f32},16.0)
     let ink=if row.selected || t.contrast {foreground} else {t.muted}
+    if !ACCEPT_FILES && !row.dir && row.tags.len()>0 {
+        draw_tag_line(mut s,info,pos,row,previous,ink,foreground)
+        return
+    }
     if previous!="" {
         let stamp="前回 $previous"
         let w=text_glyph(mut s,stamp,10.5,false).w+9.0
