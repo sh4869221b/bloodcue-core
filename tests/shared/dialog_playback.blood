@@ -54,8 +54,36 @@ priv fn moving_window(mut app:App,id:u64) -> bool needs {Win,Callbacks,Com,Frame
         child_hwnd(app,id)==h && Win.visible(h)!=0
 }
 
+// The synthetic voice is attached by a seek after wait_playing. Do not
+// overlap that preroll with first-time window creation. Require a new
+// presented image and a consumed AND refilled voice before sending input.
+priv fn ready_for_dialog(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let shown=app.p.stats.presents
+    let image=app.p.v.uploaded
+    let played=app.p.a.played
+    let submitted=app.p.a.submitted
+    log("probe=dialog-start-played-$played-queued-${app.p.a.count}-underruns-${app.p.a.underruns}")
+    let start=Win.ticks()
+    while Win.ticks()-start<5000 {
+        if (player_step(mut app,start) ?? return false) is .Exit {return false}
+        let a=app.p.a
+        if app.p.t.state!=.Playing || app.p.t.source!=.Voice || a.underruns!=0 {break}
+        if app.p.stats.presents>shown && app.p.v.uploaded>image && a.running &&
+            a.queue.thread!=0 && a.played>played && a.submitted>submitted && enough_audio(a) {
+            log("probe=dialog-ready-played-${a.played}-queued-${a.count}-underruns-${a.underruns}")
+            return true
+        }
+    }
+    log("probe=dialog-preroll-failed-queued-${app.p.a.count}-underruns-${app.p.a.underruns}")
+    false
+}
+
 priv fn contract_settings_resize(mut app:App) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
-    child_shortcut(mut app,188,SETTINGS) && moving_window(mut app,SETTINGS) &&
+    if !ready_for_dialog(mut app) {return false}
+    let start=Win.ticks()
+    if !child_shortcut(mut app,188,SETTINGS) {return false}
+    log("probe=dialog-open-ms-${Win.ticks()-start}-queued-${app.p.a.count}-underruns-${app.p.a.underruns}")
+    app.p.a.underruns==0 && moving_window(mut app,SETTINGS) &&
         moving_caption(mut app,SETTINGS,false) && set_rate(mut app,200) && moving_caption(mut app,SETTINGS,true)
 }
 
