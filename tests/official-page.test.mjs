@@ -42,7 +42,6 @@ test('only interactive login can create a visible controller',()=>{
   assert.deepEqual(used(/Com\.wv_environment\(/),['bloodcue-core/windows/account/web_session.blood']);
   assert.match(source('account'), /if mode==\.Interactive \{show_login\(mut app\);return\}/);
   assert.match(source('account/login_window'), /app\.account\.mode!=\.Interactive/);
-  assert.match(source('account/web_session'), /Win\.visible\(web\.hwnd\)==0/);
   assert.doesNotMatch(source('dialogs/navigation'), /LOGIN_VIEW\s*=>\s*\.Window/);
 });
 test('checking, ordinary use and logout have no script or hidden browser fallback',()=>{
@@ -72,7 +71,10 @@ test('no login capability in public, thumbnail, or fragment requests',()=>{
 
 test('login navigation and cookie handoff require the visible WebView controller',()=>{
   const setup = source('account/web_session');
-  assert.match(setup, /fn make_controller[\s\S]*?Win\.visible\(web\.hwnd\)==0/);
+  for (const name of ['browser_begin', 'make_controller']) {
+    const body = setup.split('priv fn '+name+'(')[1].split('\n}')[0];
+    assert.match(body, /if [^\n]*Win\.visible\(web\.hwnd\)==0 \{return false\}/, name);
+  }
   assert.match(setup, /fn navigate_official[\s\S]*?if !visible_login\(web\)/);
   assert.match(setup, /Com\.wv_value\(slot\(web\.controller,3\),web\.controller,mut shown\)>=0 && shown\[0\]!=0/);
   assert.doesNotMatch(setup, /wv_int\(slot\((?:ctl|web\.controller),4\),[^,]+,0\)/);

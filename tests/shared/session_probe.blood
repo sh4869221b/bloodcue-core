@@ -14,6 +14,10 @@ priv fn send_https(session:HttpSession,request:HttpsRequest,line:str) -> Vec<u8>
     }
     check_request(session)?
     if env("BLOODCUE_PROFILE_STEP")=="play" && line=="" {
+        if request.host==browse.API && request.post is .None &&
+            request.path.starts_with("/v2/search/video?keyword=restoreprobe&") {
+            return std.bytes.of_str(browse.sample(browse.Route {section:.Search,key:"restoreprobe"}))
+        }
         if request.host=="ext.nicovideo.jp" && request.path=="/api/getthumbinfo/sm9" {
             return std.bytes.of_str(r#"<nicovideo_thumb_response status="ok"><thumb><video_id>sm9</video_id><thumbnail_url>https://nicovideo.cdn.nimg.jp/thumbnails/9/9.123.abc</thumbnail_url></thumb></nicovideo_thumb_response>"#)
         }
@@ -66,7 +70,6 @@ priv fn wait_session(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
             !saving_account(app.account) && app.request==.Idle {return true}
         if Win.ticks()-start>=10000 {return false}
     }
-    false
 }
 
 // The API reply is synthetic. DPAPI and the profile binding are real.

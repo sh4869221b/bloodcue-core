@@ -5,6 +5,7 @@ from pathlib import Path
 def check(path, expect_end, expect_switch):
     rate = 0
     ticks = switches = ends = seeks = starts = closes = 0
+    had_pause = False
     max_lag = 0
     epoch = 0
     last_played = 0
@@ -24,6 +25,10 @@ def check(path, expect_end, expect_switch):
             continue
         row = dict(kv.split('=', 1) for kv in line.split())
         event = row['event']
+        # UI, history and decoder diagnostics do not carry playback clocks.
+        if event in ('main_drag', 'dialog_drag', 'past', 'avc_seek', 'stream_seek', 'stream_prime'):
+            continue
+        require(row.get('audio_master') in ('true', 'false'), 'missing or invalid audio_master')
         active = row['audio_master'] == 'true'
         n = {k:int(v) for k,v in row.items() if v.isdigit()}
         require(rate > 0 and n['epoch'] > 0, 'no PCM voice')
@@ -75,11 +80,13 @@ def check(path, expect_end, expect_switch):
                 switches += 1
             else:
                 seeks += 1
+        if event == 'pause':
+            had_pause = True  # elapsed_ms includes time spent paused.
         if event == 'end':
             ends += 1
             require(n['pcm_in'] == n['input_used'] and n['submitted_out'] == n['played']
                     and n['queued'] == 0, 'incomplete drain')
-            if ends == 1 and switches == 0 and seeks == 0:
+            if ends == 1 and switches == 0 and seeks == 0 and not had_pause:
                 ratio = n['media_ms']/n['elapsed_ms']
                 require(abs(ratio / (pct / 100) - 1) <= 0.03, 'end-to-end speed')
                 print(f'{path.name} first end: {ratio:.4f}x, {n["pcm_in"]} in, {n["played"]} out')
