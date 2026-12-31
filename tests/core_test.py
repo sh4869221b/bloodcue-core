@@ -53,6 +53,53 @@ class Portable(unittest.TestCase):
         self.assertIn('path: "pkg/regex"', lock)
 
 
+class CiScheduling(unittest.TestCase):
+    def test_parallel_steps_join_and_propagate_either_failure(self):
+        script = """
+            source tools/ci-parallel.sh
+            a=$1 b=$2
+            left() { (exit "$a"); echo left; }
+            right() { (exit "$b"); echo right; }
+            ci_pair left right
+            echo accepted
+        """
+        for left, right in ((0, 0), (0, 5), (4, 0), (4, 5)):
+            with self.subTest(left=left, right=right):
+                result = subprocess.run(["bash", "-ec", script, "ci", str(left), str(right)],
+                                        cwd=CORE, capture_output=True, text=True)
+                self.assertEqual(result.returncode, right or left, result.stderr)
+                expected = [name for name, status in (("left", left), ("right", right),
+                                                       ("accepted", left or right)) if not status]
+                self.assertCountEqual(result.stdout.splitlines(), expected)
+
+    def test_bad_downloads_and_cached_zig_never_reach_extraction(self):
+        # These offline stubs write invalid bytes and record any extraction.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            curl = root / "curl"
+            curl.write_text('#!/bin/bash\necho bad > "${@: -2:1}"\n')
+            tar = root / "tar"
+            tar.write_text('#!/bin/bash\ntouch "$RUNNER_TEMP/extracted"\n')
+            for program in (curl, tar):
+                program.chmod(0o700)
+            for cached in (False, True):
+                with self.subTest(cached=cached):
+                    archive = root / "zig.tar.xz"
+                    if cached:
+                        archive.write_text("stale")
+                    result = subprocess.run(["bash", "tools/ci-toolchain.sh"], cwd=CORE, env={
+                        "PATH": f"{root}:/usr/bin:/bin", "RUNNER_TEMP": tmp,
+                        "GITHUB_ENV": str(root / "env"), "BLOODCUE_ZIG_ARCHIVE": str(archive),
+                        "LC_ALL": "C",
+                    }, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("blood.tar.gz: FAILED", result.stdout)
+                    self.assertIn("zig.tar.xz: FAILED", result.stdout)
+                    self.assertFalse((root / "extracted").exists())
+                    self.assertFalse((root / "env").exists())
+                    self.assertEqual(archive.exists(), cached)
+
+
 class PortableVerdicts(unittest.TestCase):
     def test_discovery_uses_completed_vm_metadata_and_requires_every_planned_name(self):
         fixed = {"bloodcue.a": 1, "browse.b": 1}

@@ -68,18 +68,25 @@ exec "$ZIG" cc "$@"
 WRAPPER
 chmod +x "$BLOOD_CC"
 cd "$work"
-"$BLOOD" pkg fetch
-cmp "$core/windows/package.lock" "$work/package.lock"
-"$BLOOD" check
-if [[ "$kind" == app ]]; then
-  "$BLOOD" lint
-  "$BLOOD" test --engine vm
-  # --seeds excludes ordinary examples. Keep both runs.
-  "$BLOOD" test --engine vm --seeds 32
-fi
-"$BLOOD" build player.main --release --emit ir --target "$triple" -o "$work/ir"
-cd "$work"
-"$core/tools/win-resources.sh" "$work/app/version.blood" "$artifact" "$product" "$root/resources"
+source "$core/tools/ci-parallel.sh"
+build_ir() {
+  "$BLOOD" pkg fetch
+  cmp "$core/windows/package.lock" "$work/package.lock"
+  "$BLOOD" check
+  if [[ "$kind" == app ]]; then
+    "$BLOOD" lint
+    "$BLOOD" test --engine vm
+    # --seeds excludes ordinary examples. Keep both runs.
+    "$BLOOD" test --engine vm --seeds 32
+  fi
+  "$BLOOD" build player.main --release --emit ir --target "$triple" -o "$work/ir"
+}
+# Zig builds its resource compiler on first use. The icon and manifest
+# need only the staged version, so they can run alongside Blood.
+build_resources() {
+  "$core/tools/win-resources.sh" "$work/app/version.blood" "$artifact" "$product" "$root/resources"
+}
+ci_pair build_resources build_ir
 printf '%s\n' ir/*.ll | xargs -P 4 -n 1 bash -c '
   flags=()
   if [[ "$WIN_ABI" == x86_64-windows-gnu ]]; then flags+=(-march=haswell); fi
