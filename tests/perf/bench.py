@@ -55,6 +55,8 @@ def adapt(work, shared, cases, product):
         shared = shared.replace("past_increment(move old,move page,", "past_increment(old,page,")
     if "fn fits_history(video:str,rows:" in history:
         shared = shared.replace('fits_history("sm9",mut ', 'fits_history("sm9",')
+    if "fn watch_cell_width(" not in (work / "app/ui/library_view.blood").read_text():
+        shared = shared.replace("let title_width=140u64", "let title_width=148u64")
     if "fn reindex_history(" not in (work / "app/browse/shelf.blood").read_text():
         shared = shared.replace("shelf.records.push(", "shelf.data.recent.push(")
         shared = shared.replace("    reindex_history(mut shelf)\n", "")

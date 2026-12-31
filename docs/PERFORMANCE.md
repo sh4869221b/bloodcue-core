@@ -263,7 +263,7 @@ done
 
 区間測定は [Core a06e1b1](https://github.com/sh4869221b/bloodcue-core/commit/a06e1b14e3a1c902d805307d063a3ac4877e5284)、[Local ce17463](https://github.com/sh4869221b/bloodcue-local/commit/ce17463970a06bffeb149221da6a0cb14288fcb5)、[Stream 8b4d72e](https://github.com/sh4869221b/bloodcue-stream/commit/8b4d72ed2048001ceae9a5e4e4e06e4dfcc9b2bd) で実施しました。Windows の表のコミットと製品コード、区間測定のコードは同一です。
 
-[比較スクリプト](../tests/perf/bench.py) は一時ディレクトリで各版の固定先を検証し、製品同様にソースを組み立てます。Windows の入口と公開コールバックを測定用の入口に入れ替え、旧版との呼び出し方の差は試験側で吸収します。計測する処理は各版の本体そのものです。実際の Windows API やコーデックまで含めた比較には上記の Windows 試験を使ってください。
+[比較スクリプト](../tests/perf/bench.py) は一時ディレクトリで各版の固定先を検証し、製品同様にソースを組み立てます。Windows の入口と公開コールバックを測定用の入口に入れ替え、旧版との呼び出し方の差は試験側で吸収します。計測する処理は各版の本体そのものです。`past-wire` は各版の保存形式を検査後、既定の total フィールドの有無を揃えて比較します。`row-ui` は視聴マークの幅を引く現行版とそれ以前でタイトル幅を個別に検査し、履歴から得た時刻の合計を照合します。実際の Windows API やコーデックまで含めた比較には上記の Windows 試験を使ってください。
 
 <a id="nucbox"></a>
 ### NUCBOX で通常の映像経路を確認
