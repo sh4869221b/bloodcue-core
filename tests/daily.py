@@ -5,6 +5,7 @@ is the exact release archive, verified before either executable is started.
 """
 import argparse
 import ctypes
+from enum import Enum, unique
 import hashlib
 import json
 import os
@@ -84,22 +85,43 @@ def folder(root, video=VIDEO):
     return movie
 
 
-def profile(root, product, *, renderer=None, audible=False):
-    if renderer is not None and renderer not in ("D3D11", "D3D12Native"):
-        raise ValueError("Unexpected renderer")
-    local = product == "Local"
-    state = root / ("NiconeonBlood" if local else "BloodCueStream")
+@unique
+class Product(Enum):
+    Local = "NiconeonBlood", "file-panel.json"
+    Stream = "BloodCueStream", "catalog-panel.json"
+
+    def __init__(self, folder, panel):
+        self.folder = folder
+        self.panel = panel
+
+
+@unique
+class Renderer(Enum):
+    D3D11 = "D3D11"
+    Native12 = "D3D12Native"
+
+
+def profile(root, product, *, renderer=None, audible=False, thumbnails=True):
+    try:
+        adapter = Product[product]
+    except KeyError as err:
+        raise ValueError("Unexpected product") from err
+    try:
+        mode = Renderer(renderer) if renderer is not None else None
+    except ValueError as err:
+        raise ValueError("Unexpected renderer") from err
+    local = adapter is Product.Local
+    state = root / adapter.folder
     state.mkdir(parents=True)
     settings = dict(version=1, offline=True, comments=True, fps=60, muted=True)
-    if renderer is not None:
-        (state / "renderer.json").write_text(json.dumps(dict(version=1, renderer=renderer)), encoding="utf-8")
+    if mode is not None:
+        (state / "renderer.json").write_text(json.dumps(dict(version=1, renderer=mode.value)), encoding="utf-8")
     if audible:
         settings.update(muted=False, volume=10)
     panel = dict(version=1, show=True, thumbs=True, videos_only=local)
     (state / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
-    name = "file-panel.json" if local else "catalog-panel.json"
-    (state / name).write_text(json.dumps(panel), encoding="utf-8")
-    if local:
+    (state / adapter.panel).write_text(json.dumps(panel), encoding="utf-8")
+    if local and thumbnails:
         cache = state / "thumbnails"
         cache.mkdir()
         png = sample_thumbnail()
@@ -173,7 +195,7 @@ def check_seek(row, old, forward):
     return at
 
 
-def parse(lines, product, speed, *, hls=False):
+def parse(lines, product, speed, *, hls=False, entry=False):
     rows = [fields(line) for line in lines]
     ticks = [r for r in rows if r.get("event") == "tick"]
     if len(ticks) < 2 or not any(r.get("event") == "close" for r in rows):
@@ -184,16 +206,18 @@ def parse(lines, product, speed, *, hls=False):
     picture = next(r for r in rows if r.get("picture") == "staged")
     # Separate CMAF AAC can extend the VOD by the encoder priming
     # samples. Keep the packaged MP4 duration check exact.
+    size = ("480", "270") if entry else ("1920", "1080")
+    local_cues = 3 if entry else 64
     length_delta = abs(int(t["length_ms"]) - 16000)
     if (length_delta > (100 if hls else 0) or int(t["rate_pct"]) != speed * 100
-            or (picture["width"], picture["height"]) != ("1920", "1080")
-            or result["cues"] != (64 if product == "Local" else 12)
+            or (picture["width"], picture["height"]) != size
+            or result["cues"] != (local_cues if product == "Local" else 12)
             or min(result["uploaded"], result["presents"], result["comment_frames"]) < 3
             or result["visible_max"] < 1 or result["media_ms"] < 900):
         raise ValueError("Unexpected picture, rate, presentation or overlay")
     if product == "Local":
         listing = next(r for r in rows if r.get("folder") == "finished")
-        if listing["ok"] != "true" or int(listing["matched"]) != 512:
+        if listing["ok"] != "true" or int(listing["matched"]) != (1 if entry else 512):
             raise ValueError("Folder did not finish")
         result.update(folder_ms=int(listing["elapsed_ms"]))
     elif not any(r.get("catalog") == "ready" and r["rows"] == "1" for r in rows):
@@ -202,7 +226,8 @@ def parse(lines, product, speed, *, hls=False):
 
 
 def play(exe, product, movie, isolated, speed, software, seek=False, *,
-         renderer=None, audible=False, trace=None, pcm_probe=False, hls_probe=False):
+         renderer=None, audible=False, trace=None, pcm_probe=False, hls_probe=False, entry=False):
+    presented_seek = renderer is not None or entry
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BLOOD_", "BLOODCUE_"))}
     env.update(BLOOD_TRACE="1", BLOOD_POC_SPEED=str(speed), BLOOD_POC_SECONDS="7" if seek else "5",
                BLOOD_SOFTWARE="1" if software else "0")
@@ -216,7 +241,7 @@ def play(exe, product, movie, isolated, speed, software, seek=False, *,
         if exe.name != f"BloodCue{product}Probe.exe" or audible or not seek or renderer is None:
             raise ValueError("Synthetic PCM is restricted to the isolated HD probe")
         env.update(BLOODCUE_DAILY="1", BLOODCUE_ENGINE="renderer-pcm")
-    profile(isolated, product, renderer=renderer, audible=audible)
+    profile(isolated, product, renderer=renderer, audible=audible, thumbnails=not entry)
     cmd = [exe, "--profile-dir", isolated, movie if movie else "--demo"]
     before = time.perf_counter_ns()
     with subprocess.Popen(cmd, cwd=exe.parent, env=env, stdout=subprocess.PIPE,
@@ -251,7 +276,7 @@ def play(exe, product, movie, isolated, speed, software, seek=False, *,
                     delay = (time.perf_counter_ns() - sent) / 1e6
                     old = check_seek(fields(line), old, forward)
                     seeks["forward_ms" if forward else "back_ms"] = delay
-                    if renderer is not None:
+                    if presented_seek:
                         # An event acknowledges preroll, before painting. Use
                         # the first post-Present record for the visible update
                         # and only then send the second key to this window.
@@ -275,9 +300,9 @@ def play(exe, product, movie, isolated, speed, software, seek=False, *,
                 proc.kill()
     if first is None or (seek and len(seeks) != 2):
         raise ValueError("Missing playback or seek measurements")
-    if renderer is not None and seek and len(first_presents) != 2:
+    if presented_seek and seek and len(first_presents) != 2:
         raise ValueError("Missing first post-seek presentation")
-    result = parse(lines, product, speed, hls=hls_probe)
+    result = parse(lines, product, speed, hls=hls_probe, entry=entry)
     if software and result["video"] != "CPU":
         raise ValueError("Software diagnostic was not active")
     # Use the last tick for both the process sample and presentation data.

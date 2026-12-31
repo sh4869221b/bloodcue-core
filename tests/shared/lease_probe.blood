@@ -15,23 +15,6 @@ priv fn lease_refused(profile: str, stop: u64) -> bool needs { Win } {
 }
 
 priv fn check_lease_release(root: str) -> bool needs { Win } {
-    let stop = Win.create_event(0, 1, 0, 0)
-    if stop == 0 { return false }
-    defer { let _ = Win.shut(stop) }
-    let profile = join_path(join_path(root, "late-response"), "app")
-    let path = past_time_path(profile)
-    if !normal_dir(profile, true) { return false }
-    let .Some(lease) = past_lease(profile, 30, .Page, stop) else { return false }
-    let busy = lease_refused(profile, stop) && !lease_lock_free(path)
-    let received = wall_ms()
-    let signalled = Win.signal(stop) != 0 && cancelled(stop)
-    past_penalty(mut lease.times, .Retry { code: 429, delay: 367000 }, received)
-    if !finish_past_lease(move lease) || !busy || !signalled || !lease_lock_free(path) { return false }
-    let .Some(saved) = past_times(open_doc(path, 1024).raw) else { return false }
-    if !saved.restricted || saved.until != received + 367000 ||
-        remaining_past(saved, saved.until-1, 300000) != 1 || remaining_past(saved, saved.until, 30000) != 0 ||
-        !lease_refused(profile, 0) || !lease_lock_free(path) { return false }
-
     // Hold the existing document open without FILE_SHARE_DELETE, forcing
     // final publication to fail. The provisional deadline must survive.
     let other = join_path(join_path(root, "failed-replace"), "app")

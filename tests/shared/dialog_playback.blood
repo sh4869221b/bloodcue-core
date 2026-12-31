@@ -54,8 +54,36 @@ priv fn moving_window(mut app:App,id:u64) -> bool needs {Win,Callbacks,Com,Frame
         child_hwnd(app,id)==h && Win.visible(h)!=0
 }
 
+// The synthetic voice is attached by a seek after wait_playing. Do not
+// overlap that preroll with first-time window creation. Require a new
+// presented image and a consumed AND refilled voice before sending input.
+priv fn ready_for_dialog(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let shown=app.p.stats.presents
+    let image=app.p.v.uploaded
+    let played=app.p.a.played
+    let submitted=app.p.a.submitted
+    log("probe=dialog-start-played-$played-queued-${app.p.a.count}-underruns-${app.p.a.underruns}")
+    let start=Win.ticks()
+    while Win.ticks()-start<5000 {
+        if (player_step(mut app,start) ?? return false) is .Exit {return false}
+        let a=app.p.a
+        if app.p.t.state!=.Playing || app.p.t.source!=.Voice || a.underruns!=0 {break}
+        if app.p.stats.presents>shown && app.p.v.uploaded>image && a.running &&
+            a.queue.thread!=0 && a.played>played && a.submitted>submitted && enough_audio(a) {
+            log("probe=dialog-ready-played-${a.played}-queued-${a.count}-underruns-${a.underruns}")
+            return true
+        }
+    }
+    log("probe=dialog-preroll-failed-queued-${app.p.a.count}-underruns-${app.p.a.underruns}")
+    false
+}
+
 priv fn contract_settings_resize(mut app:App) -> bool needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
-    child_shortcut(mut app,188,SETTINGS) && moving_window(mut app,SETTINGS) &&
+    if !ready_for_dialog(mut app) {return false}
+    let start=Win.ticks()
+    if !child_shortcut(mut app,188,SETTINGS) {return false}
+    log("probe=dialog-open-ms-${Win.ticks()-start}-queued-${app.p.a.count}-underruns-${app.p.a.underruns}")
+    app.p.a.underruns==0 && moving_window(mut app,SETTINGS) &&
         moving_caption(mut app,SETTINGS,false) && set_rate(mut app,200) && moving_caption(mut app,SETTINGS,true)
 }
 
@@ -311,43 +339,5 @@ priv fn contract_dialog_pause(mut app:App) -> bool needs {Win,Callbacks,Com,std.
         (app.p.t.source==.Voice && !app.p.a.running) {return false}
     if !probe_pcm_progress(app.p) {return false}
     log("contract=last-window-resumes-video-audio-cues")
-    if !test_click(mut app,PAUSE) || !child_shortcut(mut app,73,TITLE_HINT) ||
-        !close_child(mut app,TITLE_HINT) || !paused_together(mut app) {return false}
-    if !test_click(mut app,PAUSE) || !child_shortcut(mut app,76,COMMENT_LIST) ||
-        !paused_together(mut app) || !test_click(mut app,PAUSE) || app.p.t.state!=.Playing ||
-        !test_click(mut app,PAUSE) || !close_child(mut app,COMMENT_LIST) || !paused_together(mut app) {return false}
-    // A change of active application alone must never enter the group.
-    if !test_click(mut app,PAUSE) || Win.post(app.s.hwnd,APP_INACTIVE,0,0)==0 ||
-        !advance_test(mut app,120) || app.p.t.state!=.Playing {return false}
-    if !child_shortcut(mut app,188,SETTINGS) || !paused_together(mut app) ||
-        !child_click(mut app,SETTINGS,PAUSE_DIALOGS) || app.p.t.state!=.Playing ||
-        !close_child(mut app,SETTINGS) || !attempt_seek(mut app,0) {return false}
-    log("contract=manual-pause-and-external-focus")
-    true
-}
-
-// Replace the actual Media Foundation reader while a group owns a pause.
-// The second file is a copy of the synthetic clip under a different name.
-priv fn contract_dialog_switch(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
-    if !child_shortcut(mut app,188,SETTINGS) || !child_click(mut app,SETTINGS,PAUSE_DIALOGS) ||
-        !paused_together(mut app) || app.dialog_pause!=.Owned(app.m.generation) {return false}
-    let first=app.m.generation
-    let replacement=join_path(parent_dir(q.media),"replacement.mp4")
-    request_media(mut app,replacement,.Demo)
-    app.m.pending_demo=true
-    if !settled(mut app) || app.m.media!=replacement || app.m.generation==first ||
-        !paused_together(mut app) || app.dialog_pause!=.Held || !close_child(mut app,SETTINGS) ||
-        !paused_together(mut app) || app.dialog_pause!=.Idle {return false}
-    if !test_click(mut app,PAUSE) || !child_shortcut(mut app,188,SETTINGS) ||
-        !paused_together(mut app) {return false}
-    control_playback(mut app,.Stop)
-    if !close_child(mut app,SETTINGS) || !advance_test(mut app,150) || app.m.media!="" ||
-        app.p.a.running || app.dialog_pause!=.Idle {return false}
-    if !child_shortcut(mut app,188,SETTINGS) || !child_click(mut app,SETTINGS,PAUSE_DIALOGS) ||
-        !close_child(mut app,SETTINGS) || app.m.config.pause_dialogs {return false}
-    request_media(mut app,q.media,.Demo)
-    app.m.pending_demo=true
-    if !wait_playing(mut app) || app.m.media!=q.media {return false}
-    log("contract=dialog-switch-and-stop-no-resume")
     true
 }

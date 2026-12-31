@@ -25,6 +25,8 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Check synthetic preferences against the Blood settings and renderer types
+        run: python3 tools/ci_contracts.py
       - name: Verify the compiler, linker and third-party notices
         uses: ./tools/ci-setup
       - name: Check, lint, run examples and 32 seeds alongside adapter and login checks

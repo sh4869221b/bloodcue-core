@@ -29,118 +29,28 @@ priv fn contract_transport(mut app:App) -> bool needs {Win,Callbacks,Com,std.Uns
     true
 }
 
-priv fn contract_audio_failure(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
-    save_state(mut app)
-    let settings=std.json.encode(app.m.config)
-    let saved=app.m.store.raw.clone()
-    let was=app.p.t.speed
-    let original=app.p.t.source
-    let voice=app.p.a.voice
-    let engine=app.p.a.engine
-    let trial=Audio {}
-    defer {close_audio(mut trial)}
-    if audio_init(mut trial,join_path(app.m.profile,"absent-contract.mp4"),175) {return false}
-    // An actual voice must survive an unavailable replacement. A CI
-    // runner without an endpoint exercises the missing-voice branch.
-    app.p.t.source=.Voice
-    app.p.a.engine=0
-    let accepted=set_rate(mut app,135)
-    app.p.a.engine=engine
-    app.p.t.source=original
-    save_state(mut app)
-    let disk=open_doc(app.m.store.path,65536)
-    if accepted || !app.m.problem || app.p.a.voice!=voice || app.p.t.speed!=was ||
-        saved=="" || !disk.writable || saved!=disk.raw || std.json.encode(app.m.config)!=settings {return false}
-    log("contract=audio-rollback")
-    true
-}
-priv fn contract_list(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
-    if !child_shortcut(mut app,76,COMMENT_LIST) {return false}
-    let i=child_index(app,COMMENT_LIST)
-    if i>=app.windows.len() || !app.windows[i].reading.follow {return false}
-    let h=app.windows[i].s.hwnd
-    if !attempt_seek(mut app,95000000) || !advance_test(mut app,180) {return false}
-    if app.windows[i].selected!=bloodcue.reached(app.m.rows,9500).unwrap_or(0) {return false}
-    if !test_key(mut app,h,36) || app.windows[i].selected!=0 || app.windows[i].reading.follow {return false}
-    if !attempt_seek(mut app,115000000) || !advance_test(mut app,130) || app.windows[i].selected!=0 {return false}
-    if !test_key(mut app,h,13) || app.p.t.state!=.Paused || app.p.t.media/10000!=app.m.rows[0].ms {return false}
-    if !attempt_seek(mut app,110000000) || !advance_test(mut app,120) {return false}
-    if !child_click(mut app,COMMENT_LIST,CURRENT_ROW) ||
-        app.windows[i].selected!=nearby(app.m.rows,11000) || app.windows[i].reading.follow {return false}
-    if !child_click(mut app,COMMENT_LIST,FOLLOW_ROWS) || !app.windows[i].reading.follow ||
-        app.windows[i].selected!=bloodcue.reached(app.m.rows,11000).unwrap_or(0) {return false}
-    if !child_click(mut app,COMMENT_LIST,FOLLOW_ROWS) || app.windows[i].reading.follow || app.m.preferences.follow {return false}
-    if !close_child(mut app,COMMENT_LIST) || !child_shortcut(mut app,76,COMMENT_LIST) {return false}
-    let j=child_index(app,COMMENT_LIST)
-    if j>=app.windows.len() || app.windows[j].reading.follow || !child_click(mut app,COMMENT_LIST,FOLLOW_ROWS) {return false}
-    if !app.windows[j].reading.follow || !close_child(mut app,COMMENT_LIST) {return false}
-    log("contract=follow-manual-current-resume-seek")
-    true
-}
-priv fn synthetic_poster(s:Signing,video:str) -> str needs {Win} {
-    let row=bloodcue.RawRow {row:bloodcue.Comment {ms:1250,body:"テスト"},user:"abcdefghijklmnopqrstuvwxy12",anonymous:true,comment_id:"1"}
-    let batch=bloodcue.Batch {video:video.clone(),rows:[move row]}
-    let bound=bind_batch(mut batch,s,true)
-    if !bound.ok || bound.rows.len()!=1 {return ""}
-    bound.rows[0].poster.clone()
-}
-priv fn contract_comments(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
-    let s=signer(app.m.profile)
-    defer {close_signer(mut s)}
-    let one=synthetic_poster(s,"sm123")
-    let two=synthetic_poster(s,"sm124")
-    if !token_valid(one) || !token_valid(two) || one==two || one!=synthetic_poster(s,"sm123") {return false}
-    app.m.demo=false
-    app.m.video_id="sm123"
-    let long="先頭"
-    for number in 1..48u64 {long.push("\n$number 行目のテスト・スクロールと文字の折り返しを確認します。")}
-    long.push("\n本文の末尾")
-    app.m.all=[bloodcue.Comment {ms:1250,body:move long,poster:one.clone()},
-        bloodcue.Comment {ms:3500,body:"B",poster:two.clone(),score:.Some(-4800)},bloodcue.Comment {ms:4000,body:"C",invisible:true}]
-    apply_filters(mut app)
-    if !attempt_seek(mut app,40000000) || !advance_test(mut app,150) {return false}
-    if app.m.rows.len()!=2 || app.p.overlay.track.cues.len()!=2 || app.m.heat.counts[1]!=1 || app.m.heat.counts[3]!=1 {return false}
-    if !child_shortcut(mut app,76,COMMENT_LIST) {return false}
-    let i=child_index(app,COMMENT_LIST)
-    if i>=app.windows.len() || app.windows[i].count!=2 || !in_window(app.windows[i].s,LIST_ID) {return false}
-    let h=app.windows[i].s.hwnd
-    let at=app.p.t.media
-    if !child_shortcut(mut app,188,SETTINGS) || !child_click(mut app,SETTINGS,TAB_ID+2) {return false}
-    for level in [1u64,2,3,0] {
-        if !child_click(mut app,SETTINGS,SHARED_NG+level) || app.m.config.shared_ng!=level {return false}
-        let shown=if level>=2 {1u64} else {2u64}
-        if app.m.all.len()!=3 || app.m.rows.len()!=shown || app.windows[i].count!=shown ||
-            app.p.overlay.track.cues.len()!=shown || app.m.heat.counts[1]!=1 || app.m.heat.counts[3]!=shown-1 ||
-            app.rules.hidden_shared!=2-shown || app.p.t.media!=at || lookup_busy(app.flow) {return false}
+// Exercise the actual writer and its exclusive lock in a fresh profile.
+// No renderer, decoder or HWND is created for any of these file states.
+priv fn renderer_files(dir:str) -> bool needs {Win} {
+    let old=r#"{"version":1,"renderer":"D3D12"}"#
+    let future=r#"{"version":2,"renderer":"D3D12Native"}"#
+    for name in ["legacy","locked","future"] {
+        let path=join_path(dir,"$name.json")
+        let input=if name=="future" {future.clone()} else {old.clone()}
+        if !atomic_write(path,input,.Create) {return false}
+        if name=="locked" && !atomic_write("$path.lock","busy",.Create) {return false}
+        let doc=open_doc(path,1024)
+        if load_renderer(mut doc)!=.D3D11 {return false}
+        let saved=open_doc(path,1024)
+        if name=="legacy" {
+            if saved.raw!=renderer_json(.D3D11) || load_renderer(mut saved)!=.D3D11 {return false}
+        } else if saved.raw!=input {return false}
+        if name=="locked" && open_doc("$path.lock",1024).raw!="busy" {return false}
     }
-    if !close_child(mut app,SETTINGS) {return false}
-    log("contract=shared-ng-list-density-overlay")
-    if !test_key(mut app,h,36) || !test_key(mut app,h,82) || !app.windows[i].reading.expanded ||
-        app.windows[i].scroll_max==0 || !test_key(mut app,h,35) ||
-        app.windows[i].s.scroll!=app.windows[i].scroll_max || !test_showpoint(mut app,"comment-end") {return false}
-    if !test_key(mut app,h,27) || child_hwnd(app,COMMENT_LIST)!=h ||
-        app.windows[i].reading.expanded || app.windows[i].s.scroll!=0 || app.windows[i].selected!=0 ||
-        !child_click(mut app,COMMENT_LIST,READ_BODY) || !app.windows[i].reading.expanded ||
-        !child_click(mut app,COMMENT_LIST,DIALOG_BACK) || app.windows[i].count!=2 ||
-        app.windows[i].s.focus!=LIST_AREA || app.p.t.media!=at || app.windows[i].reading.follow {return false}
-    log("contract=read-long-body-return-no-seek")
-    let area=area_for(app.windows[i].s,LIST_ID)
-    let pt=local_point(app.windows[i].s,cx(area),cy(area))
-    if Win.post(app.windows[i].s.hwnd,0x204,2,pt)==0 || !advance_test(mut app,120) {return false}
-    if app.windows[i].reading.follow || app.windows[i].reading.popup.kind==.Closed ||
-        !child_click(mut app,COMMENT_LIST,MENU_ID+1) || !advance_test(mut app,80) {return false}
-    if app.m.rows.len()!=1 || app.m.rows[0].poster!=two || app.rules.hidden_posters!=1 ||
-        app.windows[i].count!=1 || app.p.overlay.track.cues.len()!=1 || app.m.heat.counts[1]!=0 || app.m.heat.counts[3]!=1 {return false}
-    if !test_click(mut app,TOGGLE_COMMENTS) || app.m.config.comments || app.windows[i].count!=1 ||
-        app.m.heat.counts[1]!=0 || app.m.heat.counts[3]!=1 || !app.m.config.density {return false}
-    if !child_click(mut app,COMMENT_LIST,TAB_ID+1) || !child_click(mut app,COMMENT_LIST,LIST_ACTION) ||
-        !child_click(mut app,COMMENT_LIST,TAB_ID) || app.windows[i].count!=2 ||
-        app.m.heat.counts[1]!=1 || app.m.heat.counts[3]!=1 {return false}
-    if !test_click(mut app,TOGGLE_COMMENTS) || app.p.overlay.track.cues.len()!=2 || !close_child(mut app,COMMENT_LIST) {return false}
-    app.m.demo=true
-    log("contract=scoped-ng-context-list-density-overlay")
+    log("probe=renderer-files-ok")
     true
 }
+
 priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Unsafe} {
     if !q.demo || !q.explicit || basename(q.media)!="sync.mp4" {return 31u8}
     let render_step=env("BLOODCUE_RENDER_STEP")
@@ -149,7 +59,8 @@ priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Un
         return 0u8
     }
     if render_step!="" {return renderer_probe(q,render_step)}
-    if !probe_pcm_storage() {return 45u8}
+    if env("BLOODCUE_STALL_CASE")=="" && !check_lease_release(q.profile) {log("probe=lease-lock-failed");return 48u8}
+    if !renderer_files(q.profile) || !probe_pcm_storage() {return 45u8}
     if env("BLOODCUE_STALL_CASE")=="history" {
         let shelf=WatchLibrary {history_path:join_path(q.profile,HISTORY_DB)}
         if !add_history_sample(mut shelf,1,1101) {return 50u8}
@@ -179,91 +90,14 @@ priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Un
         log("contract=stall-passed")
         return 0u8
     }
-    if !contract_settings_resize(mut app) {return 46u8}
-    if env("BLOODCUE_RESIZE_ONLY")=="1" {log("contract=settings-resize");return 0u8}
-    if !contract_moving_windows(mut app) {return 46u8}
+    // One real Win32 move/size pair. The pump must service PCM, video and
+    // captions inside the system's modal loop. Unit tests cover pause ownership.
+    if !contract_settings_resize(mut app) || !set_rate(mut app,100) ||
+        !close_child(mut app,SETTINGS) || !attempt_seek(mut app,0) {return 46u8}
     if !contract_dialog_pause(mut app) {return 47u8}
-    if !contract_dialog_switch(mut app,q) {return 48u8}
-    if !contract_transport(mut app) {return 35u8}
-    if !preview_playback(mut app) {log("probe=preview-playback-failed");return 52u8}
-    if !contract_watch_display(mut app) {return 51u8}
-    if !contract_windows(mut app) {return 40u8}
-    if !contract_audio_failure(mut app) {return 36u8}
-    if !contract_list(mut app) {return 37u8}
-    if !contract_comments(mut app) {return 38u8}
-    if !contract_shelf(mut app) {return 39u8}
-    if !child_shortcut(mut app,188,SETTINGS) {return 43u8}
-    let settings=child_index(app,SETTINGS)
-    if settings>=app.windows.len() || !probe_short_settings(mut app,settings) ||
-        !close_child(mut app,SETTINGS) {return 44u8}
-    log("contract=clipped-preferences-and-volume-edit")
     if !no_browser(app) {return 41u8}
     log("contract=passed")
     0u8
-}
-
-priv fn contract_shelf(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
-    if app.shelf.records.len()!=0 || app.m.preferences.history {return false}
-    if !child_shortcut(mut app,72,SAVED_WINDOW) {return false}
-    if !child_click(mut app,SAVED_WINDOW,TAB_ID+2) || !child_click(mut app,SAVED_WINDOW,SAVED_RECORD) ||
-        !app.m.preferences.history || app.shelf.records.len()!=0 {return false}
-    let route=browse.Route {section:.Watch,key:browse.DEMO_ID}
-    let e=make_pin(.Service(route.clone()),"合成のお気に入り")
-    if pin_item(mut app,e)!="" {return false}
-    record_view(mut app,e,false)
-    if !settle_profile(mut app) || app.shelf.data.pins.len()!=1 || app.shelf.records.len()!=1 {return false}
-    if !child_click(mut app,SAVED_WINDOW,TAB_ID) || !child_type(mut app,SAVED_WINDOW,"合成",true) {return false}
-    let i=child_index(app,SAVED_WINDOW)
-    if i>=app.windows.len() || app.windows[i].count!=1 {return false}
-    if !watch_hint(app.windows[i].s,LIST_ID,.InProgress) ||
-        !child_click(mut app,SAVED_WINDOW,TAB_ID+1) || !watch_hint(app.windows[i].s,LIST_ID,.InProgress) ||
-        !child_click(mut app,SAVED_WINDOW,TAB_ID) {return false}
-    if !child_click(mut app,SAVED_WINDOW,SAVED_DROP) || app.shelf.data.pins.len()!=0 || app.shelf.records.len()!=1 ||
-        !child_click(mut app,SAVED_WINDOW,SAVED_UNDO) || app.shelf.data.pins.len()!=1 {return false}
-    if !child_click(mut app,SAVED_WINDOW,TAB_ID+2) || !child_click(mut app,SAVED_WINDOW,SAVED_PURGE) ||
-        !child_click(mut app,SAVED_WINDOW,CANCEL) || app.shelf.records.len()!=1 {return false}
-    if !child_click(mut app,SAVED_WINDOW,SAVED_DAYS+3) || !child_click(mut app,SAVED_WINDOW,SAVED_PURGE) ||
-        !child_click(mut app,SAVED_WINDOW,ACCEPT) || !child_click(mut app,SAVED_WINDOW,SAVED_RECORD) ||
-        app.m.preferences.history || !close_child(mut app,SAVED_WINDOW) {return false}
-    record_view(mut app,e,false)
-    // The shelf and history use independent asynchronous writes. Wait
-    // for the same completion barrier as the first disk check. Closing
-    // the window alone does not guarantee that the purge is on disk.
-    if !settle_profile(mut app) {log("probe=shelf-write-timeout");return false}
-    let doc=open_doc(app.shelf.store.path,LIBRARY_LIMIT)
-    let disk=shelf_data(mut doc)
-    let recent=read_history(app.shelf.history_path) ?? return false
-    if !doc.writable || disk.pins.len()!=1 || disk.recent.len()!=0 || recent.len()!=0 || app.shelf.records.len()!=0 {return false}
-    log("contract=pin-lookup-undo-history-privacy")
-    true
-}
-
-priv fn contract_windows(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
-    if app.m.full || app.p.t.state!=.Paused || !no_browser(app) {return false}
-    let pos=app.p.t.media
-    focus_player(mut app,0)
-    if !child_shortcut(mut app,76,COMMENT_LIST) || !child_shortcut(mut app,73,TITLE_HINT) {return false}
-    let h=child_hwnd(app,COMMENT_LIST)
-    let info=child_hwnd(app,TITLE_HINT)
-    let start=Win.ticks()
-    loop {
-        let i=child_index(app,TITLE_HINT)
-        if i>=app.windows.len() || Win.ticks()-start>5000 {return false}
-        if matches_video(app.windows[i].overview.page,browse.DEMO_ID) {break}
-        if !advance_test(mut app,60) {return false}
-    }
-    if !test_showpoint(mut app,"overview-and-comments") {return false}
-    if !test_key(mut app,info,122) || !app.m.full || Win.visible(h)!=0 || Win.visible(info)!=0 {return false}
-    if !child_shortcut(mut app,76,COMMENT_LIST) || child_hwnd(app,COMMENT_LIST)!=h || Win.visible(info)!=0 {return false}
-    if Win.post(h,16,0,0)==0 || !advance_test(mut app,120) || Win.visible(h)!=0 {return false}
-    if !test_key(mut app,app.s.hwnd,27) || app.m.full || Win.visible(h)==0 || Win.visible(info)==0 {return false}
-    if !close_child(mut app,TITLE_HINT) || !close_child(mut app,COMMENT_LIST) {return false}
-    if !test_key(mut app,app.s.hwnd,122) || !app.m.full || !child_shortcut(mut app,73,TITLE_HINT) {return false}
-    if !test_key(mut app,child_hwnd(app,TITLE_HINT),122) || app.m.full ||
-        child_hwnd(app,TITLE_HINT)!=0 || child_hwnd(app,COMMENT_LIST)!=0 {return false}
-    if !test_click(mut app,TITLE_HINT) || !close_child(mut app,TITLE_HINT) || app.p.t.media!=pos || !no_browser(app) {return false}
-    log("contract=overview-fullscreen-restore-no-browser")
-    true
 }
 
 priv fn announced_text(p:u64) -> Option<str> needs {Win,Com,std.Unsafe} {

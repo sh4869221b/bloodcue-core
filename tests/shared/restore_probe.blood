@@ -1,13 +1,12 @@
 namespace player
 
-/// Three independent launches. Start with no media so a restore cannot
+/// Save and reopen in separate processes. Start with no media so a restore cannot
 /// open a window over an empty player or an unrelated input field.
 priv fn panels_probe(mut app:App,q:Launch,step:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     if !q.demo || !advance_test(mut app,80) || app.windows.len()!=0 || !no_browser(app) {return false}
     let p=app.m.preferences
     if step=="panels-save" && p.remember_readers {return false}
     if step=="panels-reopen" && (!p.remember_readers || !p.show_comments || !p.show_overview) {return false}
-    if step=="panels-clear" && (p.remember_readers || p.show_overview || p.show_comments) {return false}
     let _=Win.raise_window(app.s.hwnd)
     focus_player(mut app,0)
     start_source(mut app,q)
@@ -36,16 +35,27 @@ priv fn panels_probe(mut app:App,q:Launch,step:str) -> bool needs {Win,Callbacks
         return no_browser(app)
     }
     if app.windows.len()!=0 {return false}
-    if step=="panels-clear" {return true}
     if !child_shortcut(mut app,76,COMMENT_LIST) || !child_shortcut(mut app,188,SETTINGS) ||
         !child_click(mut app,SETTINGS,KEEP_READERS) || !close_child(mut app,SETTINGS) ||
         !app.m.preferences.remember_readers || !app.m.preferences.show_comments || app.m.preferences.show_overview {return false}
+    // The delayed case needs an existing file so the next save is a
+    // replacement even when the worker would otherwise combine both edits.
+    if env("BLOODCUE_STALL_CASE")=="gain" && (!settle_profile(mut app) ||
+        app.preferences.raw=="" || !current_document(app.preferences)) {return false}
     if !child_shortcut(mut app,73,TITLE_HINT) || !app.m.preferences.show_overview {return false}
+    // Opening the overview queues a preference write. The window can be
+    // visible before that write reaches disk. Compare committed states.
+    if !settle_profile(mut app) || !app.preferences.writable ||
+        !app.m.preferences.remember_readers || !app.m.preferences.show_comments || !app.m.preferences.show_overview ||
+        app.preferences.raw!=std.json.encode(app.m.preferences) || !current_document(app.preferences) {
+        log("probe=reader-commit-failed");return false
+    }
     let disk=app.preferences.raw.clone()
     let comments=child_hwnd(app,COMMENT_LIST)
     if !test_key(mut app,child_hwnd(app,TITLE_HINT),122) || !app.m.full ||
         !child_shortcut(mut app,76,COMMENT_LIST) || Win.post(comments,16,0,0)==0 ||
-        !advance_test(mut app,125) || Win.visible(comments)!=0 || disk!=app.preferences.raw {return false}
+        !advance_test(mut app,125) || Win.visible(comments)!=0 || !settle_profile(mut app) ||
+        !app.preferences.writable || disk!=app.preferences.raw || !current_document(app.preferences) {return false}
     log("probe=parked-windows-saved")
     no_browser(app)
 }

@@ -18,7 +18,7 @@ priv fn login_disposed(app:App) -> bool needs {Win} {
         child_hwnd(app,LOGIN_VIEW)==0 && !loading_account(app.account)
 }
 priv fn interactive_probe(mut app:App,q:Launch) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
-    if !session_step(mut app,"transient") || !signed_in(app.account) {return false}
+    if !seed_session(mut app,.Transient) || !signed_in(app.account) {return false}
     let rev=app.account.revision
     if !child_shortcut(mut app,188,SETTINGS) || !child_click(mut app,SETTINGS,TAB_ID+3) ||
         !child_click(mut app,SETTINGS,CHECK_LOGIN) || !wait_session(mut app) || !no_browser(app) {return false}

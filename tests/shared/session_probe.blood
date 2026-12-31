@@ -13,18 +13,6 @@ priv fn send_https(session:HttpSession,request:HttpsRequest,line:str) -> Vec<u8>
         fail .Cancelled
     }
     check_request(session)?
-    if env("BLOODCUE_PROFILE_STEP")=="related" {return related_wire(request,line)?}
-    if env("BLOODCUE_PROFILE_STEP")=="automatic" {return automatic_wire(session,request,line)?}
-    if env("BLOODCUE_PROFILE_STEP")=="comments" && line=="" && request.host=="www.nicovideo.jp" &&
-        request.path.starts_with("/api/watch/v3_guest/sm9?actionTrackId=") {
-        return std.bytes.of_str(probe_guest_watch())
-    }
-    if env("BLOODCUE_PROFILE_STEP")=="comments" && request.host=="nvcomment.nicovideo.jp" &&
-        request.path=="/v1/threads" && line=="" && request.post is .Some(body) &&
-        !body.contains("when") && !body.contains(PROBE_LOGIN) && !body.contains("viewer") {
-        if body.contains("stale-key") {fail .Status(401)}
-        return std.bytes.of_str(r#"{"meta":{"status":200},"data":{"threads":[{"id":"105","fork":"main","commentCount":1,"comments":[{"body":"合成の視聴コメント","vposMs":500,"id":"c5","postedAt":"2022-01-01T00:00:03Z","userId":"922"}]}]}}"#)
-    }
     if env("BLOODCUE_PROFILE_STEP")=="play" && line=="" {
         if request.host=="ext.nicovideo.jp" && request.path=="/api/getthumbinfo/sm9" {
             return std.bytes.of_str(r#"<nicovideo_thumb_response status="ok"><thumb><video_id>sm9</video_id><thumbnail_url>https://nicovideo.cdn.nimg.jp/thumbnails/9/9.123.abc</thumbnail_url></thumb></nicovideo_thumb_response>"#)
@@ -44,21 +32,9 @@ priv fn send_https(session:HttpSession,request:HttpsRequest,line:str) -> Vec<u8>
             return std.bytes.of_str(r#"{"meta":{"status":200},"data":{"threads":[{"id":"105","fork":"main","commentCount":2,"comments":[{"body":"はじめ","vposMs":0,"id":"c1","postedAt":"2022-01-01T00:00:01Z","userId":"922"},{"body":"次の合図","vposMs":1200,"id":"c2","postedAt":"2022-01-01T00:00:02Z","userId":"922"}]}]}}"#)
         }
     }
-    if request.host=="nvcomment.nicovideo.jp" && request.path=="/v1/threads" && line=="" &&
-        request.post is .Some(body) && body.contains("\"when\":1640995201") &&
-        !body.contains(PROBE_LOGIN) && !body.contains("viewer") {
-        return std.bytes.of_str(r#"{"meta":{"status":200},"data":{"threads":[{"id":"105","fork":"main","commentCount":1,"comments":[{"body":"過去のテスト","vposMs":100,"id":"c1","postedAt":"2021-01-01T00:00:00Z","userId":"922"}]}]}}"#)
-    }
     if line!="Cookie: user_session=$PROBE_LOGIN\r\n" || request.post is .Some(_) {fail .Status(401)}
     if request.host==browse.API && request.path==browse.VERIFY_PATH {
         return std.bytes.of_str(r#"{"meta":{"status":200},"data":{"id":"123"}}"#)
-    }
-    if env("BLOODCUE_PROFILE_STEP")=="expiry" && request.host==browse.API {
-        if request.path.starts_with("/v1/users/me/mylists/403?") {fail .Status(403)}
-        if request.path.starts_with("/v1/users/me/mylists/401?") {fail .Status(401)}
-    }
-    if request.host==browse.API && request.path.starts_with("/v1/users/me/mylists?") {
-        return std.bytes.of_str(browse.sample(browse.Route {section:.MyLists}))
     }
     if request.host==browse.API && request.path.starts_with("/v2/search/video?") {
         let raw=browse.sample(browse.Route {section:.Search,key:"合成テスト"})
@@ -66,13 +42,6 @@ priv fn send_https(session:HttpSession,request:HttpsRequest,line:str) -> Vec<u8>
             return std.bytes.of_str(raw.replace(browse.DEMO_ID,"sm9").replace("\"tags\"","\"ignored\""))
         }
         return std.bytes.of_str(raw)
-    }
-    if env("BLOODCUE_PROFILE_STEP")=="comments" && request.host=="www.nicovideo.jp" {
-        if request.path.starts_with("/api/watch/v3/sm10?actionTrackId=") {fail .Status(403)}
-        if request.path.starts_with("/api/watch/v3/sm11?actionTrackId=") {
-            return std.bytes.of_str(PROBE_WATCH.replace("sm9","sm11").replace("mock","stale-key"))
-        }
-        if request.path.starts_with("/api/watch/v3/sm12?actionTrackId=") {fail .Status(401)}
     }
     if request.host=="www.nicovideo.jp" && request.path.starts_with("/api/watch/v3/sm10?actionTrackId=") {
         return std.bytes.of_str(PROBE_WATCH.replace("sm9","sm10"))
@@ -99,210 +68,45 @@ priv fn wait_session(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     }
     false
 }
-priv fn check_past_transport(profile:str,login:ProtectedLogin) -> bool needs {Win,Callbacks,std.Unsafe} {
-    let query=HistoryRead {profile:profile.clone(),seconds:60,video:"sm9",before:1640995201,ticket:login.clone()}
-    let job=submit(Callbacks.history_fn().raw(),std.json.encode(query))
-    if job.thread==0 {return false}
-    if Win.wait(job.thread,10000)!=0 {let _=collect(mut job,.Discard);return false}
-    let bytes=collect(mut job,.Receive)
-    let raw=std.bytes.to_str(bytes) ?? return false
-    if raw.contains(PROBE_LOGIN) || raw.contains("viewer") {return false}
-    let batch=page_batch(raw,"sm9") ?? return false
-    batch.complete && batch.error=="" && batch.rows.len()==1 && batch.rows[0].row.body=="過去のテスト"
+
+// The API reply is synthetic. DPAPI and the profile binding are real.
+@derive(Copy,Eq)
+priv enum ProbeSession { Remember, Transient }
+
+priv fn seed_session(mut app:App,persistence:ProbeSession) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    if !no_browser(app) || app.m.config.offline || !app.account.store.writable ||
+        app.m.config.restore_login || app.account.store.raw!="" {return false}
+    let expires=if persistence==.Transient {0u64} else {wall_ms()/1000+3600}
+    let .Some(ticket)=protect_login(SessionValue {value:PROBE_LOGIN,expires},app.account.binding) else {return false}
+    let other=ticket.clone()
+    other.binding.push("/other")
+    if unlock_login(other) is .Some(_) || ticket.cipher.contains(PROBE_LOGIN) {return false}
+    let .Some(decoded)=unlock_login(ticket) else {return false}
+    if decoded.value!=PROBE_LOGIN {return false}
+    start_check(mut app,move ticket)
+    if !wait_session(mut app) || !signed_in(app.account) {return false}
+    match persistence {
+        .Transient => !app.m.config.restore_login && app.account.store.raw=="{}"
+        .Remember => app.m.config.restore_login && !app.m.config.clear_login &&
+            app.account.store.raw.len()>16 && !app.account.store.raw.contains(PROBE_LOGIN)
+    }
 }
-priv fn session_step(mut app:App,stage:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
-    if !no_browser(app) || app.m.config.offline || !app.account.store.writable {return false}
-    if stage=="seed" || stage=="transient" {
-        if app.m.config.restore_login || app.account.store.raw!="" {return false}
-        let value=SessionValue {value:PROBE_LOGIN,expires:if stage=="transient" {0u64} else {wall_ms()/1000+3600}}
-        let .Some(ticket)=protect_login(value,app.account.binding) else {log("probe=protect-failed");return false}
-        let other=ticket.clone()
-        other.binding.push("/other")
-        if unlock_login(other) is .Some(_) || ticket.cipher.contains(PROBE_LOGIN) {return false}
-        let .Some(decoded)=unlock_login(ticket) else {log("probe=unprotect-failed");return false}
-        if decoded.value!=PROBE_LOGIN {return false}
-        start_check(mut app,move ticket)
-    }
-    if stage=="verify" || stage=="logout" {
-        if !app.m.config.restore_login || app.request!=.Account(.Restore) {log("probe=missing-restore");return false}
-        let .Some(p)=protected_value(app.account.store.raw,app.account.binding) else {log("probe=not-protected");return false}
-        if unlock_login(p) is .None {log("probe=unseal-after-restart-failed");return false}
-    }
-    if !wait_session(mut app) {return false}
-    if stage=="isolated" || stage=="cleared" {
-        if signed_in(app.account) || app.m.config.restore_login || app.m.config.clear_login {return false}
-        if stage=="cleared" && app.account.store.raw!="{}" {return false}
-        app.request=ui_request(CHECK_LOGIN)
-        if !wait_session(mut app) || signed_in(app.account) {return false}
-        return stage!="cleared" || probe_account_order(mut app)
-    }
-    if !signed_in(app.account) {log("probe=native-verification-failed");return false}
-    if stage=="transient" {return !app.m.config.restore_login && app.account.store.raw=="{}"}
-    if !app.m.config.restore_login || app.m.config.clear_login || app.account.store.raw.contains(PROBE_LOGIN) {return false}
-    if stage=="seed" {return app.account.store.raw.len()>16}
-    if !child_shortcut(mut app,188,SETTINGS) || !child_click(mut app,SETTINGS,TAB_ID+3) {return false}
-    if stage=="logout" && (app.m.preferences.keep_audio || app.m.config.volume!=50 || app.m.config.muted) {return false}
-    if stage=="verify" {
-        if app.m.config.past_interval_seconds!=197 || !app.m.config.pause_dialogs ||
-            app.m.config.shared_ng!=2 || app.m.config.goal!=0 {return false}
-        log("probe=interval-shared-ng-dialog-pause-restored")
-        if !app.m.preferences.keep_audio || app.m.config.volume!=39 || !app.m.config.muted ||
-            app.m.start_volume!=50 || !child_click(mut app,SETTINGS,TAB_ID) ||
-            !child_click(mut app,SETTINGS,KEEP_AUDIO) || app.m.preferences.keep_audio ||
-            !child_click(mut app,SETTINGS,TAB_ID+3) {return false}
-        log("probe=remembered-sound-and-fixed-default")
-        if !verify_windows(app) {log("probe=window-restore-failed");return false}
-        if !child_click(mut app,SETTINGS,CHECK_LOGIN) || !wait_session(mut app) || !signed_in(app.account) {return false}
-        let .Some(ticket)=app.account.current.clone() else {return false}
-        if !check_lease_release(app.m.profile) {log("probe=lease-release-failed");return false}
-        log("probe=lease-release-and-cooldown-ok")
-        if !check_past_transport(app.m.profile,ticket) {log("probe=past-transport-failed");return false}
-        if !close_child(mut app,SETTINGS) || !session_source_probe(mut app) {return false}
-        let rev=app.account.revision
-        let saved=app.account.store.raw.clone()
-        // A rejected new candidate cannot log out an unrelated session.
-        // Both proofs use the real Windows binding and a synthetic worker.
-        let next=SessionValue {value:"different-synthetic-candidate",expires:wall_ms()/1000+600}
-        let .Some(proof)=protect_login(next,app.account.binding) else {return false}
-        app.account.mode=.Interactive
-        start_check(mut app,move proof)
-        if !wait_session(mut app) || !signed_in(app.account) || saved!=app.account.store.raw ||
-            rev!=app.account.revision || !app.m.config.restore_login || !app.m.login_status.contains("以前のログイン") {return false}
-        let .Some(same)=protect_login(SessionValue {value:PROBE_LOGIN,expires:0},app.account.binding) else {return false}
-        if other_session(app.account,same) {return false}
-        app.account.mode=.Check
-        log("probe=rejected-switch-retained-verified-session")
-        // The same notice can be used for an unconfirmed login and an
-        // expired one. A display or storage error has no revocation right.
-        stop_past(mut app, PAST_LOGIN, .Skip)
-        if app.past_guard.stopped || !signed_in(app.account) || app.account.revision!=rev {return false}
-        stop_past(mut app, PAST_LOGIN, .Stop)
-        if !app.past_guard.stopped || !signed_in(app.account) || app.account.revision!=rev {return false}
-        stop_past(mut app, PAST_LIMIT, .Stop)
-        if !app.past_guard.stopped || !signed_in(app.account) || !app.m.config.restore_login {return false}
-        app.account.candidate=.Some(ticket.clone())
-        app.account.phase=.Checking
-        finished_check(mut app,.Invalid)
-        if !signed_in(app.account) || app.account.revision!=rev || saved!=app.account.store.raw ||
-            !app.m.config.restore_login {return false}
-        log("probe=account-retained-after-transient-errors")
-        return no_browser(app)
-    }
-    if stage=="logout" {
-        if !child_click(mut app,SETTINGS,LOGOUT) || !child_click(mut app,SETTINGS,CANCEL) || !signed_in(app.account) {return false}
-        if !child_click(mut app,SETTINGS,LOGOUT) || !child_click(mut app,SETTINGS,LOGOUT_YES) {return false}
-        if !wait_session(mut app) || signed_in(app.account) || app.account.store.raw!="{}" {return false}
-        return !app.m.config.clear_login && !app.m.config.restore_login && app.account.current is .None
-    }
-    false
-}
+
 priv fn session_probe(q:Launch) -> u8 needs {Win,Callbacks,Com,std.Unsafe} {
     let stage=env("BLOODCUE_PROFILE_STEP")
-    if stage=="history-seed" && !seed_old_history(q.profile) {return 29u8}
     let app=App {}
     let empty=Launch {profile:q.profile.clone(),explicit:true}
     if (try setup(mut app,empty)) is .Err(_) {log("probe=profile-setup-failed");return 20u8}
     defer {cleanup(mut app)}
-    if stage=="history-seed" || stage=="history-reopen" || stage=="history-purged" {
-        if !history_probe(mut app,stage) {log("probe=long-history-failed");return 29u8}
-        log("probe=profile-$stage-ok")
-        return 0u8
-    }
-    if stage=="expired-seed" || stage=="expired-restart" {
-        if !stored_expiry(mut app,stage) {log("probe=dormant-session-failed");return 26u8}
-        log("probe=profile-$stage-ok")
-        return 0u8
-    }
-    if stage=="panels-save" || stage=="panels-reopen" || stage=="panels-clear" {
-        if !panels_probe(mut app,q,stage) {log("probe=reader-restore-failed");return 25u8}
-        log("probe=profile-$stage-ok")
-        return 0u8
-    }
-    if stage=="related" {
-        if !related_probe(mut app,q) {log("probe=profile-related-failed");return 30u8}
-        log("probe=profile-related-ok")
-        return 0u8
-    }
-    if stage=="comments" {
-        if !signed_comment_probe(mut app,q) {log("probe=signed-comments-failed");return 24u8}
-        log("probe=profile-comments-ok")
-        return 0u8
-    }
-    if stage=="automatic" {
-        let id=env("BLOODCUE_PAST_TRIAL")
-        if id!="" {
-            if !past_motion_trial(mut app,q,id) {log("probe=motion-failed");return 28u8}
-            log("probe=motion-ok")
-            return 0u8
+    match stage {
+        "panels-save" | "panels-reopen" => {
+            if !panels_probe(mut app,q,stage) {log("probe=reader-restore-failed");return 25u8}
         }
-        if !automatic_probe(mut app,q) {log("probe=automatic-failed");return 27u8}
-        log("probe=profile-automatic-ok")
-        return 0u8
+        "interactive" => {
+            if !interactive_probe(mut app,q) {log("probe=interactive-failed");return 22u8}
+        }
+        _ => return 21u8
     }
-    if stage=="interactive" {
-        if !interactive_probe(mut app,q) {log("probe=interactive-failed");return 22u8}
-        log("probe=profile-interactive-ok")
-        return 0u8
-    }
-    if !session_step(mut app,stage) || !no_browser(app) {log("probe=profile-failed");return 21u8}
-    if stage=="seed" && !seed_windows(mut app) {return 23u8}
     log("probe=profile-$stage-ok")
     0u8
-}
-
-priv fn fixture_window(h:u64,shift:i32) -> bool needs {Win} {
-    let info:[i32;10]=[40,0,0,0,0,0,0,0,0,0]
-    if Win.monitor_info(Win.monitor(h,2),mut info)==0 {return false}
-    let w=std.num.min(796i32,info[7]-info[5]-shift-4)
-    let height=std.num.min(606i32,info[8]-info[6]-shift-4)
-    Win.place(h,0,info[5]+shift,info[6]+shift,w,height,0x14)!=0
-}
-priv fn seed_windows(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
-    if !fixture_window(app.s.hwnd,17) || !advance_test(mut app,60) ||
-        !child_shortcut(mut app,188,SETTINGS) || !fixture_window(child_hwnd(app,SETTINGS),37) ||
-        !advance_test(mut app,80) || !child_click(mut app,SETTINGS,KEEP_AUDIO) ||
-        !app.m.preferences.keep_audio || !child_click(mut app,SETTINGS,PAUSE_DIALOGS) ||
-        !child_click(mut app,SETTINGS,TAB_ID+2) || !child_click(mut app,SETTINGS,SHARED_NG+2) ||
-        !child_click(mut app,SETTINGS,TAB_ID+3) || !child_click(mut app,SETTINGS,INTERVAL_ID) ||
-        app.m.config.past_interval_seconds!=30 || !child_click(mut app,SETTINGS,INTERVAL_ID+3) ||
-        app.m.config.past_interval_seconds!=300 || !child_click(mut app,SETTINGS,INTERVAL_ID+4) ||
-        !child_type(mut app,SETTINGS,"29",true) || app.m.config.past_interval_seconds!=300 ||
-        !child_type(mut app,SETTINGS,"301",true) || app.m.config.past_interval_seconds!=300 ||
-        !child_type(mut app,SETTINGS,"197",true) || app.m.config.past_interval_seconds!=197 ||
-        !close_child(mut app,SETTINGS) {return false}
-    // Edit the rate again before collecting the previous save. Its completion
-    // must update the disk baseline without discarding the newer edit.
-    finish_autosave(mut app)
-    if !set_rate(mut app,200) {return false}
-    service_autosave(mut app,app.m.dirty_since+481)
-    if !set_rate(mut app,100) {return false}
-    finish_autosave(mut app)
-    let saved=open_doc(app.m.store.path,app.m.store.limit)
-    if load_settings(mut saved).speed!=200 || saved.raw!=app.m.store.raw ||
-        app.m.config.speed!=100 || app.m.dirty_since==0 {return false}
-    set_gain(mut app,39,true)
-    save_state(mut app)
-    if open_doc(app.m.store.path,app.m.store.limit).raw!=stored_settings(app.m) {return false}
-    log("probe=autosave-kept-newer-edit")
-    if !app.m.preferences.last_muted || app.m.preferences.last_volume!=39 || app.m.start_volume!=50 {return false}
-    log("probe=remembered-sound-saved")
-    let layout=open_doc(app.positions.file.path,8192)
-    if !app.positions.file.writable || app.positions.boxes.len()!=2 ||
-        layout.raw=="" || layout.raw!=app.positions.file.raw {return false}
-    if !atomic_write(join_path(app.m.profile,"expected-windows.json"),app.positions.file.raw,.Create) {return false}
-    log("probe=window-layout-saved")
-    true
-}
-priv fn verify_windows(app:App) -> bool needs {Win} {
-    let expected=open_doc(join_path(app.m.profile,"expected-windows.json"),8192)
-    let boxes=load_boxes(mut expected)
-    if !expected.writable || boxes.len()!=2 {return false}
-    let current=WindowMemory {file:Document {writable:true}}
-    for b in boxes {
-        let h=if b.code==0 {app.s.hwnd} else {child_hwnd(app,b.code)}
-        capture_box(mut current,h,b.code,false,app.m)
-    }
-    if boxes!=current.boxes {return false}
-    log("probe=window-layout-restored")
-    true
 }

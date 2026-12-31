@@ -69,7 +69,7 @@ WRAPPER
 chmod +x "$BLOOD_CC"
 cd "$work"
 source "$core/tools/ci-parallel.sh"
-build_ir() {
+build_objects() {
   "$BLOOD" pkg fetch
   cmp "$core/windows/package.lock" "$work/package.lock"
   "$BLOOD" check
@@ -80,18 +80,19 @@ build_ir() {
     "$BLOOD" test --engine vm --seeds 32
   fi
   "$BLOOD" build player.main --release --emit ir --target "$triple" -o "$work/ir"
+  # Object compilation needs only the IR. Wait for the resources at link time.
+  printf '%s\n' ir/*.ll | xargs -P 4 -n 1 bash -c '
+    flags=()
+    if [[ "$WIN_ABI" == x86_64-windows-gnu ]]; then flags+=(-march=haswell); fi
+    "$ZIG" cc -target "$WIN_ABI" "${flags[@]}" -O2 -Wno-override-module -c "$0" -o "obj/${0##*/}.o"
+  '
 }
 # Zig builds its resource compiler on first use. The icon and manifest
 # need only the staged version, so they can run alongside Blood.
 build_resources() {
   "$core/tools/win-resources.sh" "$work/app/version.blood" "$artifact" "$product" "$root/resources"
 }
-ci_pair build_resources build_ir
-printf '%s\n' ir/*.ll | xargs -P 4 -n 1 bash -c '
-  flags=()
-  if [[ "$WIN_ABI" == x86_64-windows-gnu ]]; then flags+=(-march=haswell); fi
-  "$ZIG" cc -target "$WIN_ABI" "${flags[@]}" -O2 -Wno-override-module -c "$0" -o "obj/${0##*/}.o"
-'
+ci_pair build_resources build_objects
 # Keep the image independent of the PDB GUID generated from each build
 # directory. The packaged program identifies its sources by commit.
 "$ZIG" cc -target "$WIN_ABI" -O2 -s obj/*.o player-resources.o -Wl,--subsystem,windows -o "$artifact" \

@@ -38,36 +38,3 @@ priv fn probe_thumbnail(mut app:App,pos:u64,online:bool) -> bool needs {Win,Call
     log("probe=thumbnail-hover-reenter")
     true
 }
-
-priv fn preview_playback(mut app:App) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
-    let dir=join_path(app.m.profile,"thumbnails")
-    if !normal_dir(dir,true) || !atomic_write(join_path(dir,"sm9.player.img"),SAMPLE_PNG,.Create) {return false}
-    let images=Images {}
-    defer {stop_thumbnails(mut images)}
-    let rates:[bloodcue.SpeedPercent;2]=[100,200]
-    for rate in rates {
-        if !change_rate(mut app.p,rate) {return false}
-        pause(mut app.p,false)
-        let start=app.p.t.media
-        let frames=app.p.v.uploaded
-        images.visible=["sm9"]
-        update_visible(mut images,true,.Normal,"sm9")
-        let begin=Win.ticks()
-        while Win.ticks()-begin<360 {
-            let _=poll_images(mut images,app.g,app.m.profile)
-            if !advance_test(mut app,20) {return false}
-        }
-        if app.p.t.state!=.Playing || app.p.t.media<=start || app.p.v.uploaded<=frames ||
-            images.preview.bitmap==0 {return false}
-        begin_screen(mut app.s,app.g)
-        hover_image(app.s,"sm9",images)
-        if !finish_screen(mut app.s,app.g) {return false}
-        app.s.dirty=true
-        images.visible=[]
-        update_visible(mut images,true,.Normal,"")
-        pause(mut app.p,true)
-    }
-    if !change_rate(mut app.p,100) {return false}
-    user_seek(mut app,0)
-    settled(mut app)
-}

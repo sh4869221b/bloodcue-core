@@ -231,11 +231,11 @@ Debian 13 x86-64、AMD EPYC 9V74、論理 CPU 4 に固定。Blood 0.0.24、O2、
 <a id="reproduce"></a>
 ## 再現方法
 
-### Windows CI
+### 計測当時の Windows CI
 
-[Local のワークフロー](https://github.com/sh4869221b/bloodcue-local/blob/ce17463970a06bffeb149221da6a0cb14288fcb5/.github/workflows/windows.yml) と [Stream のワークフロー](https://github.com/sh4869221b/bloodcue-stream/blob/8b4d72ed2048001ceae9a5e4e4e06e4dfcc9b2bd/.github/workflows/windows.yml) では、PR 本文に `[daily-performance]` を含めて新しい実行を開始します。通常の検証に加えて Linux 上で測定素材と両版の検査用 EXE を作り、同一の Windows x64 ジョブに渡します。配布版の製品 ZIP は公開ページから取得し、既知の SHA-256 を照合してから使います。
+[Local のワークフロー](https://github.com/sh4869221b/bloodcue-local/blob/ce17463970a06bffeb149221da6a0cb14288fcb5/.github/workflows/windows.yml) と [Stream のワークフロー](https://github.com/sh4869221b/bloodcue-stream/blob/8b4d72ed2048001ceae9a5e4e4e06e4dfcc9b2bd/.github/workflows/windows.yml) では、PR 本文に `[daily-performance]` を含めて計測を開始しました。通常の検証に加えて Linux 上で測定素材と両版の検査用 EXE を作り、同一の Windows x64 ジョブに渡しました。配布版の製品 ZIP は公開ページから取得し、既知の SHA-256 を照合してから使いました。現在の CI ではこの指定による比較や動画の生成は行いません。
 
-ログには `sample`、`probe-sample`、`hls-sample` と四分位が出ます。速度差の大きさを合否条件にせず、入力、再生経路、動画の進行と表示、コメント数、シーク、画素、配布物の境界を検査します。配布 ZIP は製品の入口のままで、検査用 EXE は別ファイルです。
+当時のログには `sample`、`probe-sample`、`hls-sample` と四分位があります。速度差の大きさを合否条件にせず、入力、再生経路、動画の進行と表示、コメント数、シーク、画素、配布物の境界を検査しました。配布 ZIP は製品の入口のままで、検査用 EXE は別ファイルです。
 
 ### Linux で実関数を比較
 
@@ -268,8 +268,8 @@ done
 <a id="nucbox"></a>
 ### NUCBOX で通常の映像経路を確認
 
-1. Windows x64、64 bit Python、同じ電源設定・解像度・リフレッシュレートで、検査したいアプリのサブモジュール付き作業ツリーを用意します。対応する CI の `*-x64-test-*` 成果物を検査用の `dist` に展開し、ZIP と `daily-motion.mp4` のハッシュをその実行のログで確認します。成果物の保管は 1 日です。期限切れなら同じコミットの CI を再実行するか、上記手順で再生成してください。
-2. 作業ツリーのルートで下記を実行します。例は Local です。Stream は `$app = 'Stream'` に替えます。入力欄には信頼するビルド記録の `pr` 行の最後の SHA-256 と `video-sha256` の値を使います。`--software` を付けない実行が通常選択です。出力の `video` が `GPU` か `CPU` か、`audio` が `true` かを先に確認します。
+1. Windows x64、64 bit Python、同じ電源設定・解像度・リフレッシュレートで、検査したいアプリのサブモジュール付き作業ツリーを用意します。[追加素材の準備](NUCBOX.md#開発者向けの追加素材を準備する) に従って Linux で ZIP と `daily-motion.mp4` を用意し、SHA-256 を記録します。
+2. 作業ツリーのルートで下記を実行します。例は Local です。Stream は `$app = 'Stream'` に替えます。入力欄には前の手順で記録した ZIP と動画の SHA-256を使います。`--software` を付けない実行が通常選択です。出力の `video` が `GPU` か `CPU` か、`audio` が `true` かを先に確認します。
 
 ~~~powershell
 $app = 'Local'
@@ -327,7 +327,7 @@ Stream の [初回](https://github.com/sh4869221b/bloodcue-stream/actions/runs/5
 
 同じ 3 回での最大提示間隔の中央値（最小～最大）は、Local で 32.8（29.8～45.1）→ 32.3（31.8～45.8）ms、Stream で 69.9（36.0～210.6）→ 32.2（31.5～32.2）ms でした。最大映像遅れは全試行 16 ms 以下でした。別のホストでの実行を含み、変更前の Stream で一度見た 210.6 ms の原因は断定できません。測定対象は処理箇所の負荷と表示継続で、フレームレート向上を示す試験ではありません。
 
-再現時は各アプリの固定 Core を取得し、通常の Windows ワークフローを実行します。共通検査 `tests/family-probe.ps1` が `tests/comment_loopback.py` を呼び、`sm21 UI peak us` と `probe=motion-sm21` を出力します。認証・映像は合成データです。この表の測定時は出力機器がなく、壁時計での再生でした。
+この表の測定時は、各アプリの固定 Core にある `tests/family-probe.ps1` が `tests/comment_loopback.py` を呼び、`sm21 UI peak us` と `probe=motion-sm21` を出力しました。当時のコミットに限る手順です。認証・映像は合成データで、出力機器がないため壁時計での再生でした。
 
 ### 音声出力のない Windows での追加検査
 
@@ -336,6 +336,8 @@ Stream の [初回](https://github.com/sh4869221b/bloodcue-stream/actions/runs/5
 移動・サイズ変更中と通信中に、再生位置が消費済みサンプルから決まること、キューが空にならないこと、停止中は消費量が増えないことを検査します。試験用出力に渡した信号の強い区間の立ち上がりから、等速と 2 倍速で該当位置の合図の周波数を調べます。0、4、8、12 秒は 880 Hz、それ以外は 660 Hz で、許容幅はともに ±10 Hz です。`probe=pcm-clock-` はこの試験の記録です。実際の XAudio2 出力を必須にするには `tests/family-probe.ps1` に `-RequireVoice` を指定します。スピーカーでの同期、聴感、実 GPU の表示はこの検査の対象外です。
 
 ### 再生中の待ち時間
+
+以下は個別に遅延の原因を調べるための手動コマンドです。通常の CI で全条件の再生は行いません。
 
 `tests/family-probe.ps1` に `-StallCase history -DelayMs 300` を追加すると、履歴の書き込みだけを遅らせます。`resume`（Stream）、`gain`、`account` はそれぞれ配信設定、前回音量、認証と共通設定の保存を対象にします。`main-drag` は主窓の移動とサイズ変更です。遅延なしの対照は `-DelayMs 0` です。
 

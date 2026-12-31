@@ -15,6 +15,7 @@ import pin
 import daily
 import renderer
 import portable
+import ci_contracts
 
 
 def git(root, *args):
@@ -54,6 +55,18 @@ class Portable(unittest.TestCase):
 
 
 class CiScheduling(unittest.TestCase):
+    def test_json_numbers_cannot_stand_in_for_booleans(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "settings.json"
+            file.write_text('{"offline": 1}')
+            source = (CORE / "windows/settings.blood").read_text()
+            with self.assertRaisesRegex(ValueError, "settings.json.offline"):
+                ci_contracts.check_document(file, source, "Settings", offline=True)
+            file.write_text('{"offline": true}')
+            with self.assertRaisesRegex(ValueError, "Settings.offline"):
+                ci_contracts.check_document(file, source.replace("offline: bool", "offline: str"),
+                                            "Settings", offline=True)
+
     def test_parallel_steps_join_and_propagate_either_failure(self):
         script = """
             source tools/ci-parallel.sh
@@ -71,6 +84,31 @@ class CiScheduling(unittest.TestCase):
                 expected = [name for name, status in (("left", left), ("right", right),
                                                        ("accepted", left or right)) if not status]
                 self.assertCountEqual(result.stdout.splitlines(), expected)
+
+    def test_candidate_does_not_package_if_any_parallel_task_fails(self):
+        for failure in ("fixtures", "app", "--probe"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                tools = root / "bloodcue-core/tools"
+                tools.mkdir(parents=True)
+                shutil.copyfile(CORE / "tools/ci-parallel.sh", tools / "ci-parallel.sh")
+                (tools / "pin.py").write_text('print("Stream " + "a"*40)\n')
+                (tools / "package.py").write_text('open("published", "w").close()\n')
+                (root / "tests").mkdir()
+                (root / "tests/hls_probe.py").write_text(
+                    f'print("fixtures")\nraise SystemExit({7 if failure == "fixtures" else 0})\n')
+                for tool in ("ffmpeg", "openssl"):
+                    (root / tool).symlink_to("/bin/false")
+                task = "${1:-app}"
+                build = root / "build.sh"
+                build.write_text(f'#!/bin/bash\necho "{task}"\n[[ "{task}" != "{failure}" ]] || exit 7\n')
+                build.chmod(0o700)
+                result = subprocess.run(["bash", CORE / "tools/ci-player.sh", "--actions"], cwd=root,
+                                        env={"PATH": f"{root}:/usr/bin:/bin", "GITHUB_ACTIONS": "true",
+                                             "RUNNER_OS": "Linux"}, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 7, result.stderr)
+                self.assertCountEqual(result.stdout.splitlines(), ["fixtures", "app", "--probe"])
+                self.assertFalse((root / "published").exists())
 
     def test_bad_downloads_and_cached_zig_never_reach_extraction(self):
         # These offline stubs write invalid bytes and record any extraction.
@@ -262,6 +300,13 @@ class Renderer(unittest.TestCase):
                         self.assertEqual(config["volume"], 10)
                     else:
                         self.assertFalse((state / "renderer.json").exists())
+
+    def test_unknown_adapter_cannot_silently_create_a_stream_profile(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "trial"
+            with self.assertRaisesRegex(ValueError, "Unexpected product"):
+                daily.profile(path, "Steam")
+            self.assertFalse(path.exists())
 
     def test_retired_request_is_not_a_benchmark_or_an_opt_in(self):
         with tempfile.TemporaryDirectory() as temp:

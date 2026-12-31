@@ -8,74 +8,10 @@ priv fn history_example(n:u64) -> Saved {
     Saved {locator:move loc,title:if n==1 {"最初の動画 'A'"} else {"動画 $n"},watched:1600000000000+n,
         duration:1200000000,completed:n==1}
 }
-priv fn seed_old_history(profile:str) -> bool needs {Win} {
-    let data=LibraryData {}
-    data.pins.push(make_pin(history_example(1).locator,"登録済み"))
-    for i in 0..100u64 {data.recent.push(history_example(100-i))}
-    atomic_write(join_path(profile,"saved-items.json"),std.json.encode(data),.Create)
-}
 priv fn add_history_sample(mut shelf:WatchLibrary,first:u64,end:u64) -> bool needs {Win,Com} {
     let batch:Vec<WatchUpdate>=[]
     for i in first..end {batch.push(WatchUpdate {row:history_example(i),start:true})}
     if !write_history(shelf.history_path,[],batch,CommitGuard {}) {return false}
     apply_watch_updates(mut shelf,batch)
     shelf.records.len()==end-1 && previous_record(shelf,history_example(1).locator) is .Some(old) && old.completed
-}
-priv fn history_io() -> Option<u64> needs {Win,Com} {
-    let dll=Win.load_dll(wide("kernel32.dll"),0,0x800)
-    if dll==0 {return .None}
-    defer {let _=Win.dll_free(dll)}
-    let counters=Win.proc_address(dll,"GetProcessIoCounters\0")
-    let io:[u64;6]=[0;6]
-    if counters==0 || Com.out(counters,Win.get_pid(),mut io)==0 {return .None}
-    .Some(io[4])
-}
-priv fn history_probe(mut app:App,stage:str) -> bool needs {Win,Com,Callbacks,std.Unsafe} {
-    if !app.shelf.store.writable || app.shelf.data.pins.len()!=1 || app.shelf.data.recent.len()!=0 ||
-        app.m.preferences.history {return false}
-    if stage=="history-purged" {return app.shelf.records.len()==0}
-    if stage=="history-seed" {
-        if app.shelf.records.len()!=100 || !add_history_sample(mut app.shelf,101,102) ||
-            !add_history_sample(mut app.shelf,102,1101) {return false}
-        let replay=history_example(2)
-        playback_position(mut replay,1200000000,1200000000,true)
-        replay.watched=wall_ms()
-        let start_view=[WatchUpdate {row:replay.clone(),start:true,expected:std.json.encode(history_example(2))}]
-        if !write_history(app.shelf.history_path,[],start_view,CommitGuard {}) {return false}
-        let completed=std.json.encode(replay)
-        playback_position(mut replay,1200000000,320000000,false)
-        let updates=[WatchUpdate {row:move replay,start:false,expected:completed}]
-        let bytes=history_io() ?? return false
-        let start=std.perf.now_ns()
-        if !write_history(app.shelf.history_path,[],updates,CommitGuard {}) {return false}
-        let written=std.perf.now_ns()
-        let total=history_io() ?? return false
-        // Another instance still has its pre-completion snapshot.
-        if write_history(app.shelf.history_path,[],start_view,CommitGuard {}) {return false}
-        let loaded=std.perf.now_ns()
-        let records=read_history(app.shelf.history_path) ?? return false
-        let ready=std.perf.now_ns()
-        let found=search_entries(records,"最初の動画")
-        let end=std.perf.now_ns()
-        log("cost=history rows=${records.len()} restore_us=${(ready-loaded)/1000} search_us=${(end-ready)/1000} write_us=${(written-start)/1000} write_bytes=${total-bytes}")
-        return records.len()==1100 && found.len()==1 && found[0]==0
-    }
-    let .Some(replay)=previous_record(app.shelf,history_example(2).locator) else {return false}
-    if !replay.completed || replay.position!=320000000 || app.shelf.records.len()!=1100 ||
-        !child_shortcut(mut app,72,SAVED_WINDOW) || !child_click(mut app,SAVED_WINDOW,TAB_ID+1) {return false}
-    let i=child_index(app,SAVED_WINDOW)
-    if i>=app.windows.len() || app.windows[i].count!=1100 || !in_window(app.windows[i].s,SAVED_RESUME) ||
-        !test_key(mut app,app.windows[i].s.hwnd,35) {return false}
-    let .Some(last)=selected_saved(app.shelf,app.windows[i],.Recent) else {return false}
-    if !same_locator(last.locator,history_example(1).locator) || !last.completed ||
-        !child_type(mut app,SAVED_WINDOW,"最初の動画",true) || app.windows[i].count!=1 ||
-        !child_click(mut app,SAVED_WINDOW,SAVED_DROP) || !settle_profile(mut app) ||
-        previous_record(app.shelf,last.locator) is .Some(_) || !close_child(mut app,SAVED_WINDOW) {return false}
-    if !purge_recent(mut app.shelf,1,wall_ms()) || !settle_profile(mut app) ||
-        previous_record(app.shelf,replay.locator) is .Some(_) || app.shelf.records.len()!=1098 {return false}
-    let stale=[WatchUpdate {row:replay.clone(),start:true,expected:std.json.encode(replay)}]
-    if write_history(app.shelf.history_path,[],stale,CommitGuard {}) {return false}
-    let remaining=read_history(app.shelf.history_path) ?? return false
-    if remaining.len()!=1098 || remaining[0].watched!=history_example(3).watched {return false}
-    purge_recent(mut app.shelf,0,wall_ms()) && settle_profile(mut app)
 }

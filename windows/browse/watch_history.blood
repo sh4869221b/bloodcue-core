@@ -236,3 +236,22 @@ test "completed watches keep independent replay positions across the old history
     assert previous_record(shelf,loc) is .Some(r) && r.completed && r.position==27 && r.watched==2026
     assert previous_record(shelf,.Service(browse.Route {section:.Watch,key:"sm2"})) is .Some(r) && r.watched==2
 }
+
+test "a slow history write cannot hide a newer pending position or restart another movie" {
+    let shelf=WatchLibrary {}
+    let a=Locator.Service(browse.Route {section:.Watch,key:"sm9"})
+    let b=Locator.Service(browse.Route {section:.Watch,key:"sm10"})
+    let writing=make_pin(a,"A")
+    writing.position=bloodcue.SECOND
+    shelf.submitted.push(WatchUpdate {row:move writing,start:true})
+    let next=make_pin(a,"A")
+    for elapsed in [15u64,30,45] {
+        next.position=elapsed*bloodcue.SECOND
+        queue_watch_update(mut shelf,next.clone(),elapsed==15)
+    }
+    queue_watch_update(mut shelf,make_pin(b,"B"),true)
+    assert shelf.pending.len()==2 && shelf.pending[0].start
+    assert previous_record(shelf,a).get()?.position==45*bloodcue.SECOND
+    assert previous_record(shelf,b).get()?.position==0
+    assert shelf.submitted[0].row.position==bloodcue.SECOND
+}
