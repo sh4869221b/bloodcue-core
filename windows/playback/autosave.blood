@@ -103,9 +103,27 @@ priv fn save_state(mut app:App) needs {Win,Com,std.Unsafe} {
     let result=write_state(mut q)
     accept_state(mut app,move q.values,result)
 }
+priv fn autosave_due(m:Model,now:u64) -> bool {
+    (m.dirty_since>0 && now>m.dirty_since+480) ||
+        (m.config.resume && now>m.last_save+12000 && m.media!="")
+}
+
+test "pending edits and active resume points use separate monotonic deadlines" {
+    let m=Model {last_save:1000,media:"fixture"}
+    m.config.resume=true
+    assert !autosave_due(m,13000) && autosave_due(m,13001)
+    m.media=""
+    assert !autosave_due(m,13001)
+    m.media="fixture"
+    m.config.resume=false
+    assert !autosave_due(m,13001)
+    m.dirty_since=13000
+    assert !autosave_due(m,13480) && autosave_due(m,13481)
+    m.dirty_since=13480
+    assert !autosave_due(m,13481)
+}
 priv fn service_autosave(mut app:App,now:u64) needs {Win,Callbacks,std.Unsafe} {
-    let due=(app.m.dirty_since>0 && now>app.m.dirty_since+480) ||
-        (app.m.config.resume && now>app.m.last_save+12000 && app.m.media!="")
+    let due=autosave_due(app.m,now)
     if app.autosave.job.thread==0 && !due {return}
     let start=if app.p.stats.trace {std.perf.now_ns()} else {0u64}
     defer {if app.p.stats.trace {app.p.stats.cost.save+=std.perf.now_ns()-start}}

@@ -168,7 +168,7 @@ priv fn renderer_probe(q:Launch,step:str) -> u8 needs {Win,Callbacks,Com,FrameRe
     let diagnostic=startup || step=="scene" || step=="hardware"
     let module=if diagnostic {configure_dred12()} else {0u64}
     defer {if module!=0 {let _=Win.dll_free(module)}}
-    if (step=="hardware" || startup) && (!atomic_write(join_path(q.profile,"settings.json"),
+    if (step=="hardware" || startup || step=="scene") && (!atomic_write(join_path(q.profile,"settings.json"),
         std.json.encode(Settings {offline:true,muted:true}),.Create) ||
         !atomic_write(join_path(q.profile,"renderer.json"),renderer_json(.Native12),.Create)) {return 91u8}
     if step=="baseline" && !atomic_write(join_path(q.profile,"settings.json"),

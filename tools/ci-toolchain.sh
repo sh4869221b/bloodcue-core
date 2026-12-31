@@ -4,25 +4,11 @@ set -euo pipefail
 : "${RUNNER_TEMP:?expected isolated CI scratch directory}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 source "$root/tools/ci-parallel.sh"
-workspace="$PWD"
+[[ $# == 0 ]] || exit 64
+: "${GITHUB_ENV:?expected GitHub Actions environment file}"
 archive="${BLOODCUE_ZIG_ARCHIVE:-}"
-if [[ $# == 0 ]]; then
-    : "${GITHUB_ENV:?expected GitHub Actions environment file}"
-    version=0.0.28
-    blood_sha=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
-elif [[ $# == 1 && $1 == --reference ]]; then
-    # The pinned Local and Stream baselines use this exact Core, Blood and Zig.
-    : "${ZIG:?}" "${ZIG_GLOBAL_CACHE_DIR:?}"
-    root="$workspace/bloodcue-core"
-    pin=befef994bc160a3e8c0f43e5fb63c2d083abc12d
-    [[ "$(git rev-parse HEAD:bloodcue-core)" == "$pin" && "$(git -C "$root" rev-parse HEAD)" == "$pin" ]]
-    version=0.0.26
-    blood_sha=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
-    archive="${ZIG%/zig/zig}/zig.tar.xz"
-    [[ -f "$archive" ]]
-else
-    exit 64
-fi
+version=0.0.28
+blood_sha=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
 
 toolroot="$(mktemp -d "$RUNNER_TEMP/blood-ci.XXXXXXXX")"
 mkdir -p "$toolroot"/{blood,zig}
@@ -55,13 +41,6 @@ done
 "$toolroot/blood/blood" --version
 "$toolroot/zig/zig" version
 
-if [[ $# == 1 ]]; then
-    # Reuse the matching job-local Zig cache, never the candidate's Blood store.
-    echo "Reusing this job's Zig cache for the matching reference toolchain."
-    cd "$workspace"
-    export BLOOD="$toolroot/blood/blood" BLOOD_CACHE_DIR="$toolroot/blood-cache" ZIG="$toolroot/zig/zig"
-    exec ./build.sh --probe
-fi
 printf 'BLOOD=%s\nZIG=%s\n' "$toolroot/blood/blood" "$toolroot/zig/zig" >>"$GITHUB_ENV"
 printf 'BLOOD_CACHE_DIR=%s\n' "$toolroot/blood-cache" >>"$GITHUB_ENV"
 printf 'ZIG_GLOBAL_CACHE_DIR=%s\n' "$toolroot/zig-global" >>"$GITHUB_ENV"

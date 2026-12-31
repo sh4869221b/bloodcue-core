@@ -19,9 +19,26 @@ $trial = Join-Path $env:LOCALAPPDATA ('BloodCue-Trial-' + [guid]::NewGuid().ToSt
 
 **主な確認点** は映像・音・コメントの同期、フレームの進行、細部の見え方です。既定は D3D11 です。D3D12（実験版）は対応する H.264 のデコードからウィンドウへの提示まで D3D12 を使います。[描画の分担と制約](BLOOD.md)も参照してください。
 
+### 開発者向けの追加素材を準備する
+
+通常の Windows CI は同梱の `sync.mp4` と `hd60.mp4` を使います。レビュー用 ZIP に検査用 EXE や追加素材は入りません。以下の `daily-motion.mp4` を使う測定を行う場合だけ、[ビルド手順](BUILD.md) に従って Linux で対象アプリと固定 Core を用意し、アプリのルートで `ci-player.sh` の成功後に実行します。FFmpeg、ffprobe と libx264 が必要です。
+
+~~~bash
+set -e
+python3 bloodcue-core/tests/perf/motion.py dist/daily-motion.mp4 --fixed
+sha256sum dist/BloodCue-*-win-x64.zip dist/BloodCue*Probe.exe dist/daily-motion.mp4
+# Stream で後述の HLS 比較を行う場合のみ
+if [ -f tests/hls_render.py ]; then
+    python3 tests/hls_render.py --generate
+    sha256sum dist/render-hls/manifest.json
+fi
+~~~
+
+`--fixed` では圧縮された H.264 と AAC の各ハッシュを既知の値と照合します。不一致なら比較を中止します。Windows 側は同じアプリと Core の作業ツリーにこの `dist` を移し、アプリのルートで実行します。ハッシュには Linux 側で記録した小文字の SHA-256 を指定します。
+
 ### 映像の時刻と参照画素だけを確認する
 
-2 秒へのシークで想定と違う画像が選ばれた場合は、診断版の展開先で次を実行します。PR にある同一ビルドの値を使ってください。プレイヤーの描画デバイス、音声端点、ログインは使用しません。実機のハードウェア再生とは別に判定します。
+2 秒へのシークで想定と違う画像が選ばれた場合は、上の検証用作業ツリーで次を実行します。プレイヤーの描画デバイス、音声端点、ログインは使用しません。実機のハードウェア再生とは別に判定します。
 
 ~~~powershell
 $label = 'Local'  # または Stream
@@ -44,7 +61,7 @@ $timeline = Join-Path $env:TEMP ("BloodCue-Timeline-" + [guid]::NewGuid().ToStri
 
 ### デバイス喪失後は起動画面だけを先に確認する
 
-前回の実機では、動画復号前の最初の描画で `DXGI_ERROR_DEVICE_HUNG` が発生しました。新しいビルドでは、先に Local の `*-native-video-probe-*` を別フォルダーに展開し、ルートで PowerShell 7.2 以降から次を **1 回だけ** 実行します。PR に記載された同じビルドのハッシュを使います。Stream では対応する成果物とハッシュに変更します。
+前回の実機では、動画復号前の最初の描画で `DXGI_ERROR_DEVICE_HUNG` が発生しました。新しいビルドでは先に Local の検証用作業ツリーで、PowerShell 7.2 以降から次を **1 回だけ** 実行します。Stream では対応する作業ツリーとハッシュに変更します。
 
 ~~~powershell
 $label = 'Local'
@@ -54,7 +71,7 @@ $startup = Join-Path $env:TEMP ("BloodCue-Startup-" + [guid]::NewGuid().ToString
 ./bloodcue-core/tests/native-video.ps1 -Product $label -ProbeSha256 $probeSha -MotionSha256 $motionSha -OutputDirectory $startup -StartupOnly -DebugLayer
 ~~~
 
-新規のオフライン保存先で、準備中の画面からフェンス 1 と最初の提示、読込を中止した空画面、マスクの両端・透明な縁・サムネイルの保持を検査します。復号・音声・速度測定は行いません。`verified=hardware-startup-graphics-only` の場合に限り、次に下の「別の診断版で実機の復号画素を照合する」を行い、その後に通常版を比較します。`-CheckAvailability` は CI の描画確認用で、実機では指定しません。
+新規のオフライン保存先で、準備中の画面からフェンス 1 と最初の提示、読込を中止した空画面、マスクの両端・透明な縁・サムネイルの保持を検査します。復号・音声・速度測定は行いません。`verified=hardware-startup-graphics-only` の場合に限り、次に下の「別の診断版で実機の復号画素を照合する」を行い、その後に通常版を比較します。`-CheckAvailability` は 対応状況の診断用で、実機では指定しません。
 
 **失敗したら再試行せず**、`$startup/native-startup.log` を保管します。試験用 EXE はデバイス生成前にプロセス内で [DRED](https://learn.microsoft.com/en-us/windows/win32/direct3d12/use-dred) を要求します。`-DebugLayer` は導入済みのデバッグレイヤーを使い、見つからない場合は `debug=unavailable` を記録します。OS・レジストリ・ドライバー設定は変えません。
 
@@ -110,21 +127,21 @@ Select-String -Path $log -Pattern '^(candidate=|support=|texture=|renderer_migra
 - 試験結果の `audio_peak` と基準超過時の `peak` に絶対差が最大の標本を記録します。`sample` は評価対象の 1 番目から数え、`phase` はシーク前の `steady`、各シーク直後の初回提示 `landing`、以後の定期測定 `resumed` です。`seek` はシーク回数、`presents_since_landing` は直近の着地からの提示回数です。`media_minus_pts_ms`（描画に使った時計と映像の差）と `audio_minus_media_ms`（その時計と提示後の音声時計の差）の和が `audio_minus_pts_ms` です。シーク着地も含め、評価対象の 1 件でも絶対差が 150 ms を超えると音声必須の試験は失敗します。
 - `media_ms` と `comment_ms` は描画に使った再生時刻とコメント時計です。`comment_cues` は描画側が読み込んだコメント数です。Local では最初の映像が同名コメントの読み込みより早いことがあります。0 件の間はコメント時計を評価せず、読み込み後に時刻と件数を確認します。`voice=true` のときに限り、`audio_after_ms` は提示後に読み取った XAudio2 の消費済みサンプルから推定したメディア時刻です。`audio_after_ms - video_ms` が正なら音声時計が先です。2 倍での値はメディア時間で、実時間の 2 倍に相当します。`underruns`、`p95_ms`、`peak_lag_ms` も確認します。ログだけではモニターの走査、スピーカーの遅延、聴感を確定できません。
 
-CI ではさらに 1080p60 合成動画の 1 枚をソフトウェアで復号し、全周に別の色を加えてネイティブ描画に渡します。960 × 540 に縮小した外周全画素と内部の格子点を、BT.601・BT.709 とフル・リミテッドの 4 通りで整数演算の期待値と照合します。許容差は 8 ビット各色 1 段階です。結果は `probe=scaled-` と `contract=renderer-scene-scaling` です。
+通常の Windows CI は同期デモからソフトウェアで復号した NV12 フレームを D3D12 に渡します。100% と 150% でコメントを描く前後の画素差と再描画時の一致をメモリ上で検査し、デバイス喪失時の D3D11 への復帰を確認します。
 
-CI 成果物の `dist/frames/renderer-100.png` と `renderer-150.png` は D3D11 のバックバッファーです。一時停止した同じ画面を 2 回描画し、1 バイトでも差があれば失敗します。`native-100.png` と `native-150.png` は同じ同期デモのソフトウェア復号結果を入力としてネイティブの描画を検査したものです。いずれも 5 秒、ダーク 100% とライト 150% の条件です。文字の輪郭、濁点、端の切れ、弾幕の位置と色を比べます。CI のこの画像だけでは D3D12 Video デコードの成否はわかりません。
+旧 CI の比較用 PNG や追加の 1080p60 縮小試験は現在の CI 成果物に含まれません。実際の D3D12 Video による復号と提示は下の実機手順で判定します。
 
 ### 配布用 EXE で 1080p60 を自動確認する
 
-実験用 CI は `tests/perf/motion.py --fixed` で x264 の CPU 非依存モードを使い、H.264 と AAC の圧縮データを別々に SHA-256 で照合します。Local と Stream で同じ MP4 のハッシュを確認し、Stream の HLS も同じサンプル、時刻、キーフレームを保った分割データを使用します。旧ビルドの動画やマニフェストとの混在は避けてください。
+上で準備した合成動画を使います。Local と Stream を比較するときは同一の MP4 を用意し、Stream の HLS もそのファイルから生成します。
 
-実験用 CI 成果物を展開した最上位で、64 ビット版 Python 3.11 以降を使います。アプリ ZIP の SHA-256 は PR の値とも照合します。合成動画、使い捨てのオフライン設定、通常密度のコメントを使います。Local は同名のコメント 64 件、Stream は合成カタログのデモ 12 件です。Stream で本番の検索・配信・認証は行いません。
+64 ビット版 Python 3.11 以降を使います。合成動画、使い捨てのオフライン設定、通常密度のコメントを使います。Local は同名のコメント 64 件、Stream は合成カタログのデモ 12 件です。Stream で本番の検索・配信・認証は行いません。
 
 ~~~powershell
 $label = 'Local'  # または Stream
 $archive = "dist/BloodCue-$label-win-x64.zip"
-$sha = (Get-Content -LiteralPath dist/SHA256SUMS.txt -First 1).Split(' ')[0]
-$motionSha = (Get-Content -LiteralPath dist/SHA256SUMS.txt -Last 1).Split(' ')[0]
+$sha = '通常版 ZIP の SHA-256'
+$motionSha = 'daily-motion.mp4 の SHA-256'
 $logs = Join-Path $env:TEMP ("BloodCue-$label-" + [guid]::NewGuid().ToString('N'))
 python bloodcue-core/tests/renderer.py $label $archive $sha --native --runs 4 --require-hardware --require-audio --motion dist/daily-motion.mp4 $motionSha --logs $logs
 if ($LASTEXITCODE -ne 0) { throw '描画または音声の検証に失敗しました' }
@@ -139,11 +156,11 @@ Get-Content (Join-Path $logs summary.json) -Raw
 
 ネイティブの `event=avc_seek` と JSON の `native_seeks` には、要求時刻 `target`、リーダーに渡した時刻 `request`、最初の IDR の時刻 `first`、補正量 `shift`、表示区間 `pts`〜`next_pts`、順序カウント `poc`、復号枚数 `decoded` が入ります。`position_us` はワーカー退避と映像の位置変更、`prime_us` は音声を含めた再生準備に要した時間です。`decode_wait_us` はそのうち映像復号のフェンス待ちに使った時間です。最初の `display` の表示番号、時刻、順序カウントと照合し、別の画像が提示された場合は失敗します。
 
-`--native` を外すと D3D11 のみを確認します。`--software` は D3D11 で CPU デコードを指定する診断用です。CI の `--check-native` はネイティブ要求のみを検査し、H.264 対応アダプターがない場合だけ明示的な D3D11 復帰を `confirmed-fallback` と記録します。
+`--native` を外すと D3D11 のみを確認します。`--software` は D3D11 で CPU デコードを指定する診断用です。診断用の `--check-native` はネイティブ要求のみを検査し、H.264 対応アダプターがない場合だけ明示的な D3D11 復帰を `confirmed-fallback` と記録します。
 
 ### 別の診断版で実機の復号画素を照合する
 
-同じアプリ SHA の `*-native-video-probe-*` 成果物を別のフォルダーに展開します。PR に記録された診断 EXE と動画の SHA-256 を使い、PowerShell 7.2 以降で実行します。既存の保存先、認証、本番データは使いません。
+準備した作業ツリーで同じビルドの検査用 EXE と動画の SHA-256 を使い、PowerShell 7.2 以降で実行します。既存の保存先、認証、本番データは使いません。
 
 ~~~powershell
 $label = 'Local'  # または Stream
@@ -157,7 +174,7 @@ $out = Join-Path $env:TEMP ("BloodCue-Pixels-" + [guid]::NewGuid().ToString('N')
 
 ### Stream で同じ GOP の HLS を確認する
 
-Stream 診断版の展開先で実行します。上の `$probeSha`、`$motionSha` は Stream の値を使います。配信用の素材は CI で MP4 から映像・音声を再圧縮せずに分割し、各パケットの内容、相対 PTS・DTS、キーフレームと復号順を元の MP4 と照合しています。H.264 は 120 フレームずつの 8 GOP で、B フレームを含みます。Windows 側には FFmpeg は不要です。
+Stream の検証用作業ツリーで実行します。上の `$probeSha`、`$motionSha` は Stream の値を使います。配信用の素材は 上の `--generate` で MP4 から映像・音声を再圧縮せずに分割し、各パケットの内容、相対 PTS・DTS、キーフレームと復号順を元の MP4 と照合しています。H.264 は 120 フレームずつの 8 GOP で、B フレームを含みます。Windows 側には FFmpeg は不要です。
 
 ~~~powershell
 $manifestSha = 'render-hls/manifest.json の SHA-256'
@@ -166,13 +183,13 @@ python tests/hls_render.py --probe-sha $probeSha --motion-sha $motionSha --manif
 if ($LASTEXITCODE -ne 0) { throw 'HLS の検証に失敗しました' }
 ~~~
 
-診断版では合成カタログとローカルの素材配信を使います。ログで映像処理を確認するときは行頭の `video=GPU` または `video=CPU` を読みます。`relaydiag` 行の `video` は映像のバイト数です。実際のループバック中継、Media Foundation、プレイヤーの操作・描画を通します。最初に映像 960 枚の読み取り、表示順、7 地点のシークで最初の IDR から目標フレームまでの選択を確認します。`probe=avc-landing-` は圧縮サンプルでの確認です。2 方式・2 速度をそれぞれ 4 回、実際の XAudio2 出力をミュートして測定します。`--pixels` では別プロセスで IDR と GOP の途中を前後にシークし、HLS 映像を MP4 の参照画像と照合します。ログと画像は指定した新規フォルダー内です。HLS の値は同じ診断版の 2 方式で比較し、通常版の MP4 の結果とは分けてください。CI 用の `--synthetic-pcm` は実機比較には使用しません。
+診断版では合成カタログとローカルの素材配信を使います。ログで映像処理を確認するときは行頭の `video=GPU` または `video=CPU` を読みます。`relaydiag` 行の `video` は映像のバイト数です。実際のループバック中継、Media Foundation、プレイヤーの操作・描画を通します。最初に映像 960 枚の読み取り、表示順、7 地点のシークで最初の IDR から目標フレームまでの選択を確認します。`probe=avc-landing-` は圧縮サンプルでの確認です。2 方式・2 速度をそれぞれ 4 回、実際の XAudio2 出力をミュートして測定します。`--pixels` では別プロセスで IDR と GOP の途中を前後にシークし、HLS 映像を MP4 の参照画像と照合します。ログと画像は指定した新規フォルダー内です。HLS の値は同じ診断版の 2 方式で比較し、通常版の MP4 の結果とは分けてください。合成時計を使う `--synthetic-pcm` は実機比較には使用しません。
 
 ### Windows CI の音声試験の読み方
 
-通常の ZIP の試験は `verified` の `audio` と `audio_samples` に実際の音声端点の利用結果が出ます。音声端点のない環境では `audio=false`、`audio_samples=0` となり、実音声の検証には使えません。
+通常版 ZIP の `probe=packaged-D3D11-seeks-ok` にある `audio_master` は、再生時計が音声出力に従っているかを示します。共通検査の `contract=voice-unavailable` は音声出力を利用できず、合成時計で PCM の消費を確認したことを示します。
 
-別の検査用 EXE を使う `verified-synthetic-pcm` では、5 Mbps の 1080p60 動画から Media Foundation で実際に PCM を読み、倍速時も音程を保つ処理を通します。出力だけを独立した 48 kHz のテスト時計に差し替え、1 倍・2 倍で合図音の周波数、バッファー枯渇の有無、左右シークと提示後の時刻差を検査します。この結果には実際の音声端点やスピーカーの遅延は含まれません。D3D12 対応アダプターがなく D3D11 で動作を確認した場合は `confirmed-fallback-pcm` と区別します。検査用 EXE は通常のプレイヤー ZIP に含めません。
+Local は同梱の同期デモで 2 倍速時の PCM と合図音の音程を、Stream は分離した合成 HLS の映像・PCM の復号とシークを検査します。これらの検査ではスピーカーから聞こえる音や出力遅延を確認できません。実際の音声出力を必須にする場合は共通検査に `-RequireVoice` を指定します。
 
 ## 同じ確認を Local と Stream で行う
 
@@ -192,5 +209,5 @@ if ($LASTEXITCODE -ne 0) { throw 'HLS の検証に失敗しました' }
 
 - Local では合成素材だけのフォルダーを用意し、ドロップ、素早い切り替え、読めないファイル、列幅とサムネイル、名前の中央省略、位置の復元を試します。同名コメントを意図的に不正な JSON にした場合、警告を出してオンライン取得を止めます。
 - ごみ箱・削除は [開発用の Windows テスト](BUILD.md) が作る使い捨て素材だけを対象にします。実ファイルや既存フォルダーで試さないでください。キャンセルと部分失敗、再生対象の解放、フォルダーを含む削除キーの禁止を確認します。
-- Stream の検索・再生は `family-probe.ps1` の合成一覧、模擬許可応答、ローカル HLS を使います。画質変更、一時停止中の再接続、旧応答の破棄、配信切れとアカウント失効の区別を調べます。実アカウントでの確認はこの試験から除外します。
+- Stream の検索・再生は `tests/hls_probe.py --journey` の合成一覧、模擬許可応答、ローカル HLS を使います。画質変更、一時停止中の再接続、旧応答の破棄、配信切れとアカウント失効の区別を調べます。実アカウントでの確認はこの試験から除外します。
 - 共有する確認結果はコミット、ZIP のハッシュ、OS・表示倍率、操作と結果に絞ります。プロファイル本体、認証画面、ユーザー名やパス、実際の投稿本文、配信 URL は含めません。

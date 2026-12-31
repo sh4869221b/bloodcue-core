@@ -78,42 +78,51 @@ def check_artifacts(jobs, adapter):
     if adapter is Product.Stream:
         files.add("dist/mock-hls/")
     store, = [s for s in build["steps"] if s.get("id") == "store"]
-    expect("missing Windows inputs", files - set(store["with"]["path"].splitlines()), set())
-    # Catch a renamed/missing consumer, not just a hash transposed in its env.
-    commands = [step.get("run", "") for step in jobs["windows"]["steps"]]
-    for call in ("windows-smoke.ps1 -Sha256 $env:SHA256",
-                 f"family-probe.ps1 -Product {adapter.name} -Sha256 $env:PROBE -Suite $env:SUITE"):
-        expect(call, sum(call in cmd for cmd in commands), 1)
-    consumers = ["windows", "native"]
+    expect("Windows inputs", set(store["with"]["path"].splitlines()), files)
+    native = jobs["native"]
+    required = ["contracts", "build"]
     if adapter is Product.Stream:
-        consumers.append("seek")
-        media = jobs["seek-media"]["outputs"]
-        expect("seek input", media["artifact"], "${{ steps.store.outputs.artifact-id }}")
-        expect("seek manifest", media["manifest"], "${{ steps.origin.outputs.sha256 }}")
-    for job in consumers:
-        steps = jobs[job]["steps"]
-        downloads = [s["with"] for s in steps if s.get("uses", "").startswith("actions/download-artifact@")]
-        inputs = {"dist": "${{ needs.build.outputs.artifact }}"}
-        if job == "seek":
-            inputs["dist/seek-hls"] = "${{ needs.seek-media.outputs.artifact }}"
-        expect(job + " downloads", len(downloads), len(inputs))
-        expect(job + " inputs", {d["path"]: d.get("artifact-ids") for d in downloads}, inputs)
-        for download in downloads:
-            expect(job + " digest", download.get("digest-mismatch"), "error")
-        roles = {"SHA256": "build.outputs.archive", "PROBE": "build.outputs.probe",
-                 "CORE_COMMIT": "build.outputs.core", "MOTION": "build.outputs.motion",
-                 "OLD": "build.outputs.reference", "NEW": "build.outputs.probe",
-                 "MANIFEST": "seek-media.outputs.manifest" if job == "seek" else "build.outputs.hls"}
-        for step in steps:
-            for var, role in roles.items():
-                if "$env:" + var in step.get("run", ""):
-                    expect(f"{job}: {step['name']} {var}", step.get("env", {}).get(var),
-                           "${{ needs." + role + " }}")
-    retained = [s for s in jobs["native"]["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
-    if not retained:
-        raise ValueError("Missing Windows-tested distribution")
+        required.append("exploration")
+    expect("Windows prerequisites", sorted(native["needs"]), sorted(required))
+    expect("Windows result even after cancellation", native.get("if"), "${{ always() }}")
+    steps = native["steps"]
+    first = steps[0]
+    expect("first Windows step", first.get("id"), "prerequisites")
+    for job in required:
+        expect("Windows prerequisite " + job, first["env"].get(job.upper()), "${{ needs." + job + ".result }}")
+    download, = [s["with"] for s in steps if s.get("uses", "").startswith("actions/download-artifact@")]
+    expect("Windows artifact", download.get("artifact-ids"), "${{ needs.build.outputs.artifact }}")
+    expect("Windows directory", download.get("path"), "dist")
+    expect("Windows digest", download.get("digest-mismatch"), "error")
+    roles = {"SHA256": "archive", "PROBE": "probe", "CORE_COMMIT": "core"}
+    for step in steps:
+        for var, role in roles.items():
+            if "$env:" + var in step.get("run", ""):
+                expect(f"{step['name']} {var}", step.get("env", {}).get(var),
+                       "${{ needs.build.outputs." + role + " }}")
+    # A correct hash in an unused step cannot stand in for a Windows run.
+    verified, = [i for i, s in enumerate(steps) if s.get("id") == "verified"]
+    smoke = "windows-smoke.ps1 -Sha256 $env:SHA256"
+    calls = [smoke + (" -Stream" if adapter is Product.Stream else ""),
+             f"family-probe.ps1 -Product {adapter.name} -Sha256 $env:PROBE",
+             "tests/hls_probe.py" if adapter is Product.Stream else "native-probe.ps1 -Sha256 $env:PROBE"]
+    gate = steps[verified]
+    expect("required result", gate.get("if"), "always()")
+    for role, call in zip(("packaged", "shared", "product"), calls):
+        matches = [s for s in steps[:verified] if call in s.get("run", "")]
+        expect(f"required {call}", len(matches), 1)
+        step = matches[0]
+        expect(call, step.get("id"), role)
+        expect(role + " result", f"steps.{role}.outcome == 'success'" in gate["env"]["PASSED"], True)
+        expect(f"{call} guard", "if" in step or "continue-on-error" in step, False)
+    retained = [s for s in steps if s.get("uses", "").startswith("actions/upload-artifact@")]
+    prefix = adapter.name.lower()
+    expect("Windows-tested distributions", sorted(s["with"]["name"] for s in retained),
+           [prefix + "-diagnostics-${{ github.event.pull_request.head.sha }}",
+            prefix + "-windows-${{ github.sha }}"])
     for step in retained:
-        expect("verified before upload", "steps.verified.outcome == 'success'" in step.get("if", ""), True)
+        for guard in ("steps.verified.outcome == 'success'", "env.RETAIN == 'true'", "!cancelled()"):
+            expect(f"retention guard {guard}", guard in step.get("if", ""), True)
         expect("retained distribution", sorted(step["with"]["path"].splitlines()),
                sorted([archive, "dist/SHA256SUMS.txt"]))
     print(adapter.name, "build outputs, Windows inputs and distribution allowlist agree")

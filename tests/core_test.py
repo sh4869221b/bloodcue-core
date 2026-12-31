@@ -86,22 +86,28 @@ class CiScheduling(unittest.TestCase):
                 self.assertCountEqual(result.stdout.splitlines(), expected)
 
     def test_candidate_does_not_package_if_any_parallel_task_fails(self):
-        for failure in ("checks", "app", "--probe"):
+        for failure in ("fixtures", "app", "--probe"):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 tools = root / "bloodcue-core/tools"
                 tools.mkdir(parents=True)
                 shutil.copyfile(CORE / "tools/ci-parallel.sh", tools / "ci-parallel.sh")
-                (tools / "pin.py").write_text('print("Local " + "a"*40)\n')
+                (tools / "pin.py").write_text('print("Stream " + "a"*40)\n')
                 (tools / "package.py").write_text('open("published", "w").close()\n')
-                for filename, task in ((root / "build.sh", "${1:-app}"),
-                                       (tools / "test-workspace.sh", "checks")):
-                    filename.write_text(f'#!/bin/bash\necho "{task}"\n[[ "{task}" != "{failure}" ]] || exit 7\n')
-                    filename.chmod(0o700)
-                result = subprocess.run(["bash", CORE / "tools/ci-player.sh"], cwd=root,
-                                        capture_output=True, text=True)
+                (root / "tests").mkdir()
+                (root / "tests/hls_probe.py").write_text(
+                    f'print("fixtures")\nraise SystemExit({7 if failure == "fixtures" else 0})\n')
+                for tool in ("ffmpeg", "openssl"):
+                    (root / tool).symlink_to("/bin/false")
+                task = "${1:-app}"
+                build = root / "build.sh"
+                build.write_text(f'#!/bin/bash\necho "{task}"\n[[ "{task}" != "{failure}" ]] || exit 7\n')
+                build.chmod(0o700)
+                result = subprocess.run(["bash", CORE / "tools/ci-player.sh", "--actions"], cwd=root,
+                                        env={"PATH": f"{root}:/usr/bin:/bin", "GITHUB_ACTIONS": "true",
+                                             "RUNNER_OS": "Linux"}, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 7, result.stderr)
-                self.assertCountEqual(result.stdout.splitlines(), ["checks", "app", "--probe"])
+                self.assertCountEqual(result.stdout.splitlines(), ["fixtures", "app", "--probe"])
                 self.assertFalse((root / "published").exists())
 
     def test_bad_downloads_and_cached_zig_never_reach_extraction(self):

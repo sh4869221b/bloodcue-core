@@ -53,6 +53,17 @@ test "strict sidecars detect ID conflicts, trailing data, duplicates and command
         assert !parse_sidecar(s,"","x.json")?.complete
     }
 }
+test "BOM sidecars retain score boundaries and reject truncated input" {
+    let json=r#"[{"body":"閾値","score":-4800,"vposMs":0},{"body":"上","score":-4799,"vposMs":100},{"body":"無評価","vposMs":600}]"#
+    let bytes:Vec<u8>=[239,187,191]
+    bytes.push_bytes(json)
+    let batch=parse_sidecar(bytes,"","clip.comments.json")?
+    assert batch.complete && batch.rows.len()==3
+    assert bloodcue.shared_ng_hidden(batch.rows[0].row,2)
+    assert !bloodcue.shared_ng_hidden(batch.rows[1].row,2) && batch.rows[2].row.score is .None
+    assert (try parse_sidecar(bytes[0..bytes.len()-1],"","clip.comments.json")) is .Err(_)
+}
+
 test "local row failures abort while public row failures never authorize an incomplete snapshot" {
     let prefix = r#"{"meta":{"status":200},"data":{"threads":[{"id":"1","fork":"main","comments":"#
     let suffix = r#"}]}}"#

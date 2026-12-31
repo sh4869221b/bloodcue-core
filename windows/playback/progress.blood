@@ -81,3 +81,32 @@ test "refill is visible only for sustained missing samples and clears on recover
     p.v.eof=true
     assert !empty_queue(p)
 }
+
+test "rebuffering follows the current watch and only a sustained empty queue" {
+    let app=App {}
+    app.m.watch_id="sm9"
+    app.p.t.length=20*bloodcue.SECOND
+    app.p.t.state=.Playing
+    app.p.t.source=.Voice
+    app.p.a.running=true
+    let now=10000u64
+    for delay in [300u64,700,1400,3000] {
+        update_refill(mut app,now)
+        update_refill(mut app,now+delay)
+        assert app.m.refill.visible==(delay>=500)
+        app.p.a.count=1
+        now+=delay+1
+        update_refill(mut app,now)
+        assert !app.m.refill.visible && app.m.refill.since==0
+        app.p.a.count=0
+    }
+    app.start_pending=true
+    update_refill(mut app,now)
+    update_refill(mut app,now+1000)
+    assert !app.m.refill.visible && app.m.refill.since==0
+    app.start_pending=false
+    app.m.watch_id=""
+    update_refill(mut app,now+2000)
+    update_refill(mut app,now+3000)
+    assert !app.m.refill.visible && app.m.refill.since==0
+}
