@@ -109,6 +109,20 @@ test "overview links resolve only known public destinations for the selected car
         browse.Reference {caption:"非公開",target:.Open(browse.Route {section:.Mine,key:"9"})},
         browse.Reference {caption:"外部",target:.CopyText("https://example.invalid/page")}
     ]}
+    let external=false
+    let official=false
+    for row in detail_rows(c,page,400.0) {
+        if row.id==CATALOG_LINKS+2 {
+            assert overview_hint(row,c,page,false)==row.text && row.text.contains("外部URL")
+            external=true
+        }
+        if row.id==CATALOG_LINKS {
+            assert overview_hint(row,c,page,false).contains("公式URL")==ACCEPT_FILES
+            assert overview_hint(row,c,page,true)==row.text
+            official=true
+        }
+    }
+    assert external && official
     assert linked_route(c,page,CATALOG_LINKS+2) is .None
     assert copy_target(c,page,CATALOG_LINKS+2)==.Some("https://example.invalid/page")
     assert linked_route(c,page,CATALOG_OWNER).get()?.key=="123"

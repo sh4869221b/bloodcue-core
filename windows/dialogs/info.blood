@@ -52,9 +52,13 @@ priv fn describe_stage(stage: OpenStage) -> ReportItem {
     }
 }
 
+priv fn update_open(mut record:Diagnosis,stage:OpenStage,now:u64) {
+    if record.stage is .Waiting {record.elapsed=now-record.since}
+    record.stage=stage
+}
+
 priv fn mark_open(mut m: Model, stage: OpenStage) needs { Win } {
-    m.diagnostics.stage = stage
-    m.diagnostics.elapsed = Win.ticks() - m.diagnostics.since
+    update_open(mut m.diagnostics,stage,Win.ticks())
     if env("BLOOD_TRACE") == "1" {
         let route = describe_route(m.diagnostics.route).code
         let state = describe_stage(stage).code
@@ -203,6 +207,15 @@ priv fn info_action(app:App,mut d:Dialog,id:u64) needs {Win} {
         say(mut d,if ok {"表示内容をコピーしました"} else {"コピーできませんでした"},!ok)
     }
 }
+test "closing or restoring the renderer does not extend preparation time" {
+    let d=Diagnosis {stage:.Waiting,since:1000}
+    update_open(mut d,.Ready(.Hardware),2150)
+    update_open(mut d,.Ready(.Software),70000)
+    update_open(mut d,.Stopped,92000)
+    assert d.stage is .Stopped && d.elapsed==1150
+    assert diagnostic_text(d,100000,"Windows test").contains("準備時間   1.1 秒")
+}
+
 test "diagnostics use only a bounded route, state and elapsed time" {
     let d=Diagnosis {route:.Drop,stage:.Failed(.Decoder),since:12,elapsed:3850}
     let text=diagnostic_text(d,90000,"Windows test")

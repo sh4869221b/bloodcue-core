@@ -155,7 +155,6 @@ priv fn avc_seek_landing12(reader:u64,initial:AvcConfig,source:AvcClock,origin:u
                 if first>target {log("probe=avc-too-late-$target-$first");return false}
             }
         }
-        v.input_end=info.end
         loop {
             match avc_due(v.state,v.config.sequence.reorder,info.end,target) {
                 .More=>break

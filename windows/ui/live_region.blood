@@ -116,10 +116,9 @@ pub fn live_window(h:u64,msg:u32,w:u64,l:u64) -> u64 {
         Win.defproc(h,msg,w,l)
     }}
 }
-priv fn region_class() -> str {"BloodCueLiveRegion"}
 priv fn open_region(parent:u64) -> LiveRegion needs {Win,Callbacks,std.Unsafe} {
     let module=Win.module(0)
-    let cls=wide(region_class())
+    let cls=wide("BloodCueLiveRegion")
     let buffer=Win.alloc(64,cls.len()*2)
     if buffer==0 {return LiveRegion {}}
     defer {let _=Win.free(buffer)}

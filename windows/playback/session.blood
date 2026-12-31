@@ -47,13 +47,9 @@ priv fn close_media(mut app:App) needs { Win,Com,std.Unsafe } {
     app.m.watch_id=""
     app.m.media_title=""
     app.m.video_id=""
-    app.m.source=""
     app.m.active_id=Identity {}
-    app.m.rows.clear()
-    app.m.all.clear()
-    app.m.heat=bloodcue.Heatmap {}
+    clear_rows(mut app)
     app.m.status=""
-    app.m.hidden_counts=""
     app.m.notice=""
     app.m.demo=false
     let _=Win.title(app.s.hwnd,wide(IDLE))
@@ -84,6 +80,8 @@ priv fn opened(mut app:App) needs { Win,Callbacks,Com,std.Unsafe } {
     opened_media(mut app,title,"")
 }
 priv fn opened_media(mut app:App,title:str,watch:str) needs { Win,Callbacks,Com,std.Unsafe } {
+    // Delivery refreshes keep the playing session, including its pause owner.
+    app.media_generation=app.m.generation
     app.m.media=app.m.pending.clone()
     app.m.pending=""
     app.m.notice=""

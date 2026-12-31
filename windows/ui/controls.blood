@@ -36,7 +36,6 @@ priv fn source_caption(mut s:Screen,status:str,id: CommentSource,n:u64,offline:b
     let room=width-29.0
     if warning || id is .Unread || text_glyph(mut s,status,11.5,false).w<=room {return status.clone()}
     let brief=brief_source(id,n,offline,hidden)
-    if brief=="" {return status.clone()}
     if text_glyph(mut s,brief,11.5,false).w<=room {return brief}
     let plain=brief_source(id,n,false,false)
     if text_glyph(mut s,plain,11.5,false).w<=room {return plain}

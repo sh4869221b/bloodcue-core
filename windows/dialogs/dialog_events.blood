@@ -28,7 +28,7 @@ priv fn dialog_action(mut app:App,mut d:Dialog,id:u64) needs {Win,Callbacks,Com,
                 say(mut d,"動画が変わりました。指定画面を開き直してください",true)
                 return
             }
-            load_by_id(mut app, target)
+            lookup_id(mut app, target, .Explicit)
             d.prior_focus = 0
             d.close = true
         }

@@ -1,5 +1,29 @@
 namespace player
 
+priv fn empty_help(s:Screen,m:Model) -> str {
+    if m.pending=="" {return EMPTY_HELP}
+    if s.focus==SEARCH || modal(m) || m.popup.kind!=.Closed {return ""}
+    match escape_action(s,m) {
+        .Fullscreen=>"Esc で全画面を解除できます"
+        .Opening=>"Esc で準備を中止できます"
+        _=>""
+    }
+}
+test "Escape hints follow fullscreen and pending media before the drawer" {
+    let s=Screen {width:440.0}
+    let m=Model {full:true,pending:"sync.mp4",drawer:true}
+    assert empty_help(s,m).contains("全画面")
+    m.full=false
+    assert empty_help(s,m).contains("準備を中止") && escape_action(s,m)==.Opening
+    s.focus=SEARCH
+    assert empty_help(s,m)==""
+    s.focus=0
+    s.down=OPEN
+    assert empty_help(s,m)=="" && escape_action(s,m)==.Drag
+    m.pending=""
+    s.down=0
+    assert escape_action(s,m)==.Drawer && empty_help(s,m)==EMPTY_HELP
+}
 priv fn draw_empty(mut s:Screen,m:Model,r:Rect) needs { Com,std.Unsafe } {
     let p=s.paint
     let t=s.palette
@@ -16,7 +40,7 @@ priv fn draw_empty(mut s:Screen,m:Model,r:Rect) needs { Com,std.Unsafe } {
         play_mark(p,x,yy-4.0,10.0,mint)
     }
     let title=if m.pending!="" {preparation_text(m.diagnostics.phase)} else {EMPTY_PROMPT}
-    let help=if m.pending!="" {"Esc で準備を中止できます"} else {EMPTY_HELP}
+    let help=empty_help(s,m)
     draw_text(mut s,rect(r.x,y-34.0,r.w,38.0),title,21.0,ink,1,true)
     draw_text(mut s,rect(r.x,y+6.0,r.w,26.0),help,13.0,soft,1,false)
     if r.h>168.0 {

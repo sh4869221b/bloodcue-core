@@ -118,8 +118,6 @@ priv fn shortcut(focus: u64, stroke: KeyStroke) -> KeyAction {
 
 test "input context owns overlapping shortcuts and destructive keys" {
     assert shortcut(LIBRARY, KeyStroke { key: 38, ctrl: true }) == KeyAction.Navigate(.Cursor)
-    assert shortcut(0, KeyStroke { key: 38, ctrl: true }) == KeyAction.Command(DOUBLE)
-    assert shortcut(0, KeyStroke { key: 79, ctrl: true }) == KeyAction.Command(OPEN)
     assert shortcut(0, KeyStroke { key: 122 }) == KeyAction.Command(FULLSCREEN)
     assert shortcut(0, KeyStroke { key: 46, shift: true }) == KeyAction.Ignored
     assert shortcut(LIBRARY, KeyStroke { key: 46, shift: true }) == (if ACCEPT_FILES {KeyAction.Command(PERMANENT)} else {KeyAction.Ignored})

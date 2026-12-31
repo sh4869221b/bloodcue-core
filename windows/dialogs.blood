@@ -113,11 +113,7 @@ priv fn change_tab(mut d: Dialog, section: DialogSection, m: Model) needs { Win 
     let _=Win.set_focus(d.s.hwnd)
 }
 priv fn prepare_tab(mut d:Dialog,section:DialogSection,m:Model) {
-    if section_kind(d.section) != section_kind(section) { return }
-    if section is .Overview(_) {
-        d.problem=false
-        d.s.hot=0
-    }
+    if section is .Overview(_) {d.s.hot=0}
     d.section = section
     d.editing=0
     d.selected=0
@@ -125,16 +121,15 @@ priv fn prepare_tab(mut d:Dialog,section:DialogSection,m:Model) {
     d.s.scroll=0
     d.count=0
     d.message=""
+    d.problem=false
     d.more=false
     d.s.focus = TAB_ID + tab_index(section)
     d.s.edit_id=0
     d.s.dirty=true
-    if d.section is .Settings(_) {
-        initial_text(mut d,m)
-        if section is .Settings(.Rates) {
-            for i in 0..m.config.rates.len() {
-                if m.config.rates[i]==m.config.speed {d.selected=i;d.top=i;break}
-            }
+    if section is .Settings(_) | .VideoId {initial_text(mut d,m)}
+    if section is .Settings(.Rates) {
+        for i in 0..m.config.rates.len() {
+            if m.config.rates[i]==m.config.speed {d.selected=i;d.top=i;break}
         }
     }
     if d.section is .Overview(.Description) && d.overview.initialized {
@@ -151,6 +146,13 @@ priv fn prepare_tab(mut d:Dialog,section:DialogSection,m:Model) {
         d.text=""
     }
     if d.section is .Comments(_) {d.change=0;d.reading.popup=Popup {}}
+}
+
+test "a settings error does not color the next tab's normal help" {
+    let d=Dialog {}
+    say(mut d,"入力エラー",true)
+    prepare_tab(mut d,.Settings(.Rates),Model {})
+    assert !d.problem && d.message=="" && d.s.dirty
 }
 
 /// Keep the player unobscured when there is room on either side. If
@@ -183,9 +185,6 @@ priv fn overview_bounds(work:Rect,preferences:Rect,list:Rect,scale:f32) -> Rect 
 }
 @derive(Copy,Eq)
 priv enum Activation { User, Restore }
-priv fn show_dialog(mut app: App, request: WindowRequest) needs { Win, Com, std.Unsafe } {
-    present_dialog(mut app,request,.User)
-}
 priv fn present_dialog(mut app: App, request: WindowRequest, activation:Activation) needs { Win, Com, std.Unsafe } {
     let page = window_page(request)
     let kind = section_kind(page)
@@ -275,11 +274,9 @@ priv fn present_dialog(mut app: App, request: WindowRequest, activation:Activati
     if activation==.User {let _=Win.raise_window(hw)}
     if activation==.Restore {d.activation=.AwaitingPaint;prepare_tab(mut d,page,app.m)}
     else {change_tab(mut d,page,app.m)}
-    initial_text(mut d,app.m)
     if editing || kind == .VideoId || kind == .Filters {d.s.focus=EDIT_FIELD}
     else if kind == .Comments {d.s.focus=LIST_AREA}
     else if kind == .About || kind == .Overview || kind == .Shortcuts {d.s.focus=CLOSE_DIALOG}
-    d.s.dirty=true
     app.windows.push(move d)
     if activation==.User && !app.m.full && reading_window(page) {remember_reader(mut app,kind,true)}
 }
@@ -313,7 +310,7 @@ priv fn modal_footer(mut d:Dialog) needs {Com,std.Unsafe} {
     let msg=if d.message!="" {d.message.clone()} else if d.reading.expanded {"Esc で一覧に戻る"} else {"Esc で閉じる"}
     let field=rect(20.0,y+5.0,w-if can_read {266.0f32} else {144.0f32},48.0)
     fit_label(mut d.s,field,msg,12.5,if d.problem {t.danger} else {t.muted},false)
-    hit(mut d.s,990,field,msg,false)
+    hit(mut d.s,MESSAGE_HINT,field,msg,false)
     if can_read {button(mut d.s,READ_BODY,rect(w-234.0,y+11.0,110.0,35.0),"本文を読む",false)}
     button(mut d.s,CLOSE_DIALOG,rect(w-112.0,y+11.0,94.0,35.0),"閉じる",false)
 }
@@ -383,7 +380,7 @@ priv fn service_dialogs(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
     restore_readers(mut app)
     if app.request is .Window(request) {
         app.request = .Idle
-        show_dialog(mut app, request)
+        present_dialog(mut app,request,.User)
     }
     let now=Win.ticks()
     let i=0u64
@@ -412,25 +409,19 @@ priv fn service_dialogs(mut app:App) needs {Win,Callbacks,Com,std.Unsafe} {
             continue
         }
         if d.section is .Overview(_) && !d.close {overview_tick(mut app,mut d)}
-        if d.close && d.section is .Login && hw==app.web.hwnd {login_close_request(mut app,mut d)}
+        if d.close && d.section is .Login && hw==app.web.hwnd {cancel_login(mut app)}
         if !d.close && Win.minimized(hw)==0 {
             if d.section is .Saved(_) && d.saved.revision!=app.shelf.revision {
                 d.s.dirty=true
                 d.saved.confirm=false
-                if d.s.down!=0 {
-                    if Win.get_capture()==hw {let _=Win.uncapture()}
-                    d.s.down=0
-                }
+                if d.s.down!=0 {clear_pointer(mut d.s)}
             }
             if reading_due(d,app.m.rows,app.p.t.media/10000) {d.s.dirty=true}
             if d.section is .Comments(_) && (d.change!=app.flow.revision+1 || d.media!=app.m.media) {
                 d.reading.popup=Popup {}
                 // Do not let a pending mouse-up block the poster that replaced
                 // the row under the pointer when a history update arrived.
-                if d.s.down!=0 {
-                    if Win.get_capture()==hw {let _=Win.uncapture()}
-                    d.s.down=0
-                }
+                if d.s.down!=0 {clear_pointer(mut d.s)}
                 d.s.dirty=true
             }
             if d.s.hot!=0 && now>=d.s.since+450 && d.current<d.s.since+450 {d.s.dirty=true}

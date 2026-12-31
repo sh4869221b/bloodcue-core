@@ -138,8 +138,7 @@ priv fn change_rate(mut p: Playback, speed: bloodcue.SpeedPercent) -> bool needs
     true
 }
 
-/// Decode and align both streams without publishing a title, moving
-/// the live clock, or making a staged source voice audible.
+/// Align the supplied clock and streams. The caller starts audio and updates the title.
 priv fn prepare_seek(mut p: Playback, mut g: Graphics, target: u64, positioned:bool) -> bool needs { Win, Com, std.Unsafe } {
     let tracing=p.stats.trace && p.views.source!=""
     let start=if tracing {std.perf.now_ns()} else {0u64}
@@ -206,8 +205,7 @@ priv fn finish_seek_voice(mut p:Playback) -> bool needs {Win,Com,std.Unsafe} {
 
 priv fn record_interval(mut s:Stats,now:u64,playing:bool) {
     s.presents+=1
-    if !playing {s.last=0;return}
-    if s.last!=0 {
+    if playing && s.last!=0 {
         let us=(now-s.last)/1000
         let bin=if us>=250000 {250u64} else {(us+999)/1000}
         s.intervals[bin]+=1
@@ -223,7 +221,7 @@ priv fn record_interval(mut s:Stats,now:u64,playing:bool) {
         s.present_peak_ns=std.num.max(s.present_peak_ns,s.cost.present)
         s.cost=FrameCost {}
     }
-    s.last=now
+    s.last=if playing {now} else {0u64}
 }
 test "idle repaints do not inflate active playback frame intervals" {
     let s=Stats {trace:true}
@@ -232,8 +230,13 @@ test "idle repaints do not inflate active playback frame intervals" {
     record_interval(mut s,17500000,true)
     s.cost.present=4100000
     record_interval(mut s,23000000,false)
+    assert s.cost.present==0 && s.present_ns==4100000
+    s.cost.present+=4100000
     record_interval(mut s,2100000000,false)
+    assert s.present_peak_ns==4100000 && s.present_ns==8200000
+    s.cost.present+=3000000
     record_interval(mut s,3100000000,true)
+    assert s.present_peak_ns==4100000 && s.present_ns==11200000
     assert s.presents==5 && s.samples==1 && p95(s)==17 && s.slow==0
     s.cost.audio=3900000
     record_interval(mut s,3132000000,true)

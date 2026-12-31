@@ -220,7 +220,8 @@ priv fn context_command(mut app:App,id:u64,x:f32,y:f32) needs {Win} {
     if app.s.focus==SEARCH {focus_player(mut app,0)}
     menu_at(mut app,.Main,x,y)
 }
-priv fn popup_wheel(mut m:Model,cap:u64,up:bool) {
+priv fn popup_wheel(mut m:Model,height:f32,up:bool) {
+    let cap=popup_capacity(m.popup,height)
     let idx=m.popup.index
     let n=m.popup.items.len()
     if n==0 {return}
@@ -245,7 +246,7 @@ priv fn mouse(mut app:App,msg:u32,w:u64,l:u64) needs {Win,Callbacks,Com,std.Unsa
     else if msg==0x20a {
         let up=signed_word(w>>16)>0
         if modal(app.m) {modal_wheel(mut app,up)}
-        else if app.m.popup.kind != .Closed {popup_wheel(mut app.m,popup_capacity(app.s),up)}
+        else if app.m.popup.kind != .Closed {popup_wheel(mut app.m,app.s.height,up)}
         else if inside(area_for(app.s,LIBRARY),app.s.x,app.s.y) {
             app.m.lib.top=move_by(app.m.lib.top,3,last_top(app.m.lib.visible.len(),app.m.lib.page),!up)
             mark_dirty(mut app)
