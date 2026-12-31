@@ -52,7 +52,8 @@ priv fn ordinary_part(part:str) -> bool {
         let c=part.byte(i)
         if c<32 || c==34 || c==42 || c==60 || c==62 || c==63 || c==124 {return false}
     }
-    let base=std.text.ascii_lower_str(part.split(".")[0].trim())
+    let dot=part.find(".") ?? part.len()
+    let base=std.text.ascii_lower_str(part[0..dot].trim())
     if base=="con" || base=="prn" || base=="aux" || base=="nul" || base=="conin$$" || base=="conout$$" {return false}
     if base.starts_with("com") || base.starts_with("lpt") {
         let number=base[3..base.len()]
@@ -66,10 +67,19 @@ priv fn local_absolute(p: str) -> bool {
     let letter = p.byte(0) | 32
     if letter < 97 || letter > 122 || p[2..p.len()].contains(":") { return false }
     if p.len() == 3 { return true }
-    for part in p[3..p.len()].clone().split("\\") {
+    let parts = std.text.split_views(p, "\\")
+    for part in parts[1..parts.len()] {
         if !ordinary_part(part) { return false }
     }
     true
+}
+
+test "drive paths keep empty components and check device names before the first dot" {
+    assert local_absolute("D:\\") && local_absolute(r"D:\動画\.hidden.part.MP4")
+    assert local_absolute(r"D:\Conifer\COM12.mp4")
+    for path in [r"D:\\動画", "C:\\動画\\", r"D:\動画\..\clip", r"C:\CoN .clip.mp4", r"C:\動画\LpT².dat"] {
+        assert !local_absolute(path)
+    }
 }
 
 priv fn drive_local(path: str) -> bool needs { Win } {
@@ -83,7 +93,8 @@ priv fn normal_dir(dir: str, create: bool) -> bool needs { Win } {
     if !drive_local(dir) { return false }
     if dir.len() == 3 { return true }
     let current = dir[0..3].clone()
-    for part in dir[3..dir.len()].clone().split("\\") {
+    let parts = std.text.split_views(dir, "\\")
+    for part in parts[1..parts.len()] {
         current = join_path(current,part)
         let path = wide(current)
         let attrs = Win.attrs_file(path)
