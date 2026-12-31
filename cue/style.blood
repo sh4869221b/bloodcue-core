@@ -161,8 +161,8 @@ priv fn styled(ms: u64, move body: str, style: Style) -> Comment {
 }
 
 pub fn sort_rows(mut rows:Vec<Comment>) {
-    for i in 0..rows.len() {rows[i].order=i}
-    rows.sort_by_key { r => (r.ms << 16) + r.order }
+    // Stable keys preserve source order at the same timestamp.
+    rows.sort_by_key { r => r.ms }
     for i in 0..rows.len() {rows[i].order=i}
 }
 test "MyGo text limits preserve comment art, folded breaks and early commands" {

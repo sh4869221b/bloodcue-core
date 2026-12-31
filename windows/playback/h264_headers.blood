@@ -72,7 +72,7 @@ priv fn avc_header(nal:[u8]) -> ColorBits fails {SpsIssue} {
     if nal.len()<2 || nal[0]&128!=0 {fail .InvalidNal}
     // A slice payload may be very large. Only unescape its bounded prefix.
     let stop=std.num.min(nal.len(),4097u64)
-    let data:Vec<u8>=[]
+    let data=Vec.with_capacity<u8>(stop-1)
     let zeros=0u64
     for i in 1..stop {
         let x=nal[i]

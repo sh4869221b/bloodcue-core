@@ -120,6 +120,8 @@ priv fn find_join(pcm: [u8], center: u64, frames: u64, fmt: PcmShape, mut w: Str
     let offset = reference_channel(w.tail,fmt,span)
     w.reference.clear()
     w.candidates.clear()
+    w.reference.reserve(span)
+    w.candidates.reserve(right+span-left)
     for i in 0..span {
         w.reference.push(unpack_pcm(w.tail,i*fmt.stride+offset,fmt.bytes).to_f64())
     }
