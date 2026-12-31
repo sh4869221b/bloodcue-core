@@ -18,7 +18,7 @@ foreach ($bad in 700,1100,1400,3000) {
 }
 
 try {
-    & (Join-Path $PSScriptRoot 'family-probe.ps1') -Product Local -StallCase profile-order -DelayMs 0 -Sha256 ('0' * 64)
+    & (Join-Path $PSScriptRoot 'family-probe.ps1') -Product local -StallCase Profile-Order -DelayMs 0 -Sha256 ('0' * 64)
     throw 'Accepted an undelayed profile-order race'
 } catch {
     if ($_.Exception.Message -notlike 'The profile-order race requires*') { throw }
@@ -36,7 +36,9 @@ $finished = Invoke-ProbeTrial {
             $record.path = $trial
             $shared = New-Item -ItemType HardLink -Path (Join-Path $trial 'shared.txt') -Target $keep
             $kind = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
-            $link = New-Item -ItemType $kind -Path (Join-Path $trial 'link') -Target $outside
+            $inner = [IO.Directory]::CreateDirectory((Join-Path $trial 'guard/sub'))
+            $link = New-Item -ItemType $kind -Path (Join-Path $inner.FullName 'hidden') -Target $outside
+            if ($IsWindows) { $inner.Attributes = $inner.Attributes -bor [IO.FileAttributes]::Hidden }
             if ($shared.LinkType -ne 'HardLink' -or $link.LinkType -ne $kind) { throw 'Missing test link.' }
             throw 'Synthetic probe failure'
         }

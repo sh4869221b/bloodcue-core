@@ -15,6 +15,9 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# ValidateSet accepts mixed case. The native selectors are case-sensitive.
+$Product = if ($Product -eq 'Stream') { 'Stream' } else { 'Local' }
+if ($StallCase) { $StallCase = $StallCase.ToLowerInvariant() }
 if ($StallCase -eq 'profile-order') {
     if (!$PSBoundParameters.ContainsKey('DelayMs')) { $DelayMs = 300 }
     if ($DelayMs -ne 300) { throw 'The profile-order race requires a 300 ms write delay.' }

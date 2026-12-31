@@ -14,6 +14,20 @@ function New-ProbeStartInfo {
     return $start
 }
 
+function Remove-ProbeFolder {
+    param([IO.DirectoryInfo]$Folder)
+    # Recursive Directory.Delete treats a Windows junction as a volume
+    # mount. Unlink each reparse point directly, never enumerate its target.
+    $Folder.Refresh()
+    if (!($Folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        foreach ($entry in $Folder.EnumerateFileSystemInfos()) {
+            if ($entry -is [IO.DirectoryInfo]) { Remove-ProbeFolder $entry }
+            else { $entry.Delete() }
+        }
+    }
+    $Folder.Delete()
+}
+
 function Invoke-ProbeTrial {
     param([Parameter(Mandatory)][scriptblock]$Run, [switch]$LocalProbe)
     $prefix = if ($LocalProbe) { 'BloodCueLocalProbe-' } else { 'BloodCue-' }
@@ -22,8 +36,6 @@ function Invoke-ProbeTrial {
     try {
         & $Run $created.FullName
     } finally {
-        # Directory.Delete unlinks directory reparse points without visiting
-        # their targets. The Local probe intentionally creates a junction.
-        [IO.Directory]::Delete($created.FullName, $true)
+        Remove-ProbeFolder $created
     }
 }
