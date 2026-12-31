@@ -1,0 +1,243 @@
+namespace player
+
+priv const PIN_KIND:u64=37319
+priv fn pin_kinds() -> Vec<PinKind> {
+    if ACCEPT_FILES {[PinKind.All,.VideoFile,.Folder]}
+    else {[PinKind.All,.Video,.Uploads,.Mylist,.Series,.Search,.Tag]}
+}
+priv fn pin_kind_label(kind:PinKind) -> str {
+    match kind {
+        .All=>"すべて", .Video=>"動画", .Uploads=>"投稿動画", .Mylist=>"マイリスト",
+        .Series=>"シリーズ", .Search=>"キーワード検索", .Tag=>"タグ検索",
+        .VideoFile=>"動画ファイル", .Folder=>"フォルダー"
+    }
+}
+priv fn pin_detail(loc:Locator) -> str {
+    let url=locator_label(loc)
+    let .Service(route)=loc else {return url}
+    let label=match route.section {
+        .Lists=>"公開マイリスト一覧", .MyLists=>"自分のマイリスト一覧",
+        .List=>"マイリスト", .Mine=>"自分のマイリスト",
+        .SeriesIndex=>"シリーズ一覧", .Series=>"シリーズ",
+        _=>return url
+    }
+    "$label   ·   $url"
+}
+
+@derive(Copy)
+priv struct PinBar {kind:Rect,field:Rect,clear:Rect,search:Rect}
+priv fn pin_bar(width:f32,y:f32) -> PinBar {
+    let margin=minf(20.0,width*0.045)
+    let gap=minf(6.0,width*0.016)
+    let w=width-2.0*margin
+    let button=minf(36.0,w*0.12)
+    let kind=rect(margin,y,minf(132.0,w*0.36),36.0)
+    let search=rect(width-margin-button,y,button,36.0)
+    let clear=rect(search.x-gap-button,y,button,36.0)
+    let x=right(kind)+gap
+    PinBar {kind,field:rect(x,y,clear.x-gap-x,36.0),clear,search}
+}
+priv fn draw_pin_filter(mut d:Dialog,y:f32) needs {Win,Com,std.Unsafe} {
+    let b=pin_bar(d.s.width,y)
+    let name=pin_kind_label(d.saved.kind)
+    pill(d.s.paint,b.kind,6.0,d.s.palette.raised)
+    let fg=control(mut d.s,PIN_KIND,b.kind,"登録の種類   $name",d.saved.popup.kind!=.Closed)
+    fit_label(mut d.s,rect(b.kind.x+8.0,y,b.kind.w-30.0,36.0),name,13.0,fg,false)
+    chevron(d.s.paint,right(b.kind)-13.0,cy(b.kind)+2.0,0.0,3.4,fg)
+    edit_box(mut d.s,EDIT_FIELD,b.field,d.text,"動画名・URLなど")
+    let reset=control(mut d.s,RESET,b.clear,"検索語をクリア",false)
+    icon(d.s.paint,b.clear,CLEAR_SEARCH,false,reset)
+    let search=control(mut d.s,APPLY,b.search,"選択中の種類を検索   Enter",false)
+    icon(d.s.paint,b.search,SEARCH,false,search)
+    if d.saved.popup.kind!=.Closed {
+        d.saved.popup.x=b.kind.x
+        d.saved.popup.y=bottom(b.kind)+3.0
+        popup_scroll(mut d.saved.popup,popup_capacity(d.s))
+    }
+}
+
+priv fn apply_saved_query(mut d:Dialog) {
+    d.saved.query=d.text.clone()
+    d.saved.mapping.clear()
+    d.saved.revision=0
+    d.count=0
+    d.top=0
+    d.selected=0
+    d.s.dirty=true
+}
+priv fn open_pin_filter(mut d:Dialog) {
+    let options=pin_kinds()
+    let p=Popup {kind:.Tools}
+    for i in 0..options.len() {
+        let checked=d.saved.kind==options[i]
+        if checked {p.index=i}
+        item(mut p.items,PIN_KIND+1+i,pin_kind_label(options[i]),"",checked,true)
+    }
+    d.saved.popup=move p
+    d.s.focus=PIN_KIND
+    d.s.dirty=true
+}
+priv fn close_pin_filter(mut d:Dialog) {
+    d.saved.popup=Popup {}
+    d.s.hot=0
+    d.s.dirty=true
+}
+priv fn choose_pin_kind(mut app:App,mut d:Dialog,index:u64) {
+    let options=pin_kinds()
+    if !(d.section is .Saved(.Pins)) || d.saved.popup.kind==.Closed || index>=options.len() {return}
+    close_pin_filter(mut d)
+    d.saved.kind=options[index]
+    apply_saved_query(mut d)
+    if app.m.preferences.pin_kind==d.saved.kind {return}
+    app.m.preferences.pin_kind=d.saved.kind
+    if !save_preferences(mut app) {say(mut d,"種類を保存できません。今回は選択した種類を使います",true)}
+}
+priv fn pin_filter_key(mut app:App,mut d:Dialog,stroke:KeyStroke) -> bool {
+    if !(d.section is .Saved(.Pins)) {return false}
+    let key=stroke.key
+    if d.saved.popup.kind==.Closed {
+        if d.s.focus!=PIN_KIND || (key!=38 && key!=40) {return false}
+        open_pin_filter(mut d)
+    } else if key==27 || key==9 || key==93 {
+        close_pin_filter(mut d)
+        return key!=9
+    } else if key==38 || key==40 || key==35 || key==36 {
+        popup_move(mut d.saved.popup,key,popup_capacity(d.s))
+    } else if (key==13 || key==32) && !stroke.repeat {
+        choose_pin_kind(mut app,mut d,d.saved.popup.index)
+    }
+    d.s.dirty=true
+    true
+}
+priv fn pin_filter_mouse(mut app:App,mut d:Dialog,msg:u32,hot:u64,w:u64) -> bool needs {Win} {
+    if d.saved.popup.kind==.Closed {return false}
+    let over=hot>=MENU_ID && hot-MENU_ID<d.saved.popup.items.len()
+    if msg==0x200 && over {d.saved.popup.index=hot-MENU_ID}
+    else if msg==0x20a {popup_move(mut d.saved.popup,if signed_word(w>>16)>0 {38u64} else {40u64},popup_capacity(d.s))}
+    else if msg==0x201 || msg==0x203 {
+        d.s.down=hot
+        let _=Win.capture(d.s.hwnd)
+    } else if msg==0x202 || msg==0x204 {
+        let select=msg==0x202 && over && hot==d.s.down && Win.get_capture()==d.s.hwnd
+        clear_pointer(mut d.s)
+        if select {choose_pin_kind(mut app,mut d,hot-MENU_ID)}
+        else {close_pin_filter(mut d)}
+    }
+    d.s.dirty=true
+    true
+}
+
+test "pin categories follow locator types, including list indices and private lists" {
+    let groups=[browse.Section.Watch,.Videos,.List,.Mine,.Lists,.MyLists,.Series,.SeriesIndex,.Search,.Tag]
+    let expected=[PinKind.Video,.Uploads,.Mylist,.Mylist,.Mylist,.Mylist,.Series,.Series,.Search,.Tag]
+    for i in 0..groups.len() {
+        let section=groups[i]
+        let id=if section==.MyLists {""} else if section==.Watch {"sm42"} else {"42"}
+        let loc=Locator.Service(browse.Route {section,key:id})
+        assert pin_kind(loc)==expected[i]
+        if expected[i]==.Mylist || expected[i]==.Series {
+            assert pin_detail(loc).contains("一覧")==(section is .Lists | .MyLists | .SeriesIndex)
+            assert pin_detail(loc).ends_with(locator_label(loc))
+        }
+    }
+    let path=r"C:\旅\春.mp4"
+    assert pin_kind(.File {path:path.clone(),id:Identity {index:1},folder:false})==.VideoFile
+    assert pin_kind(.File {path:path.clone(),id:Identity {index:2},folder:true})==.Folder
+}
+
+test "filtered pins map to the original registration order and reject stale selection" {
+    let s=WatchLibrary {}
+    let d=Dialog {section:.Saved(.Pins)}
+    let other=make_pin(.Service(browse.Route {section:.Videos,key:"12"}),"旅 STEAM")
+    let first=make_pin(.Service(browse.Route {section:.List,key:"77"}),"旅 Steam")
+    let second=make_pin(.Service(browse.Route {section:.Mine,key:"78"}),"旅 STEAM")
+    let word=make_pin(.Service(browse.Route {section:.Search,key:"旅"}),"旅 STEAM")
+    let last=make_pin(.Service(browse.Route {section:.Tag,key:"温泉"}),"旅 STEAM")
+    s.store.writable=true
+    s.data.pins=[other.clone(),first.clone(),word,second.clone(),last]
+    d.saved.kind=.Mylist
+    d.count=saved_count(mut d.saved,s,false)
+    assert d.count==2 && selected_saved_index(s,d,.Pins)==.Some(1)
+    d.selected=1
+    assert selected_saved_index(s,d,.Pins)==.Some(3)
+    assert locator_label(selected_saved(s,d,.Pins).get()?.locator)=="https://www.nicovideo.jp/my/mylist/78"
+    d.text="旅　steam 78"
+    apply_saved_query(mut d)
+    assert selected_saved(s,d,.Pins) is .None
+    d.count=saved_count(mut d.saved,s,false)
+    assert d.count==1 && d.selected==0 && selected_saved_index(s,d,.Pins)==.Some(3)
+    let i=selected_saved_index(s,d,.Pins).get()?
+    s.undo=.Some(UndoEntry {item:s.data.pins.try_remove(i).get()?,index:i,history:false})
+    s.revision+=1
+    assert selected_saved(s,d,.Pins) is .None
+    d.count=saved_count(mut d.saved,s,false)
+    assert d.count==0 && selected_saved(s,d,.Pins) is .None && saved_undo_available(s,d.saved,false)
+    d.text=""
+    apply_saved_query(mut d)
+    d.count=saved_count(mut d.saved,s,false)
+    assert d.saved.kind==.Mylist && d.count==1 && selected_saved_index(s,d,.Pins)==.Some(1)
+    d.saved.kind=.Uploads
+    assert !saved_undo_available(s,d.saved,false)
+    d.saved.kind=.Mylist
+    assert undo_item(mut s) && s.data.pins.len()==5
+    assert same_locator(s.data.pins[3].locator,second.locator) && !saved_undo_available(s,d.saved,false)
+    d.count=saved_count(mut d.saved,s,false)
+    assert d.count==2 && displayed_index(d,false,d.count,1)==.Some(3)
+    s.records=[first.clone(),second.clone()]
+    prepare_tab(mut d,.Saved(.Recent),Model {})
+    d.count=saved_count(mut d.saved,s,true)
+    assert d.saved.kind==.All && d.count==2 && selected_saved_index(s,d,.Recent)==.Some(1)
+    assert selected_saved(s,d,.Pins) is .None
+}
+
+test "pin filter keyboard selection keeps Japanese input and persists only the kind" {
+    let app=App {}
+    app.preferences=Document {raw:r#"{"version":1,"follow":true}"#,writable:true}
+    app.m.preferences=read_preferences(mut app.preferences)
+    let d=Dialog {section:.Saved(.Pins)}
+    prepare_tab(mut d,.Saved(.Pins),app.m)
+    assert d.saved.kind==.All && d.text==""
+    d.s.focus=PIN_KIND
+    d.text="初音　テスト"
+    d.top=6
+    d.selected=8
+    assert pin_filter_key(mut app,mut d,KeyStroke {key:40})
+    assert d.saved.popup.items.len()==if ACCEPT_FILES {3u64} else {7u64}
+    assert pin_filter_key(mut app,mut d,KeyStroke {key:35})
+    assert pin_filter_key(mut app,mut d,KeyStroke {key:13})
+    let chosen=if ACCEPT_FILES {PinKind.Folder} else {PinKind.Tag}
+    assert d.saved.kind==chosen && d.saved.query==d.text && d.text=="初音　テスト"
+    assert d.top==0 && d.selected==0 && d.saved.popup.kind==.Closed
+    assert app.profile_save.preferences && app.m.preferences.pin_kind==chosen
+    let doc=Document {raw:std.json.encode(app.m.preferences),writable:true}
+    assert !doc.raw.contains(d.text)
+    app.m.preferences=read_preferences(mut doc)
+    prepare_tab(mut d,.Saved(.Pins),app.m)
+    assert doc.writable && d.saved.kind==chosen && d.text=="" && d.saved.query==""
+    open_pin_filter(mut d)
+    assert d.saved.popup.items[d.saved.popup.index].checked
+    assert pin_filter_key(mut app,mut d,KeyStroke {key:27})
+    assert d.saved.popup.kind==.Closed && !d.close && d.saved.kind==chosen
+}
+
+test "pin filter control bounds stay separate without adding a list row" {
+    for width in [280.0f32,440.0,612.0,1000.0] {
+        let bar=pin_bar(width,104.0)
+        assert right(bar.kind)<bar.field.x && right(bar.field)<bar.clear.x
+        assert right(bar.clear)<bar.search.x && right(bar.search)<width
+        assert bar.field.w>=80.0 && bar.kind.w>=80.0 && bar.clear.w>=28.0
+        assert bottom(bar.search)==140.0 && bottom(bar.field)==140.0
+    }
+}
+
+test "saved kind leaves the v1 registration document unchanged" {
+    let dest=if ACCEPT_FILES {Locator.File {path:r"C:\旅\春.mp4",id:Identity {index:7},folder:false}}
+        else {Locator.Service(browse.Route {section:.Tag,key:"旅"})}
+    let item=make_pin(dest,"既存の登録")
+    let doc=Document {raw:"{\"version\":1,\"pins\":[${std.json.encode(item)}],\"recent\":[]}",writable:true}
+    let data=shelf_data(mut doc)
+    assert doc.writable && data.pins.len()==1 && !std.json.encode(data).contains("pin_kind")
+    let kind=if ACCEPT_FILES {PinKind.VideoFile} else {PinKind.Tag}
+    assert matching_entries(data.pins,"既存",kind).len()==1
+    assert matching_entries(data.pins,"",if ACCEPT_FILES {PinKind.Folder} else {PinKind.Search}).len()==0
+}

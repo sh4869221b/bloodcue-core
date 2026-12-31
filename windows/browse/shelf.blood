@@ -190,7 +190,7 @@ priv fn remove_item(mut shelf:WatchLibrary,index:u64,history:bool) -> bool needs
     shelf.undo=.Some(UndoEntry {item:move item,index,history})
     true
 }
-priv fn undo_item(mut shelf:WatchLibrary) -> bool needs {Win} {
+priv fn undo_item(mut shelf:WatchLibrary) -> bool {
     let .Some(command)=shelf.undo else {return false}
     if !shelf.store.writable {return false}
     if command.history {
@@ -223,17 +223,47 @@ priv fn purge_recent(mut shelf:WatchLibrary,days:u64,now:u64) -> bool needs {Win
     stop_tracking_history(mut shelf)
     true
 }
-priv fn search_entries(items:[Saved],text:str) -> Vec<u64> {
-    let terms=std.text.ascii_lower_str(text.trim()).replace("　"," ").split(" ")
+// Classify the original locator. Neither a displayed title nor an old
+// bookmark needs to be rewritten when the filter changes.
+@derive(Copy,Eq,std.Json)
+priv enum PinKind { All, Video, Uploads, Mylist, Series, Search, Tag, VideoFile, Folder }
+
+priv fn pin_kind(loc:Locator) -> PinKind {
+    match loc {
+        .File {folder,..} => if folder {.Folder} else {.VideoFile}
+        .Service(r) => match r.section {
+            .Watch => .Video
+            .Videos => .Uploads
+            .List | .Mine | .Lists | .MyLists => .Mylist
+            .Series | .SeriesIndex => .Series
+            .Search => .Search
+            .Tag => .Tag
+            .History | .Favorites => .All
+        }
+    }
+}
+priv fn saved_terms(text:str) -> Vec<str> {
+    if text=="" {return []}
+    std.text.ascii_lower_str(text.trim()).replace("　"," ").split(" ")
+}
+priv fn matches_saved(item:Saved,kind:PinKind,terms:[str]) -> bool {
+    if kind!=.All && pin_kind(item.locator)!=kind {return false}
+    if terms.len()==0 || (terms.len()==1 && terms[0]=="") {return true}
+    let key=locator_key(item.locator)
+    let folded=std.text.ascii_lower_str("${item.title} $key")
+    for word in terms {if word!="" && !folded.contains(word) {return false}}
+    true
+}
+priv fn matching_entries(items:[Saved],text:str,kind:PinKind) -> Vec<u64> {
+    let terms=saved_terms(text)
     let result:Vec<u64>=[]
     for i in 0..items.len() {
-        let key=locator_key(items[i].locator)
-        let folded=std.text.ascii_lower_str("${items[i].title} $key")
-        let matched=true
-        for word in terms {if word!="" && !folded.contains(word) {matched=false;break}}
-        if matched {result.push(i)}
+        if matches_saved(items[i],kind,terms) {result.push(i)}
     }
     move result
+}
+priv fn search_entries(items:[Saved],text:str) -> Vec<u64> {
+    matching_entries(items,text,.All)
 }
 
 test "bookmarks preserve query sort and never retain opaque URLs" {

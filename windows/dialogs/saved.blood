@@ -21,6 +21,8 @@ priv struct SavedView {
     revision:u64=0
     mapping:Vec<u64>=[]
     query:str=""
+    kind:PinKind=.All
+    popup:Popup=Popup {}
     period:u64=0
     confirm:bool=false
 }
@@ -33,19 +35,43 @@ priv fn media_title(m:Model) -> str {
 priv fn media_key(m:Model) -> str {
     if m.watch_id!="" {m.watch_id.clone()} else {m.video_id.clone()}
 }
-// The unfiltered list maps only visible rows. Search results are rebuilt
-// on an explicit query or a change in membership, never for a repaint.
-priv fn displayed_index(d:Dialog,history:bool,total:u64,row:u64) -> u64 {
+// Only filtered views allocate a mapping. The saved revision covers both
+// the mapping and the row actions, including a click queued before repaint.
+priv fn filtered_saved(v:SavedView,history:bool) -> bool {
+    v.query!="" || (!history && v.kind!=.All)
+}
+priv fn saved_count(mut v:SavedView,s:WatchLibrary,history:bool) -> u64 {
+    let filter=filtered_saved(v,history)
+    if v.revision!=s.revision {
+        if !filter {v.mapping.clear()}
+        else if history {v.mapping=search_entries(s.records,v.query)}
+        else {v.mapping=matching_entries(s.data.pins,v.query,v.kind)}
+        v.revision=s.revision
+    }
+    if filter {v.mapping.len()} else if history {s.records.len()} else {s.data.pins.len()}
+}
+priv fn displayed_index(d:Dialog,history:bool,total:u64,row:u64) -> Option<u64> {
+    if row>=total {return .None}
     let pos=if history {total-row-1} else {row}
-    if d.saved.query=="" {pos} else {d.saved.mapping[pos]}
+    if !filtered_saved(d.saved,history) {return .Some(pos)}
+    if d.saved.mapping.len()!=total {return .None}
+    .Some(d.saved.mapping[pos])
+}
+priv fn selected_saved_index(s:WatchLibrary,d:Dialog,tab:SavedTab) -> Option<u64> {
+    if d.saved.revision!=s.revision || d.section!=.Saved(tab) {return .None}
+    let idx=displayed_index(d,tab==.Recent,d.count,d.selected)?
+    if (tab==.Recent && idx<s.records.len()) || (tab==.Pins && idx<s.data.pins.len()) {return .Some(idx)}
+    .None
 }
 priv fn selected_saved(s:WatchLibrary,d:Dialog,tab:SavedTab) -> Option<Saved> {
-    if d.saved.revision!=s.revision || d.selected>=d.count {return .None}
-    let history=tab==.Recent
-    let idx=displayed_index(d,history,d.count,d.selected)
-    if history && idx<s.records.len() {return .Some(s.records[idx].clone())}
-    if tab==.Pins && idx<s.data.pins.len() {return .Some(s.data.pins[idx].clone())}
-    .None
+    let idx=selected_saved_index(s,d,tab)?
+    if tab==.Recent {.Some(s.records[idx].clone())} else {.Some(s.data.pins[idx].clone())}
+}
+priv fn saved_undo_available(s:WatchLibrary,v:SavedView,history:bool) -> bool {
+    let .Some(command)=s.undo else {return false}
+    if history {return true}
+    if command.history {return false}
+    matches_saved(command.item,v.kind,saved_terms(v.query))
 }
 priv fn locator_label(loc:Locator) -> str {
     match loc {
@@ -54,7 +80,7 @@ priv fn locator_label(loc:Locator) -> str {
     }
 }
 priv fn item_detail(item:Saved,history:bool) -> str needs {Win} {
-    if !history {return locator_label(item.locator)}
+    if !history {return pin_detail(item.locator)}
     let position=if item.position>0 {"続き ${bloodcue.time_text(item.position/10000)}"} else {""}
     "${previous_date(item.watched)}   $position"
 }
@@ -63,10 +89,9 @@ priv fn draw_saved(mut d:Dialog,app:App,body:Rect,page:SavedTab) needs {Win,Com,
     let w=body.w
     let y=body.y+10.0
     let t=d.s.palette
-    let changed=d.saved.revision!=app.shelf.revision
-    d.saved.revision=app.shelf.revision
     if app.shelf.warning!="" {say(mut d,app.shelf.warning,true)}
     if page==.Privacy {
+        d.saved.revision=app.shelf.revision
         let title=if app.m.preferences.history {"視聴履歴を記録する   オン"} else {"視聴履歴を記録する   オフ"}
         let base=scroll_content(mut d,body,316.0)
         switch_row(mut d.s,SAVED_RECORD,base+8.0,title,app.m.preferences.history,app.preferences.writable)
@@ -82,22 +107,20 @@ priv fn draw_saved(mut d:Dialog,app:App,body:Rect,page:SavedTab) needs {Win,Com,
         return
     }
     let history=page==.Recent
-    edit_line(mut d,y,"動画名・URLなど","検索","クリア")
-    if changed && d.saved.query!="" {
-        d.saved.mapping=if history {search_entries(app.shelf.records,d.saved.query)} else {search_entries(app.shelf.data.pins,d.saved.query)}
-    }
-    let n=if d.saved.query!="" {d.saved.mapping.len()} else if history {app.shelf.records.len()} else {app.shelf.data.pins.len()}
+    if history {edit_line(mut d,y,"動画名・URLなど","検索","クリア")}
+    else {draw_pin_filter(mut d,y)}
+    let n=saved_count(mut d.saved,app.shelf,history)
     let box_area=rect(20.0,y+46.0,w-40.0,maxf(48.0,body.h-111.0))
     start_list(mut d,box_area,n,49.0)
     if n==0 {
-        let empty=if d.saved.query!="" {"条件に一致する項目がありません"}
+        let empty=if filtered_saved(d.saved,history) {"条件に一致する項目がありません"}
             else if history && !app.m.preferences.history {"「履歴の管理」から記録を開始できます"}
             else if history {"視聴履歴はありません"} else {"再生中に Ctrl+D で登録できます"}
         draw_text(mut d.s,box_area,empty,13.0,t.muted,1,false)
     }
     for i in d.top..std.num.min(d.top+d.page,n) {
         let b=list_item(mut d,box_area,i)
-        let idx=displayed_index(d,history,n,i)
+        let .Some(idx)=displayed_index(d,history,n,i) else {continue}
         let e=if history {app.shelf.records[idx]} else {app.shelf.data.pins[idx]}
         let ink=list_ink(d,i)
         let x=b.x+9.0
@@ -119,10 +142,10 @@ priv fn draw_saved(mut d:Dialog,app:App,body:Rect,page:SavedTab) needs {Win,Com,
         if history && target.position>0 {
             button(mut d.s,SAVED_RESUME,rect(99.0,foot,78.0,33.0),"続きから",false)
         }
-        if target.locator is .Service(_) {button(mut d.s,SAVED_COPY,rect(178.0,foot,82.0,33.0),"URLコピー",false)}
+        if target.locator is .Service(_) {button(mut d.s,SAVED_COPY,rect(if history {178.0f32} else {99.0f32},foot,82.0,33.0),"URLコピー",false)}
         button(mut d.s,SAVED_DROP,rect(w-175.0,foot,68.0,33.0),if history {"消去"} else {"解除"},false)
     }
-    if app.shelf.undo is .Some(_) {button(mut d.s,SAVED_UNDO,rect(w-104.0,foot,84.0,33.0),"取り消す",true)}
+    if saved_undo_available(app.shelf,d.saved,history) {button(mut d.s,SAVED_UNDO,rect(w-104.0,foot,84.0,33.0),"取り消す",true)}
 }
 priv fn privacy_action(mut app:App,mut d:Dialog,id:u64) needs {Win} {
     if id==SAVED_RECORD {
@@ -154,18 +177,20 @@ priv fn privacy_action(mut app:App,mut d:Dialog,id:u64) needs {Win} {
 }
 priv fn saved_action(mut app:App,mut d:Dialog,id:u64,tab:SavedTab) needs {Win} {
     if tab==.Privacy {privacy_action(mut app,mut d,id);return}
+    if tab==.Pins && id==PIN_KIND {
+        open_pin_filter(mut d)
+        return
+    }
     if id==APPLY || id==RESET {
         if id==RESET {set_input(mut d,"",false)}
-        d.saved.query=d.text.clone()
-        d.saved.revision=0
-        d.top=0
-        d.selected=0
+        apply_saved_query(mut d)
         d.s.focus=LIST_AREA
         let _=Win.set_focus(d.s.hwnd)
         return
     }
     if d.saved.revision!=app.shelf.revision {say(mut d,"項目を選び直してください",true);return}
     if id==SAVED_UNDO {
+        if !saved_undo_available(app.shelf,d.saved,tab==.Recent) {return}
         app.s.dirty=true
         let ok=undo_item(mut app.shelf)
         say(mut d,if ok {"項目を戻しました"} else {"元に戻せません"},!ok)
@@ -174,7 +199,8 @@ priv fn saved_action(mut app:App,mut d:Dialog,id:u64,tab:SavedTab) needs {Win} {
     let .Some(e)=selected_saved(app.shelf,d,tab) else {return}
     if id==SAVED_DROP {
         app.s.dirty=true
-        let ok=remove_item(mut app.shelf,displayed_index(d,tab==.Recent,d.count,d.selected),tab==.Recent)
+        let .Some(index)=selected_saved_index(app.shelf,d,tab) else {return}
+        let ok=remove_item(mut app.shelf,index,tab==.Recent)
         if ok && tab==.Recent && current_item(app.m) is .Some(item) && same_locator(item.locator,e.locator) {
             app.shelf.previous=0
         }

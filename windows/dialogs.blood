@@ -143,7 +143,13 @@ priv fn prepare_tab(mut d:Dialog,section:DialogSection,m:Model) {
         else if d.overview.job.thread!=0 {say(mut d,"動画情報を取得しています…",false)}
         else if m.demo {say(mut d,"同期デモ・合成データ",false)}
     }
-    if d.section is .Saved(_) {d.saved=SavedView {};d.text=""}
+    if d.section is .Saved(_) {
+        d.saved=SavedView {}
+        if d.section is .Saved(.Pins) && pin_kinds().contains(m.preferences.pin_kind) {
+            d.saved.kind=m.preferences.pin_kind
+        }
+        d.text=""
+    }
     if d.section is .Comments(_) {d.change=0;d.reading.popup=Popup {}}
 }
 
@@ -355,7 +361,8 @@ priv fn draw_dialog(mut d:Dialog,app:App) -> bool needs {Win,Com,std.Unsafe} {
     }
     unclip(d.s.paint)
     modal_footer(mut d)
-    if d.reading.popup.kind!=.Closed {draw_popup(mut d.s,d.reading.popup)}
+    if d.saved.popup.kind!=.Closed {draw_popup(mut d.s,d.saved.popup)}
+    else if d.reading.popup.kind!=.Closed {draw_popup(mut d.s,d.reading.popup)}
     else {tooltip(mut d.s,Win.ticks())}
     if !finish_screen(mut d.s,d.g) {log("error=dialog-paint");return false}
     true
