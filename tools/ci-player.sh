@@ -8,11 +8,16 @@ if [[ -e dist ]] || compgen -G 'rebuild-*' >/dev/null; then
 fi
 identity="$(python3 "$core/tools/pin.py")"
 product="${identity%% *}"
-./bloodcue-core/tools/test-workspace.sh
-if [[ "$product" == Stream ]]; then
-    python3 tests/hls_probe.py --generate dist/mock-hls
-fi
-./build.sh
+source "$core/tools/ci-parallel.sh"
+check_workspace() {
+    "$core/tools/test-workspace.sh"
+    if [[ "$product" == Stream ]]; then
+        python3 tests/hls_probe.py --generate dist/mock-hls
+    fi
+}
+# The public workspace has no dependencies on the staged Windows project.
+# Join before packaging and keep the two CPU-heavy links sequential.
+ci_pair check_workspace ./build.sh
 python3 "$core/tools/package.py" rebuild-*/"BloodCue$product.exe"
 ./build.sh --probe
 probe="BloodCue${product}Probe.exe"

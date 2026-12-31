@@ -1,41 +1,53 @@
 """Check the actual Blood 0.0.28 verdicts, including missing or refused cases."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shlex
 import subprocess
 import sys
+import tempfile
+from threading import Lock
 import time
 
 
 FUZZ_SECONDS = 3
 MAX_TARGETS = 16
+OUTPUT = Lock()
 
 
-def blood(*args):
+def log(*fields):
+    # Keep the concurrent search and comparison diagnostics on separate lines.
+    with OUTPUT:
+        print(*fields, flush=True)
+
+
+def blood(*args, cache=None):
     command = [os.environ["BLOOD"], "test", "--json", *args]
+    env = {**os.environ, "BLOOD_NO_VERDICT_CACHE": "1"}
+    if cache is not None:
+        env["BLOOD_CACHE_DIR"] = cache
     start = time.monotonic()
-    result = subprocess.run(command, stdout=subprocess.PIPE, text=True,
-                            env={**os.environ, "BLOOD_NO_VERDICT_CACHE": "1"})
+    result = subprocess.run(command, stdout=subprocess.PIPE, text=True, env=env)
     elapsed = time.monotonic() - start
     try:
         report = json.loads(result.stdout)
     except json.JSONDecodeError:
-        print(result.stdout)
+        log(result.stdout)
         raise
     if not report.get("ok") or result.returncode:
-        print(f"Failed after {elapsed:.2f}s: {shlex.join(command)}")
+        log(f"Failed after {elapsed:.2f}s: {shlex.join(command)}")
         for test in report.get("choices", []):
             obs = test.get("observation") or {}
             if obs.get("stop") == "Complete" and not test.get("refusal"):
                 continue
-            print(test["name"], test.get("refusal"), obs.get("detail"))
+            log(test["name"], test.get("refusal"), obs.get("detail"))
             token = obs.get("reduced") or obs.get("original")
             if token:
-                print("Replay:", shlex.join(["blood", "test", "--engine", "vm", "--replay", token]))
+                log("Replay:", shlex.join(["blood", "test", "--engine", "vm", "--replay", token]))
             elif obs.get("rerun"):
-                print("Rerun:", obs["rerun"])
+                log("Rerun:", obs["rerun"])
         if not report.get("choices"):
-            print(report)
+            log(report)
         raise SystemExit("Blood failed")
     return report, elapsed
 
@@ -58,16 +70,16 @@ def verify(report, expected, engine, fuzz):
                 raise SystemExit(f"Exploration stopped early: {test}")
         elif test["first"] != 0 or test["cases"] != expected[name] or obs["ran"] != expected[name]:
             raise SystemExit(f"Different seed range or case count: {test}")
-        print(f'{engine} PASS {name} cases={obs["ran"]}')
+        log(f'{engine} PASS {name} cases={obs["ran"]}')
 
 
-def run(tests, engine, *args):
-    print(f"{engine}: {len(tests)} targets", *args, flush=True)
+def run(tests, engine, *args, cache=None):
+    log(f"{engine}: {len(tests)} targets", *args)
     filters = [item for name in tests for item in ("-k", name)]
     flags = ["--engine", "native", "--release"] if engine == "release" else ["--engine", "vm"]
-    report, elapsed = blood(*flags, "--exact", *filters, *args)
+    report, elapsed = blood(*flags, "--exact", *filters, *args, cache=cache)
     verify(report, tests, engine, "--fuzz" in args)
-    print(f"{engine}: {len(tests)} passed in {elapsed:.2f}s", flush=True)
+    log(f"{engine}: {len(tests)} passed in {elapsed:.2f}s")
 
 
 def discover(packages):
@@ -80,7 +92,7 @@ def discover(packages):
     if len(names) != len(cases) or set(names) != set(cases):
         raise SystemExit("VM discovery did not execute the complete test plan")
     verify(report, cases, "vm", False)
-    print(f"vm: {len(cases)} tests discovered in {elapsed:.2f}s", flush=True)
+    log(f"vm: {len(cases)} tests discovered in {elapsed:.2f}s")
     fixed, seeded, tape = {}, {}, {}
     for case in report["choices"]:
         name = case["name"]
@@ -89,7 +101,7 @@ def discover(packages):
         if case["refusal"] or name in fixed or name in seeded or name in tape:
             raise SystemExit(f"Refused or ambiguous test: {name}")
         if case["fibers"]:
-            print(f"VM only (fibers): {name}")
+            log(f"VM only (fibers): {name}")
             continue
         # Tape exploration needs the VM, but replaying a seed range also
         # exercises the optimized native implementation on Blood 0.0.28.
@@ -105,20 +117,30 @@ def discover(packages):
     return fixed, seeded, tape
 
 
+def run_batches(batches, cache=None):
+    failures = 0
+    for batch in batches:
+        try:
+            run(*batch, cache=cache)
+        except SystemExit as error:
+            log(error)
+            failures += 1
+    return failures
+
+
 def main():
     fixed, seeded, tape = discover(set(sys.argv[1:]) or {"bloodcue", "browse"})
-    batches = [(tape, "vm", "--fuzz", f"{FUZZ_SECONDS}s")]
+    search = [(tape, "vm", "--fuzz", f"{FUZZ_SECONDS}s")]
+    batches = []
     # Blood 0.0.28 rejects --release with --engine vm. Check equivalent
     # inputs against the optimized native engine, without verdict reuse.
     for engine in ("vm", "release"):
         batches.extend([(fixed, engine), (seeded, engine, "--seeds", "0:32")])
-    failures = 0
-    for batch in batches:
-        try:
-            run(*batch)
-        except SystemExit as error:
-            print(error, flush=True)
-            failures += 1
+    # The time-bounded VM search has no inputs from the fixed comparisons.
+    # Keep its workspace cache private and join both before accepting results.
+    with tempfile.TemporaryDirectory() as cache, ThreadPoolExecutor(max_workers=1) as pool:
+        exploring = pool.submit(run_batches, search, cache)
+        failures = run_batches(batches) + exploring.result()
     if failures:
         raise SystemExit(f"{failures} failed batch(es)")
 

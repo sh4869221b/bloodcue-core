@@ -27,23 +27,16 @@ jobs:
           persist-credentials: false
       - name: Verify the compiler, linker and third-party notices
         run: tools/ci-toolchain.sh
-      - name: Check, lint, run examples and 32 seeds
-        run: tools/test-workspace.sh
-      - name: Validate the shared build and test adapters
+      - name: Check, lint, run examples and 32 seeds alongside adapter and login checks
         run: |
-          python3 -m unittest discover -s tests -p 'core_test.py' -v
-          python3 -m py_compile tools/*.py tests/*.py
-          for script in tools/*.sh; do bash -n "$script"; done
-      - name: Parse Windows tests and check login isolation
-        shell: pwsh
-        run: |
-          foreach ($file in Get-ChildItem -LiteralPath tests -Filter *.ps1) {
-            $tokens = $null
-            $errors = $null
-            $null = [Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$tokens,[ref]$errors)
-            if ($errors) { throw ($errors -join [Environment]::NewLine) }
+          source tools/ci-parallel.sh
+          adapters() {
+            python3 -m unittest discover -s tests -p 'core_test.py' -v
+            python3 -m py_compile tools/*.py tests/*.py
+            for script in tools/*.sh; do bash -n "$script"; done
+            pwsh -NoProfile -NonInteractive -File tests/check-windows.ps1
           }
-          ./tests/login-storage.test.ps1
+          ci_pair tools/test-workspace.sh adapters
 
   exploration:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

@@ -53,6 +53,45 @@ class Portable(unittest.TestCase):
         self.assertIn('path: "pkg/regex"', lock)
 
 
+class CiScheduling(unittest.TestCase):
+    def test_parallel_steps_join_and_propagate_either_failure(self):
+        script = """
+            source tools/ci-parallel.sh
+            a=$1 b=$2
+            left() { (exit "$a"); echo left; }
+            right() { (exit "$b"); echo right; }
+            ci_pair left right
+            echo accepted
+        """
+        for left, right in ((0, 0), (0, 5), (4, 0), (4, 5)):
+            with self.subTest(left=left, right=right):
+                result = subprocess.run(["bash", "-ec", script, "ci", str(left), str(right)],
+                                        cwd=CORE, capture_output=True, text=True)
+                self.assertEqual(result.returncode, right or left, result.stderr)
+                expected = [name for name, status in (("left", left), ("right", right),
+                                                       ("accepted", left or right)) if not status]
+                self.assertCountEqual(result.stdout.splitlines(), expected)
+
+    def test_a_failed_search_or_comparison_still_runs_the_full_matrix(self):
+        fixed, seeded, tape = {"a": 1}, {"b": 32}, {"b": 8}
+        calls = []
+
+        def capture(group, engine, *args, cache=None):
+            calls.append((group, engine, args, cache is not None))
+            if "--fuzz" in args or (group == fixed and engine == "release"):
+                raise SystemExit("fixture failure")
+
+        with (patch.object(portable, "discover", return_value=(fixed, seeded, tape)),
+              patch.object(portable, "run", side_effect=capture),
+              patch.object(portable, "log"),
+              self.assertRaisesRegex(SystemExit, "2 failed batch")):
+            portable.main()
+        self.assertCountEqual(calls, [(tape, "vm", ("--fuzz", "3s"), True),
+                                      (fixed, "vm", (), False), (seeded, "vm", ("--seeds", "0:32"), False),
+                                      (fixed, "release", (), False),
+                                      (seeded, "release", ("--seeds", "0:32"), False)])
+
+
 class PortableVerdicts(unittest.TestCase):
     def test_discovery_uses_completed_vm_metadata_and_requires_every_planned_name(self):
         fixed = {"bloodcue.a": 1, "browse.b": 1}
