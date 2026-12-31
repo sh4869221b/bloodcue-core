@@ -221,7 +221,7 @@ priv fn draw_related(mut d:Dialog,app:App,body:Rect) needs {Com,std.Unsafe} {
         let meta=if work.id=="" {"非公開・削除済み・情報なし"} else {"${work.kind}    ${work.id}"}
         fit_label(mut d.s,rect(row.x+9.0,row.y+1.0,row.w-18.0,24.0),work.title,14.0,ink,true)
         fit_label(mut d.s,rect(row.x+9.0,row.y+25.0,row.w-18.0,19.0),meta,12.0,if i==d.selected || t.contrast {ink} else {t.muted},false)
-        d.s.hits[d.s.hits.len()-1].hint="${work.title}    $meta"
+        list_hint(mut d.s,i) {"${work.title}    $meta"}
     }
     let foot=bottom(body)-43.0
     if demo {option_hint(mut d.s,foot+5.0,"合成データのため移動・共有はできません");return}
