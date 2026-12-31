@@ -81,6 +81,7 @@ priv fn step_scroll(mut d:Dialog,up:bool,page:bool) needs {Win} {
 }
 priv fn dialog_key(mut app: App, mut d: Dialog, stroke: KeyStroke, edit: bool) -> bool needs { Win, Callbacks, Com, std.Unsafe } {
     let KeyStroke { key, ctrl, shift, repeat } = stroke
+    if pin_filter_key(mut app,mut d,stroke) {return true}
     if row_context_keyboard(mut app,mut d,stroke) {return true}
     if reading_window(d.section) && !edit && !ctrl && !shift && (key==122 || (app.m.full && key==27)) {
         if !repeat {full_mode(app.s.hwnd,mut app.m,mut app.s,!app.m.full,false)}
@@ -156,6 +157,7 @@ priv fn dialog_mouse(mut app:App,mut d:Dialog,msg:u32,w:u64,l:u64) needs {Win,Ca
     if msg==0x2a3 {d.s.hot=0;d.s.dirty=true;return}
     pointer_position(mut d.s,l,msg==0x20a)
     let hot=d.s.hot
+    if pin_filter_mouse(mut app,mut d,msg,hot,w) {return}
     if row_context_pointer(mut app,mut d,msg,hot) {return}
     if msg==0x20a {stop_tracking(mut d);step_scroll(mut d,signed_word(w>>16)>0,false);return}
     if msg==0x200 {
@@ -197,6 +199,7 @@ priv fn route_dialog(mut app:App,h:u64,msg:u32,key:u64,l:u64) -> bool needs {Win
         if !edit && msg==APP_INACTIVE {
             current_text(mut app.windows[i])
             clear_pointer(mut app.windows[i].s)
+            if app.windows[i].saved.popup.kind!=.Closed {close_pin_filter(mut app.windows[i])}
             app.windows[i].s.hot=0
             return true
         }
