@@ -4,12 +4,12 @@
 
 | 開発用ツール | 入手先と照合 |
 | --- | --- |
-| Blood 0.0.29 | [公式の Linux x86-64 版](https://github.com/anomalyco/blood/releases/tag/v0.0.29) の SHA-256 `9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083` |
+| Blood 0.0.30 | [公式の Linux x86-64 版](https://github.com/anomalyco/blood/releases/tag/v0.0.30) の SHA-256 `634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab` |
 | Zig 0.14.1 | [公式の Linux x86-64 版](https://ziglang.org/download/) の SHA-256 `24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c` |
-| pkg/regex | [Blood と同じコミット](https://github.com/anomalyco/blood/tree/e81cbcb1b714fe58b5f7105029795fb684385674/pkg/regex) の識別子と内容を `bloodcue-core/windows/package.lock` に固定 |
+| pkg/regex | [Blood と同じコミット](https://github.com/anomalyco/blood/tree/c28f09053cb2fdabfd3bd6ee6aa8222ad3614309/pkg/regex) の識別子と内容を `bloodcue-core/windows/package.lock` に固定 |
 | 開発・検査用 | Bash、GNU コマンド、Git、curl、tar、xz、Python 3.11 以降、Node.js 22 以降。HLS 検査用データの準備には FFmpeg と OpenSSL、Windows 試験には PowerShell 7.2 以降と Python 3 が必要 |
 
-Core と各アプリのルートには外部依存がありません。各 `workspace.blood` に [Blood 0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29) を固定し、ビルド時に自動更新しません。Windows 用の `pkg/regex` は `tools/stage.py` で組み立てた Local と Stream の両方で `blood pkg update` を実行し、一致した `package.lock` を `windows/package.lock` に反映しています。通常のビルドでは `blood pkg fetch` 後にこのファイルとの完全一致を確認します。
+Core と各アプリのルートには外部依存がありません。各 `workspace.blood` に [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) を固定し、ビルド時に自動更新しません。Windows 用の `pkg/regex` は `tools/stage.py` で組み立てた Local と Stream の両方で `blood pkg update` を実行し、一致した `package.lock` を `windows/package.lock` に反映しています。通常のビルドでは `blood pkg fetch` 後にこのファイルとの完全一致を確認します。
 
 Windows 版の HTTPS は WinHTTP、Stream の HLS 復号は Windows の BCrypt を使います。Blood の `crypto.awslc` と `tls.awslc` はリンクしないため、Windows ARM64 のリンク確認にも AWS-LC のアーカイブは不要です。OpenSSL は Stream の合成 HLS を作るときだけ使います。
 
@@ -109,9 +109,9 @@ Core のリポジトリのルートで新しい `RUNNER_TEMP` と `GITHUB_ENV` �
 
 Core の Actions で「BloodCue Core」を手動実行するか、Core のルートで `tools/test-workspace.sh --explore` を実行します。Linux の Native には Clang 16 以降が必要です。毎週水曜 19:17 UTC と手動の実行は同時に 1 本までで、追加ジョブの上限は 20 分です。通常の PR と main への push では従来の VM 検査を実行します。
 
-Blood 0.0.29 の `blood test --list` は実行計画だけを返します。追加検査では一覧と VM で実行した全テストの名前を照合し、実行結果から `std.Tape` の有無やシード数を判別します。
+Blood 0.0.30 の `blood test --list` は実行計画だけを返します。追加検査では一覧と VM で実行した全テストの名前を照合し、実行結果から `std.Tape` の有無やシード数を判別します。
 
-- `cue` と `browse` の `std.Tape` 付き 8 件を、1 件あたり 3 秒間 VM で探索します。自動検出の上限は 16 件で、どちらかのパッケージが 0 件でも失敗します。失敗時はログのコミットと Blood 0.0.29 を用意し、表示された `blood test --engine vm --replay 'bt1_…'` を同じルートで実行します。
+- `cue` と `browse` の `std.Tape` 付き 8 件を、1 件あたり 3 秒間 VM で探索します。自動検出の上限は 16 件で、どちらかのパッケージが 0 件でも失敗します。失敗時はログのコミットと Blood 0.0.30 を用意し、表示された `blood test --engine vm --replay 'bt1_…'` を同じルートで実行します。
 - 固定例と `std.Tape` を含むシード付きテスト（0〜31）を VM と最適化 Native で照合します。ファイバーは VM でのみ実行します。結果キャッシュを使わず、対象名、実行数、シード範囲と成否を検査して所要時間を表示します。
 - Stream の CI ではアプリのルートから `python3 -u bloodcue-core/tools/portable.py delivery` を実行し、配信処理にも同じ探索・照合を行います。
 

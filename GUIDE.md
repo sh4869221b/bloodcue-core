@@ -8,7 +8,7 @@ Windows x64 用の動画プレイヤーです。手元のファイルには **Lo
 | --- | --- | --- |
 | BloodCue Local | `Ctrl+O` で動画を選ぶか、動画またはフォルダーをドロップ | `BloodCueLocal.exe` |
 | BloodCue Stream | `Ctrl+O` で検索欄へ移動し、語句・動画 ID・公式 URL を入力 | `BloodCueStream.exe` |
-| BloodCue Core | アプリに組み込まれます。別途インストールする必要はありません | Blood 0.0.29 |
+| BloodCue Core | アプリに組み込まれます。別途インストールする必要はありません | Blood 0.0.30 |
 
 [Local の配布ページ](https://github.com/sh4869221b/bloodcue-local/releases) と [Stream の配布ページ](https://github.com/sh4869221b/bloodcue-stream/releases) で Windows x64 用 ZIP と SHA-256 を確認できます。実行ファイルは未署名です。旧 Niconeon Blood を終了してから Local を開いてください。実機での Windows メディア機能、サービス上の検索・配信、実アカウントの認証・再開・過去コメント、スピーカーの聴感、日本語 IME、複数画面の DPI は確認が残っています。[検証の範囲](docs/VERIFICATION.md) をご覧ください。
 

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Run in the Core checkout, or in the root of either app.
 set -euo pipefail
-: "${BLOOD:?Absolute path to Blood 0.0.29}"
+: "${BLOOD:?Absolute path to Blood 0.0.30}"
 export BLOOD_TOOLCHAIN_AUTO=0
 core="$(cd "$(dirname "$0")/.." && pwd)"
-[[ "$("$BLOOD" --version)" == "blood 0.0.29 "* ]]
+[[ "$("$BLOOD" --version)" == "blood 0.0.30 "* ]]
 if [[ $# -gt 0 ]]; then
   [[ $# == 1 && "$1" == --explore && "$(pwd -P)" == "$core" ]] || exit 2
   git rev-parse HEAD
