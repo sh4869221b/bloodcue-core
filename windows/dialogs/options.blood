@@ -100,7 +100,7 @@ priv fn draw_settings(mut d: Dialog, app: App, body: Rect, tab: SettingsTab) nee
             option_hint(mut d.s,y+370.0,"現在 ${c.volume} %   ·   $mute     オフにすると固定音量 ${app.m.start_volume} % で起動")
         } else {edit_line(mut d,y+364.0,"0 ～ 100","起動音量を設定","既定値")}
         switch_row(mut d.s,AUTO_VOLUME,y+410.0,"音量の自動調整",app.m.preferences.auto_volume,app.preferences.writable)
-        option_hint(mut d.s,y+446.0,if app.preferences.writable {"動画ごとに音の大きさを推定し、大きいときだけ全体の音量を下げます"}
+        option_hint(mut d.s,y+446.0,if app.preferences.writable {"動画ごとに音量差を抑えます。小さな音を大きくすることはありません"}
             else {"プレーヤー設定を保存できないため変更できません"})
         switch_row(mut d.s,KEEP_READERS,y+475.0,"コメント一覧と概要欄の開閉を記憶",app.m.preferences.remember_readers,app.preferences.writable)
         switch_row(mut d.s,PAUSE_DIALOGS,y+513.0,"BloodCue の別ウィンドウを開いている間は再生を一時停止する",c.pause_dialogs,true)
@@ -258,7 +258,7 @@ priv fn option_action(mut app: App, mut d: Dialog, id: u64, tab: SettingsTab) ne
         if !enable_auto_volume(mut app.p.a,enabled) {say(mut d,"音量を変更できませんでした",true);return}
         app.m.preferences.auto_volume=enabled
         let _=save_preferences(mut app)
-        say(mut d,if enabled {"音が大きい動画は −15 LUFS を目安に調整します"} else {"手動で指定した音量で再生します"},false)
+        say(mut d,if enabled {"動画ごとに音量差を抑えます"} else {"手動で指定した音量で再生します"},false)
     }
     else if id==KEEP_AUDIO {
         let next=!app.m.preferences.keep_audio

@@ -2,22 +2,31 @@ namespace player
 
 priv struct AutoVolume {
     enabled:bool=true
+    official:Option<f32>=.None
     gain:f64=1.0
     meter:bloodcue.Loudness=bloodcue.Loudness.new()
 }
 
 // A replacement rendition is provisional. Never change the running
 // session's estimate if opening or seeking the replacement fails.
-priv fn session_volume(app:App) -> AutoVolume {
-    if app.connection is .Some(net) && net.refresh && net.id==app.m.watch_id &&
-        app.m.pending==app.m.media {return app.p.a.level.clone()}
-    AutoVolume {enabled:app.m.preferences.auto_volume}
+priv fn session_volume(app:App,initial_gain:f32) -> AutoVolume {
+    let level=AutoVolume {enabled:app.m.preferences.auto_volume}
+    if app.connection is .Some(net) {
+        if net.refresh && net.id==app.m.watch_id && app.m.pending==app.m.media {
+            level=app.p.a.level.clone()
+        }
+        // The estimate belongs to the video. Only the newly selected
+        // rendition can supply an official multiplier, including unity.
+        level.official=if initial_gain>0.0 && initial_gain<=1.0 {.Some(initial_gain)} else {.None}
+    }
+    move level
 }
 
 priv fn output_gain(a:Audio) -> f32 {
     if a.muted {return 0.0}
     let manual=a.volume.to_f32()/100.0
-    if a.level.enabled {manual*a.level.gain.to_f32()} else {manual}
+    if !a.level.enabled {return manual}
+    manual*(a.level.official ?? a.level.gain.to_f32())
 }
 priv fn apply_volume(a:Audio) -> bool needs {Com,std.Unsafe} {
     a.voice==0 || Com.volume(slot(a.voice,12),a.voice,output_gain(a),0)>=0
@@ -47,7 +56,7 @@ priv fn follow_gain(gain:f64,target:f64,seconds:f64) -> f64 {
 // discarding them. Decoded lookahead and re-queued PCM are never counted.
 priv fn heard_gain(mut a:Audio,from:u64,previous:u64) -> f64 {
     let end=consumed(a)
-    if !a.level.enabled || end<=from {return a.level.gain}
+    if !a.level.enabled || a.level.official is .Some(_) || end<=from {return a.level.gain}
     let pcm=a.raw[(from-a.first)*a.align..(end-a.first)*a.align]
     let target=a.level.meter.observe(pcm)
     let elapsed=(a.played-previous).to_f64()/a.rate.to_f64()
@@ -87,12 +96,48 @@ test "auto volume follows a rate trial, seek and same-video refresh but not anot
     reset_source(mut trial)
     assert trial.level.gain==0.6
     app.connection=.Some(NetworkInput {generation:1,url:"",id:"sm42",title:"",refresh:true})
-    let replacement=session_volume(app)
+    let replacement=session_volume(app,0.0)
     assert replacement.gain==0.6
     app.m.pending=watch_address("sm43")
-    assert session_volume(app).gain==1.0
+    assert session_volume(app,0.0).gain==1.0
     app.connection=.None
     app.m.preferences.auto_volume=false
-    assert session_volume(app).gain==1.0 && !session_volume(app).enabled
+    assert session_volume(app,0.0).gain==1.0 && !session_volume(app,0.0).enabled
     assert app.p.a.level.gain==0.6
+}
+
+test "the selected audio track overrides estimation only for its own session" {
+    let app=App {}
+    app.m.watch_id="sm9"
+    app.m.media=watch_address("sm9")
+    app.m.pending=app.m.media.clone()
+    app.connection=.Some(NetworkInput {generation:2,url:"",id:"sm9",title:"",refresh:true})
+    app.p.a=Audio {volume:80,level:AutoVolume {gain:0.5}}
+    let next=Audio {volume:80,level:session_volume(app,0.3758374)}
+    assert std.f32.abs(output_gain(next)-0.30066994)<0.000001
+    let trial=rate_trial(next)
+    reset_source(mut trial)
+    assert output_gain(trial)==output_gain(next)
+    next.level.enabled=false
+    assert output_gain(next)==0.8
+    next.level.enabled=true
+    next.muted=true
+    assert output_gain(next)==0.0 && next.volume==80
+    app.p.a.level=session_volume(app,1.0)
+    assert output_gain(app.p.a)==0.8
+    // Unity must also bypass the meter even when a loud block is due.
+    app.p.a.rate=8000
+    app.p.a.align=2
+    app.p.a.raw=Vec.filled<u8>(16000,0)
+    app.p.a.rendered=8000
+    app.p.a.played=8000
+    assert heard_gain(mut app.p.a,0,0)==0.5
+    for missing in [0.0f32,-1.0f32,1.01f32] {
+        let fallback=session_volume(app,missing)
+        assert fallback.official is .None && fallback.gain==0.5
+    }
+    app.m.pending=watch_address("sm10")
+    assert session_volume(app,0.0).gain==1.0 && session_volume(app,0.0).official is .None
+    app.connection=.None
+    assert session_volume(app,0.4).official is .None
 }

@@ -131,7 +131,7 @@ priv fn audio_init(mut a: Audio, path: str, speed: bloodcue.SpeedPercent) -> boo
     a.rate = layout.rate
     a.align = layout.stride
     a.fmt = bloodcue.shape(layout.rate, layout.stride, layout.width)
-    a.level.meter.configure(layout,speaker_mask(a.wave,size[0]))
+    if a.level.official is .None {a.level.meter.configure(layout,speaker_mask(a.wave,size[0]))}
     if !playback_device(mut a) {return false}
     log("audio=PCM hz=${a.rate} align=${a.align} bits=${8 * layout.width} channels=${layout.channels} hop=${a.fmt.hop} mode=WSOLA2")
     new_voice(mut a,0,speed)
