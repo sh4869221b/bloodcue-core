@@ -9,7 +9,12 @@ priv struct SeekViews {source:str="",gate:u64=0,active:u64=0,serial:u64=0,anchor
 // cross the boundary. The old view stays valid until both new readers
 // accept their positions. A refused operation restores its old view.
 @derive(Copy)
-priv struct ViewState {active:u64=0,pending:u64=0,target:u64=0,supported:bool=false}
+priv struct ViewState {
+    active:u64=0,pending:u64=0,target:u64=0,supported:bool=false
+    // Published with the first movie, before any samples are sent.
+    // Zero in the initially cleared job header means no track metadata.
+    initial_gain:f32=0.0
+}
 
 priv fn relay_view(gate:u64) -> ViewState needs {Win,std.Unsafe} {
     Win.srw_lock(gate)

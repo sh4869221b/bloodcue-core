@@ -5,13 +5,15 @@ namespace player
 priv fn panels_probe(mut app:App,q:Launch,step:str) -> bool needs {Win,Callbacks,Com,std.Unsafe} {
     if !q.demo || !advance_test(mut app,80) || app.windows.len()!=0 || !no_browser(app) {return false}
     let p=app.m.preferences
-    if step=="panels-save" && p.remember_readers {return false}
-    if step=="panels-reopen" && (!p.remember_readers || !p.show_comments || !p.show_overview) {return false}
+    if step=="panels-save" && (p.remember_readers || !p.auto_volume) {return false}
+    if step=="panels-reopen" && (p.auto_volume || !p.remember_readers || !p.show_comments || !p.show_overview) {return false}
     let _=Win.raise_window(app.s.hwnd)
     focus_player(mut app,0)
     start_source(mut app,q)
     if !wait_playing(mut app) || !app.m.demo || app.m.rows.len()!=12 || !no_browser(app) {return false}
     if step=="panels-reopen" {
+        if app.p.a.level.enabled {return false}
+        log("probe=auto-volume-off-after-reopen")
         let h=child_hwnd(app,COMMENT_LIST)
         let info=child_hwnd(app,TITLE_HINT)
         if app.windows.len()!=2 || h==0 || info==0 || Win.visible(h)==0 || Win.visible(info)==0 {
@@ -42,6 +44,7 @@ priv fn panels_probe(mut app:App,q:Launch,step:str) -> bool needs {Win,Callbacks
     }
     if app.windows.len()!=0 {return false}
     if !dispatch_shortcut(mut app,76,COMMENT_LIST) || !dispatch_shortcut(mut app,188,SETTINGS) ||
+        !dispatch_child(mut app,SETTINGS,AUTO_VOLUME) || app.m.preferences.auto_volume || app.p.a.level.enabled ||
         !dispatch_child(mut app,SETTINGS,KEEP_READERS) || !dispatch_close(mut app,SETTINGS) ||
         !app.m.preferences.remember_readers || !app.m.preferences.show_comments || app.m.preferences.show_overview {return false}
     // The delayed case needs an existing file so the next save is a

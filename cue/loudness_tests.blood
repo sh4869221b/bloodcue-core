@@ -1,0 +1,51 @@
+namespace bloodcue
+
+test "loudness measures heard PCM across irregular chunks and only attenuates" {
+    // 1 kHz mono, measured as -10.0 LUFS by FFmpeg's ebur128 filter.
+    let period=[0i64,10349,14636,10349,0,-10349,-14636,-10349]
+    let tone=Vec.filled<u8>(1600,0)
+    for i in 0..800u64 {pack_pcm(mut tone,i*2,2,period[i%8])}
+    let m=Loudness.new()
+    m.configure(pcm_layout(8000,1,2,16).get()?,0)
+    for _ in 0..9u64 {
+        assert m.observe(tone[0..246])==1.0
+        assert m.observe(tone[246..1600])==1.0
+    }
+    let gain=m.observe(tone)
+    assert std.f64.abs(20.0*std.f64.log10(gain)+5.0)<0.05
+    assert m.all.count==7
+    m.cut()
+    assert m.observe(tone)==gain && m.all.count==7
+    m.configure(pcm_layout(44100,2,4,16).get()?,3)
+    assert m.observe([])==gain && m.hops==0 && m.all.count==7
+}
+
+test "integrated gate keeps early blocks, ignores silence and never boosts quiet sound" {
+    let m=Loudness.new()
+    for _ in 0..20u64 {integrate(mut m,0.0); integrate(mut m,0.0000001)}
+    assert m.all.count==0 && m.target==1.0
+    for _ in 0..10u64 {integrate(mut m,0.02)}
+    assert m.target==1.0
+    for _ in 0..10u64 {integrate(mut m,0.18)}
+    // The last ten blocks alone would give 0.454, not the integrated 0.609.
+    assert std.f64.abs(m.target-0.6089)<0.001
+    let before=m.target
+    for _ in 0..30u64 {integrate(mut m,0.0001)}
+    assert m.target==before && m.all.count==50
+    for _ in 0..20u64 {integrate(mut m,0.01)}
+    assert m.target>before && m.target<=1.0
+}
+
+test "loudness uses channel power, skips LFE and counts surrounds" {
+    let m=Loudness.new()
+    m.configure(pcm_layout(48000,6,18,24).get()?,0x3f)
+    assert m.filters.len()==6 && m.filters[3].weight==0.0 && m.filters[5].weight==1.41
+    let pcm=Vec.filled<u8>(18,0)
+    pack_pcm(mut pcm,9,3,8388607)
+    assert m.observe(pcm)==1.0 && m.power==0.0
+    pack_pcm(mut pcm,0,3,4194304)
+    pack_pcm(mut pcm,3,3,-4194304)
+    assert m.observe(pcm)==1.0 && m.power>1.0
+    m.configure(pcm_layout(48000,1,1,8).get()?,0)
+    assert m.observe([128,128])==1.0 && m.power==0.0
+}

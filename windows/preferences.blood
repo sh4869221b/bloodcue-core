@@ -9,6 +9,7 @@ priv struct PlayerPreferences {
     follow:bool=true
     history:bool=false
     keep_audio:bool=false
+    auto_volume:bool=true
     remember_readers:bool=false
     show_overview:bool=false
     show_comments:bool=false
@@ -72,4 +73,18 @@ test "startup volume remains fixed unless this profile opted into retaining the 
     assert m.start_volume==35 && m.config.volume==17 && m.config.muted
     doc.raw=std.json.encode(PlayerPreferences {keep_audio:true,last_volume:101})
     assert !read_preferences(mut doc).keep_audio && !doc.writable
+}
+
+test "auto volume defaults on for v1 and does not replace stored manual gain" {
+    let doc=Document {raw:r#"{"version":1,"keep_audio":true,"last_muted":true,"last_volume":36}"#,writable:true}
+    let p=read_preferences(mut doc)
+    assert p.auto_volume && doc.writable
+    p.auto_volume=false
+    doc.raw=std.json.encode(p)
+    let m=Model {config:Settings {volume:63},preferences:read_preferences(mut doc)}
+    initial_volume(mut m)
+    assert doc.writable && !m.preferences.auto_volume && m.config.muted && m.config.volume==36
+    assert saved_config(m).volume==63 && !saved_config(m).muted
+    doc.raw=r#"{"version":1,"auto_volume":"yes"}"#
+    assert read_preferences(mut doc).auto_volume && !doc.writable
 }

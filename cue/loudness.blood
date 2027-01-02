@@ -1,0 +1,161 @@
+namespace bloodcue
+
+// BS.1770 K-weighting, one high shelf and one high-pass per channel.
+// Bilinear coefficients reproduce the 48 kHz reference at its native rate.
+@derive(Copy)
+priv struct Biquad {
+    b0:f64=0.0, b1:f64=0.0, b2:f64=0.0
+    a1:f64=0.0, a2:f64=0.0
+}
+@derive(Copy)
+priv struct Delay { x:f64=0.0, y:f64=0.0 }
+@derive(Copy)
+priv struct ChannelFilter { weight:f64, shelf:Delay=Delay {}, high:Delay=Delay {} }
+
+priv fn k_filter(rate:u64, shelf:bool) -> Biquad {
+    let hz=if shelf {1681.974450955533} else {38.13547087602444}
+    let q=if shelf {0.7071752369554196} else {0.5003270373238773}
+    let k=std.f64.tan(std.f64.PI*hz/rate.to_f64())
+    let d=1.0+k/q+k*k
+    let a1=2.0*(k*k-1.0)/d
+    let a2=(1.0-k/q+k*k)/d
+    if !shelf {return Biquad {b0:1.0,b1:-2.0,b2:1.0,a1,a2}}
+    let high=1.5848647011308556f64
+    let mid=1.2587209302325617f64
+    Biquad {b0:(high+mid*k/q+k*k)/d, b1:2.0*(k*k-high)/d, b2:(high-mid*k/q+k*k)/d, a1,a2}
+}
+priv fn filter_sample(f:Biquad,mut z:Delay,input:f64) -> f64 {
+    let out=f.b0*input+z.x
+    z.x=f.b1*input-f.a1*out+z.y
+    z.y=f.b2*input-f.a2*out
+    out
+}
+
+@derive(Copy)
+priv struct PowerBin { power:f64=0.0, count:u64=0 }
+
+/// One programme, regardless of how many readers or playback rates it uses.
+/// Bins hold sums of linear power, not averages of dB or a growing PCM log.
+pub struct Loudness {
+    priv bins:Vec<PowerBin>=[]
+    priv all:PowerBin=PowerBin {}
+    priv target:f64=1.0
+    priv shelf:Biquad=Biquad {}
+    priv high:Biquad=Biquad {}
+    priv filters:Vec<ChannelFilter>=[]
+    priv width:PcmBytes=1
+    priv scale:f64=0.0
+    priv hop:u64=0
+    priv frames:u64=0
+    priv power:f64=0.0
+    priv history:[f64;3]=[0.0;3]
+    priv hops:u64=0
+}
+pub fn Loudness.new() -> Loudness {Loudness {}}
+
+/// Discard only the filter delay and incomplete windows across a seek.
+/// Complete blocks and their integrated target still belong to this video.
+pub fn Loudness.cut(mut m:Loudness) {
+    for i in 0..m.filters.len() {
+        m.filters[i].shelf=Delay {}
+        m.filters[i].high=Delay {}
+    }
+    m.frames=0
+    m.power=0.0
+    m.history=[0.0;3]
+    m.hops=0
+}
+
+/// Windows orders WAVEFORMATEXTENSIBLE channels by ascending speaker bit.
+/// With no usable mask, avoid guessing which channel carries the LFE.
+pub fn Loudness.configure(mut m:Loudness,layout:PcmLayout,mask:u32) {
+    m.cut()
+    m.filters.clear()
+    if pcm_layout(layout.rate,layout.channels,layout.stride,layout.width*8) is .None {return}
+    m.shelf=k_filter(layout.rate,true)
+    m.high=k_filter(layout.rate,false)
+    m.width=layout.width
+    m.scale=1.0/(1u64<<(layout.width*8-1)).to_f64()
+    m.hop=(layout.rate+5)/10
+    for i in 0..32u32 {
+        let speaker=1u32<<i
+        if (mask & speaker)==0 {continue}
+        let weight=if speaker==8 {0.0f64} else if (speaker & 0x730)!=0 {1.41f64} else {1.0f64}
+        m.filters.push(ChannelFilter {weight})
+    }
+    if m.filters.len()!=layout.channels {m.filters=Vec.filled<ChannelFilter>(layout.channels,ChannelFilter {weight:1.0})}
+}
+
+// -0.691 + 10 log10(power) in LUFS. Ignore blocks below -70 LUFS,
+// then re-evaluate the relative gate (10 LU below the ungated mean)
+// over the entire programme. Only the gate boundary is binned (0.1 LU).
+priv fn integrate(mut m:Loudness,power:f64) {
+    if power<1.1724653045822981e-7 {return}
+    let lu=10.0*std.f64.log10(power)-0.691
+    if m.bins.len()==0 {m.bins=Vec.filled<PowerBin>(960,PowerBin {})}
+    let i=std.num.min((std.num.max(0.0,lu+70.0)*10.0).to_u64(),m.bins.len()-1)
+    m.bins[i].power+=power
+    m.bins[i].count+=1
+    m.all.power+=power
+    m.all.count+=1
+    // Seven overlapping 400 ms blocks cover at least one second.
+    if m.all.count<7 {return}
+    let gate=m.all.power/m.all.count.to_f64()*0.1
+    let gated=PowerBin {}
+    for b in m.bins {
+        if b.power>gate*b.count.to_f64() {
+            gated.power+=b.power
+            gated.count+=b.count
+        }
+    }
+    let mean=gated.power/gated.count.to_f64()
+    let reference=0.037076608400031116f64 // -15 LUFS
+    m.target=if mean>reference {std.f64.sqrt(reference/mean)} else {1.0}
+}
+
+priv fn finish_hop(mut m:Loudness) {
+    if m.hops>=3 {
+        let block=m.power+m.history[0]+m.history[1]+m.history[2]
+        integrate(mut m,block/(4*m.hop).to_f64())
+    }
+    m.history[m.hops%3]=m.power
+    m.hops+=1
+    m.frames=0
+    m.power=0.0
+}
+
+/// Feed original, interleaved integer PCM exactly once as it is heard.
+/// The result is a linear multiplier for the whole video, never a boost.
+pub fn Loudness.observe(mut m:Loudness,pcm:[u8]) -> f64 {
+    let stride=m.width*m.filters.len()
+    if stride==0 || pcm.len()%stride!=0 {return m.target}
+    let pos=0u64
+    while pos<pcm.len() {
+        let frames=std.num.min(m.hop-m.frames,(pcm.len()-pos)/stride)
+        let end=pos+frames*stride
+        for i in 0..m.filters.len() {
+            let channel=m.filters[i]
+            if channel.weight==0.0 {continue}
+            let power=0.0f64
+            let at=pos+i*m.width
+            while at<end {
+                let sample=unpack_pcm(pcm,at,m.width).to_f64()*m.scale
+                let shelf=filter_sample(m.shelf,mut channel.shelf,sample)
+                let value=filter_sample(m.high,mut channel.high,shelf)
+                power+=value*value
+                at+=stride
+            }
+            // Prevent subnormal IIR tails during extended digital silence.
+            if power<1.0e-40 {
+                channel.shelf=Delay {}
+                channel.high=Delay {}
+            }
+            m.filters[i]=channel
+            m.power+=channel.weight*power
+        }
+        pos=end
+        m.frames+=frames
+        if m.frames==m.hop {finish_hop(mut m)}
+    }
+    m.target
+}

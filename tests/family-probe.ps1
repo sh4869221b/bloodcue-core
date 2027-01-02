@@ -139,14 +139,14 @@ Invoke-ProbeTrial {
         Invoke-ContractTrial 'stall' 'Playback' @('contract=stall-passed')
         return
     }
-    Invoke-ContractTrial 'contract' 'Controls' @('probe=history-files-ok','probe=renderer-files-ok','probe=pcm-ring-reuse-ok',
+    Invoke-ContractTrial 'contract' 'Controls' @('probe=history-files-ok','probe=renderer-files-ok','probe=pcm-ring-reuse-ok','probe=auto-volume-2x-ok',
         'contract=live-region-notification-and-release','contract=last-window-resumes-video-audio-cues','contract=passed')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../testdata/hd60.mp4') -Destination $trial
     Invoke-ContractTrial 'scene' 'Render' @('contract=renderer-avc-mf','probe=nv12-source-software',
         'contract=renderer-scene-pixels','contract=renderer-scene-windows','probe=scene-intentional-device-removal',
         'contract=renderer-scene-recovery','contract=renderer-scene')
     Invoke-ContractTrial 'panels-save' 'Reading' @('probe=parked-windows-saved','probe=profile-panels-save-ok')
-    Invoke-ContractTrial 'panels-reopen-login' 'Reading' @('probe=passive-restore-preserved-player-focus',
+    Invoke-ContractTrial 'panels-reopen-login' 'Reading' @('probe=passive-restore-preserved-player-focus','probe=auto-volume-off-after-reopen',
         'probe=profile-panels-reopen-ok','probe=visible-only-login-cancel-timeout-callback-offline',
         'probe=prior-login-expired-during-interactive','probe=unavailable-webview-native-playback-and-list',
         'probe=profile-interactive-ok')
