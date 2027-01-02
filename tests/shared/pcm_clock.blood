@@ -46,7 +46,7 @@ pub fn pcm_release(p:u64) -> u32 {
 pub fn pcm_open(engine:u64,out:u64,_wave:u64,_flags:u32,ratio:f32,_cb:u64,_send:u64,_fx:u64) -> i32 {
     provide {Win} {provide {std.Unsafe} {
         if ratio!=1.0 || out==0 {return -1}
-        let v=Win.alloc(64,41*8)
+        let v=Win.alloc(64,42*8)
         if v==0 {return -1}
         std.ffi.MutPtr.from_raw<u64>(v).write(engine+8)
         std.ffi.MutPtr.from_raw<u64>(out).write(v)
@@ -54,7 +54,14 @@ pub fn pcm_open(engine:u64,out:u64,_wave:u64,_flags:u32,ratio:f32,_cb:u64,_send:
     }}
 }
 @c_fn("bc_pcm_volume")
-pub fn pcm_gain(_p:u64,gain:f32,_op:u32) -> i32 {if gain>=0.0 && gain<=1.0 {0i32} else {-1i32}}
+pub fn pcm_gain(p:u64,gain:f32,_op:u32) -> i32 {
+    if !(gain>=0.0 && gain<=1.0) {return -1}
+    provide {std.Unsafe} {std.ffi.MutPtr.from_raw<f32>(p+41*8).write(gain)}
+    0i32
+}
+priv fn sink_volume(a:Audio) -> f32 needs {std.Unsafe} {
+    std.ffi.Ptr.from_raw<f32>(a.voice+41*8).read()
+}
 @c_fn("bc_pcm_destroy")
 pub fn pcm_destroy(p:u64) {provide {Win} {let _=Win.free(p)}}
 
@@ -172,6 +179,7 @@ priv fn probe_audio_clock(mut app:App,path:str) -> bool needs {Win,Callbacks,Com
     app.p.a.rate=layout.rate
     app.p.a.align=layout.stride
     app.p.a.fmt=bloodcue.shape(layout.rate,layout.stride,layout.width)
+    app.p.a.level.meter.configure(layout,speaker_mask(wave[0],size[0]))
     app.p.a.engine=pcm_engine()
     if app.p.a.engine==0 {return false}
     app.p.audio_ok=true
@@ -193,4 +201,40 @@ priv fn probe_pcm_progress(p:Playback) -> bool needs {Win,std.Unsafe} {
     let rate:u64=p.t.speed
     log("probe=pcm-clock-rate-$rate-played-${a.played}-queued-${a.count}-underruns-${a.underruns}-hz-$hz-expected-$expected")
     hz+10>=expected && hz<=expected+10
+}
+
+// Advance the stopped sink in 100 ms steps, without a device or sleeps.
+// The 1 kHz, -10 LUFS source runs through the normal 2x WSOLA queue.
+priv fn probe_auto_volume() -> bool needs {Win,Callbacks,Com,std.Unsafe} {
+    let a=Audio {engine:pcm_engine(),rate:48000,align:2,fmt:bloodcue.shape(48000,2,2),volume:80}
+    defer {close_audio(mut a)}
+    let layout=bloodcue.pcm_layout(48000,1,2,16).get() ?? return false
+    a.level.meter.configure(layout,0)
+    if a.engine==0 || !new_voice(mut a,0,200) || sink_volume(a)!=0.8 {return false}
+    let period=Vec.filled<u8>(96,0)
+    for i in 0..48u64 {
+        let sample=14636.0*std.f64.sin(i.to_f64()*std.f64.PI/24.0)
+        bloodcue.pack_pcm(mut period,2*i,2,sample.to_i64())
+    }
+    for i in 0..55u64 {
+        for _ in 0..200u64 {a.raw.push_bytes(period)}
+        a.decoded+=9600
+        if !prime_retained(mut a) || a.count!=5 {return false}
+        // Queued audio must not affect the gain before it has played.
+        if i<5 && sink_volume(a)!=0.8 {return false}
+        std.ffi.MutPtr.from_raw<u64>(a.voice).write_at(2,a.submitted)
+        refresh_audio(mut a)
+        if i==5 && (sink_volume(a)<0.72 || sink_volume(a)>0.78) {return false}
+    }
+    let gain=sink_volume(a)
+    if gain<0.446 || gain>0.457 || a.volume!=80 {return false}
+    drop_voice(mut a)
+    if !new_voice(mut a,bloodcue.SECOND,100) || sink_volume(a)!=gain {return false}
+    a.muted=true
+    if !apply_volume(a) || sink_volume(a)!=0.0 || !enable_auto_volume(mut a,false) || sink_volume(a)!=0.0 {return false}
+    a.muted=false
+    if !apply_volume(a) || sink_volume(a)!=0.8 {return false}
+    log("probe=auto-volume-2x-millionths-${(gain*1000000.0).to_u64()}")
+    log("probe=auto-volume-2x-ok")
+    true
 }

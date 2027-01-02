@@ -64,7 +64,7 @@ priv fn input_number(raw: str, lo: u64, hi: u64) -> Option<u64> requires lo <= h
     if n < lo || n > hi { .None } else { .Some(n) }
 }
 priv fn options_height(tab: SettingsTab) -> f32 {
-    match tab { .General => 631.0+SOURCE_OPTION_HEIGHT, .Rates => 0.0, .Captions => 498.0, .Past => 489.0 }
+    match tab { .General => 696.0+SOURCE_OPTION_HEIGHT, .Rates => 0.0, .Captions => 498.0, .Past => 489.0 }
 }
 priv fn scroll_content(mut d:Dialog,r:Rect,desired:f32) -> f32 needs {Com,std.Unsafe} {
     d.scroll_max=maxf(0.0,desired-r.h+8.0).to_u64()
@@ -99,10 +99,14 @@ priv fn draw_settings(mut d: Dialog, app: App, body: Rect, tab: SettingsTab) nee
             let mute=if c.muted {"ミュート中"} else {"解除"}
             option_hint(mut d.s,y+370.0,"現在 ${c.volume} %   ·   $mute     オフにすると固定音量 ${app.m.start_volume} % で起動")
         } else {edit_line(mut d,y+364.0,"0 ～ 100","起動音量を設定","既定値")}
-        switch_row(mut d.s,KEEP_READERS,y+410.0,"コメント一覧と概要欄の開閉を記憶",app.m.preferences.remember_readers,app.preferences.writable)
-        switch_row(mut d.s,PAUSE_DIALOGS,y+448.0,"BloodCue の別ウィンドウを開いている間は再生を一時停止する",c.pause_dialogs,true)
-        draw_source_options(mut d.s,app.m,y+494.0)
-        let backend_y=y+494.0+SOURCE_OPTION_HEIGHT
+        switch_row(mut d.s,AUTO_VOLUME,y+410.0,"音量の自動調整",app.m.preferences.auto_volume,app.preferences.writable)
+        option_hint(mut d.s,y+446.0,if app.preferences.writable {"動画ごとに音の大きさを推定し、大きいときだけ全体の音量を下げます"}
+            else {"プレーヤー設定を保存できないため変更できません"})
+        switch_row(mut d.s,KEEP_READERS,y+475.0,"コメント一覧と概要欄の開閉を記憶",app.m.preferences.remember_readers,app.preferences.writable)
+        switch_row(mut d.s,PAUSE_DIALOGS,y+513.0,"BloodCue の別ウィンドウを開いている間は再生を一時停止する",c.pause_dialogs,true)
+        let source_y=y+559.0
+        draw_source_options(mut d.s,app.m,source_y)
+        let backend_y=source_y+SOURCE_OPTION_HEIGHT
         option_title(mut d.s,backend_y,"描画方式   ·   再起動後に反映")
         let selected=match app.renderer {.D3D11=>0u64,.Native12=>1u64}
         choice_bar(mut d.s,backend_y+31.0,["D3D11（既定）","D3D12（実験版）"],RENDERER_ID,selected)
@@ -247,6 +251,14 @@ priv fn option_action(mut app: App, mut d: Dialog, id: u64, tab: SettingsTab) ne
         let enabled=!app.m.preferences.remember_readers
         if !reader_preference(mut app,enabled) {say(mut d,"開閉状態を保存できません",true);return}
         say(mut d,if enabled {"次回の再生時に通常画面の開閉状態を復元します"} else {"次回から自動では開きません"},false)
+    }
+    else if id==AUTO_VOLUME {
+        let enabled=!app.m.preferences.auto_volume
+        if !app.preferences.writable {say(mut d,"音量の自動調整を保存できません",true);return}
+        if !enable_auto_volume(mut app.p.a,enabled) {say(mut d,"音量を変更できませんでした",true);return}
+        app.m.preferences.auto_volume=enabled
+        let _=save_preferences(mut app)
+        say(mut d,if enabled {"音が大きい動画は −15 LUFS を目安に調整します"} else {"手動で指定した音量で再生します"},false)
     }
     else if id==KEEP_AUDIO {
         let next=!app.m.preferences.keep_audio

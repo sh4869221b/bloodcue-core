@@ -1,0 +1,98 @@
+namespace player
+
+priv struct AutoVolume {
+    enabled:bool=true
+    gain:f64=1.0
+    meter:bloodcue.Loudness=bloodcue.Loudness.new()
+}
+
+// A replacement rendition is provisional. Never change the running
+// session's estimate if opening or seeking the replacement fails.
+priv fn session_volume(app:App) -> AutoVolume {
+    if app.connection is .Some(net) && net.refresh && net.id==app.m.watch_id &&
+        app.m.pending==app.m.media {return app.p.a.level.clone()}
+    AutoVolume {enabled:app.m.preferences.auto_volume}
+}
+
+priv fn output_gain(a:Audio) -> f32 {
+    if a.muted {return 0.0}
+    let manual=a.volume.to_f32()/100.0
+    if a.level.enabled {manual*a.level.gain.to_f32()} else {manual}
+}
+priv fn apply_volume(a:Audio) -> bool needs {Com,std.Unsafe} {
+    a.voice==0 || Com.volume(slot(a.voice,12),a.voice,output_gain(a),0)>=0
+}
+priv fn enable_auto_volume(mut a:Audio,enabled:bool) -> bool needs {Com,std.Unsafe} {
+    if a.level.enabled==enabled {return true}
+    a.level.enabled=enabled
+    if !apply_volume(a) {
+        a.level.enabled=!enabled
+        return false
+    }
+    a.level.gain=1.0
+    a.level.meter.cut()
+    true
+}
+
+// Follow the programme, not each peak. A 1 s time constant takes about
+// 3 s to cover 95% of the gain change. Relax four times more slowly.
+// Use output duration so the ramp takes the same listening time at 2x.
+priv fn follow_gain(gain:f64,target:f64,seconds:f64) -> f64 {
+    if std.f64.abs(target-gain)<0.00001 {return target}
+    let tau=if target<gain {1.0f64} else {4.0f64}
+    target+(gain-target)*std.f64.exp(-seconds/tau)
+}
+
+// Use the source clock to select the original pre-WSOLA samples, before
+// discarding them. Decoded lookahead and re-queued PCM are never counted.
+priv fn heard_gain(mut a:Audio,from:u64,previous:u64) -> f64 {
+    let end=consumed(a)
+    if !a.level.enabled || end<=from {return a.level.gain}
+    let pcm=a.raw[(from-a.first)*a.align..(end-a.first)*a.align]
+    let target=a.level.meter.observe(pcm)
+    let elapsed=(a.played-previous).to_f64()/a.rate.to_f64()
+    follow_gain(a.level.gain,target,elapsed)
+}
+priv fn adjust_volume(mut a:Audio,from:u64,previous:u64) needs {Com,std.Unsafe} {
+    let old=a.level.gain
+    let before=output_gain(a)
+    a.level.gain=heard_gain(mut a,from,previous)
+    if output_gain(a)!=before && !apply_volume(a) {a.level.gain=old}
+}
+
+test "auto volume uses output time and lets mute and the manual setting win" {
+    let a=Audio {volume:80}
+    let goal=0.562341325f64
+    for _ in 0..150u64 {a.level.gain=follow_gain(a.level.gain,goal,0.02)}
+    assert std.f64.abs(a.level.gain-follow_gain(1.0,goal,3.0))<0.00001
+    assert a.level.gain>goal && a.level.gain<0.585
+    assert output_gain(a)>0.46 && output_gain(a)<0.47
+    assert follow_gain(goal,1.0,3.0)<0.80
+    a.muted=true
+    assert output_gain(a)==0.0
+    a.level.enabled=false
+    assert output_gain(a)==0.0
+    a.muted=false
+    assert output_gain(a)==0.8 && a.volume==80
+}
+
+test "auto volume follows a rate trial, seek and same-video refresh but not another video" {
+    let app=App {}
+    app.m.watch_id="sm42"
+    app.m.media=watch_address("sm42")
+    app.m.pending=app.m.media.clone()
+    app.p.a.level.gain=0.6
+    let trial=rate_trial(app.p.a)
+    assert trial.level.gain==0.6
+    reset_source(mut trial)
+    assert trial.level.gain==0.6
+    app.connection=.Some(NetworkInput {generation:1,url:"",id:"sm42",title:"",refresh:true})
+    let replacement=session_volume(app)
+    assert replacement.gain==0.6
+    app.m.pending=watch_address("sm43")
+    assert session_volume(app).gain==1.0
+    app.connection=.None
+    app.m.preferences.auto_volume=false
+    assert session_volume(app).gain==1.0 && !session_volume(app).enabled
+    assert app.p.a.level.gain==0.6
+}

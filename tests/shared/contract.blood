@@ -61,6 +61,7 @@ priv fn probe_contract(q:Launch) -> u8 needs {Win,Callbacks,Com,FrameRead,std.Un
     if render_step!="" {return renderer_probe(q,render_step)}
     if env("BLOODCUE_STALL_CASE")=="" && !check_lease_release(q.profile) {log("probe=lease-lock-failed");return 48u8}
     if env("BLOODCUE_STALL_CASE")=="" {
+        if !probe_auto_volume() {log("probe=auto-volume-failed");return 45u8}
         if !history_files(q.profile) {log("probe=history-files-failed");return 51u8}
         log("probe=history-files-ok")
     }

@@ -17,6 +17,7 @@ priv struct Audio {
     speed: bloodcue.SpeedPercent = 100
     volume: u64 = 50
     muted: bool = false
+    level: AutoVolume = AutoVolume {}
     // Source PCM retained until audible consumption. first, decoded and
     // rendered are input frames, submitted and played are output frames.
     raw: Vec<u8> = []
@@ -58,7 +59,10 @@ priv fn close_audio(mut a: Audio) needs { Win, Com, std.Unsafe } {
     if a.wave != 0 { Win.free_wave(a.wave) }
     release(a.engine)
     release(a.reader)
-    a = Audio {}
+    // A failed voice can be reopened for this same video. A new
+    // Playback, not the device lifetime, owns the integrated estimate.
+    let level=std.mem.replace(mut a.level,AutoVolume {})
+    a = Audio {level:move level}
 }
 
 priv fn play_audio(mut a: Audio, on: bool) -> bool needs { Win, Com, std.Unsafe } {
@@ -97,6 +101,13 @@ priv fn wave_layout(p: u64, size: u32) -> Option<bloodcue.PcmLayout> needs { std
                std.ffi.Ptr.from_raw<u16>(p+14).read().to_u64())
 }
 
+priv fn speaker_mask(wave:u64,size:u32) -> u32 needs {std.Unsafe} {
+    // WAVEFORMATEXTENSIBLE includes a channel mask after wValidBitsPerSample.
+    if size<40 || std.ffi.Ptr.from_raw<u16>(wave).read()!=0xfffe ||
+        std.ffi.Ptr.from_raw<u16>(wave+16).read()<22 {return 0}
+    std.ffi.Ptr.from_raw<u32>(wave+20).read()
+}
+
 priv fn xaudio_device(mut a:Audio) -> bool needs {Win,Com,std.Unsafe} {
     let p:[u64;1]=[0]
     if failed(Win.create_audio(mut p,0,0xffffffff),"XAudio2") {return false}
@@ -120,6 +131,7 @@ priv fn audio_init(mut a: Audio, path: str, speed: bloodcue.SpeedPercent) -> boo
     a.rate = layout.rate
     a.align = layout.stride
     a.fmt = bloodcue.shape(layout.rate, layout.stride, layout.width)
+    a.level.meter.configure(layout,speaker_mask(a.wave,size[0]))
     if !playback_device(mut a) {return false}
     log("audio=PCM hz=${a.rate} align=${a.align} bits=${8 * layout.width} channels=${layout.channels} hop=${a.fmt.hop} mode=WSOLA2")
     new_voice(mut a,0,speed)
@@ -137,6 +149,7 @@ priv fn audio_time(a: Audio) -> u64 { a.base + ticks_at(consumed(a),a.rate) }
 priv fn source_done(a: Audio) -> bool { a.eof && a.rendered == a.decoded }
 
 priv fn reset_source(mut a: Audio) {
+    a.level.meter.cut()
     a.raw.clear()
     a.first = 0
     a.decoded = 0
@@ -166,7 +179,7 @@ priv fn rate_trial(a:Audio) -> Audio {
     let used=consumed(a)
     let at=(used-a.first)*a.align
     Audio {reader:a.reader,reads:a.reads,engine:a.engine,master:a.master,wave:a.wave,
-        rate:a.rate,align:a.align,fmt:a.fmt,volume:a.volume,muted:a.muted,
+        rate:a.rate,align:a.align,fmt:a.fmt,volume:a.volume,muted:a.muted,level:a.level.clone(),
         raw:a.raw[at..a.raw.len()].to_vec(),decoded:a.decoded-used,
         speed:a.speed,eof:a.eof,epochs:a.epochs,
         dsp_ns:a.dsp_ns,blocks:a.blocks,underruns:a.underruns}
@@ -327,6 +340,8 @@ priv fn refresh_audio(mut a: Audio) needs { Win, Com, std.Unsafe } {
     // XAUDIO2_VOICE_STATE is packed on x64: context 0, queued 8, samples 12.
     let state: [u32;5] = [0;5]
     Com.state(slot(a.voice,25),a.voice,mut state,0)
+    let from=consumed(a)
+    let previous=a.played
     let remaining = state[2].to_u64()
     let samples = pair(state[3],state[4])
     if samples > a.played && samples <= a.submitted {
@@ -336,6 +351,7 @@ priv fn refresh_audio(mut a: Audio) needs { Win, Com, std.Unsafe } {
     if a.running && a.count > 0 && remaining == 0 && !source_done(a) { a.underruns += 1 }
     retire_pcm(mut a,remaining)
     if a.count == 0 { a.played = a.submitted }
+    adjust_volume(mut a,from,previous)
     let used = consumed(a)
     if used >= a.first + a.rate/4 + a.fmt.radius {
         discard_before(mut a,used-a.fmt.radius)
@@ -422,10 +438,4 @@ priv fn prime_audio(mut a: Audio) -> bool needs { Win, Com, std.Unsafe } {
     }
     log("error=audio-preroll")
     false
-}
-
-priv fn apply_volume(a: Audio) -> bool needs { Com, std.Unsafe } {
-    if a.voice == 0 { return true }
-    let gain: f32 = if a.muted { 0.0 } else { a.volume.to_f32()/100.0 }
-    Com.volume(slot(a.voice,12),a.voice,gain,0) >= 0
 }

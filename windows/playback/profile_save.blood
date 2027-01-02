@@ -74,11 +74,14 @@ pub fn profile_save_worker(block:u64) -> u32 {
     }}
 }
 
-priv fn accept_profile(mut app:App,move raw:str) needs {Win,Com} {
+priv fn accept_profile(mut app:App,move raw:str) needs {Win,Com,std.Unsafe} {
     if app.profile_save.part==.Preferences {
         if raw!="" {app.preferences.raw=move raw;return}
         app.profile_save.preferences=false
         app.m.preferences=read_preferences(mut app.preferences)
+        if !enable_auto_volume(mut app.p.a,app.m.preferences.auto_volume) {
+            app.m.preferences.auto_volume=app.p.a.level.enabled
+        }
         app.m.preferences.history=false
         app.preferences.writable=false
         stop_tracking_history(mut app.shelf)

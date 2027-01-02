@@ -225,6 +225,7 @@ priv fn stage_session(mut app: App, move candidate: OpenCandidate, method: Decod
     next.v.uploaded = 1
     next.a.volume = app.m.config.volume
     next.a.muted = app.m.config.muted
+    next.a.level = session_volume(app)
     // A rendition replacement at a non-zero position primes the new
     // voice in prepare_seek. Reading a second queue at zero first can
     // exhaust the adaptive reader before the target seek is issued.
